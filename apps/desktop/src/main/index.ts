@@ -2179,9 +2179,10 @@ async function startInterface(): Promise<void> {
     if (macMode && fromAppPage(event) && (raw === "recording" || raw === "accessibility"))
       void openPermission(helpers(), raw, accessible, (url) => shell.openExternal(url));
   });
-  ipcMain.on("clawtrate:badge", (_event, raw: unknown) => {
+  // The count of tasks that need the person, from the app's page alone.
+  ipcMain.on("clawtrate:badge", (event, raw: unknown) => {
     const count = parseBadgeCount(raw);
-    if (count === null) return;
+    if (count === null || !fromAppPage(event)) return;
     applyTaskBadge(
       {
         platform: process.platform,
@@ -2710,7 +2711,7 @@ if (background && !computer) {
     if (link === null) openWindow();
     else openLink(link);
   });
-  // Windows: the link the app was started with.
+  // Windows and Linux: the link the app was started with.
   const launchLink = linkArgument(process.argv);
   if (launchLink !== null) links.receive(launchLink);
   void main();
