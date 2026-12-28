@@ -2,9 +2,11 @@
 // Windows app gives itself the bundle id as its AppUserModelID before it
 // creates any window, so its taskbar button is the installer's shortcuts'
 // from the first window on. Other platforms and development builds do not.
-// No build registers itself for Clawtrate links, and a link the app is given
-// reaches only its window, as validated values or as invalid. Once the app
-// begins to quit, nothing the system asks opens or raises a window.
+// On Linux, package.json names the desktop file Electron gives the window,
+// the notifications and the badge. No build registers itself for Clawtrate
+// links, and a link the app is given reaches only its window, as validated
+// values or as invalid. Once the app begins to quit, nothing the system asks
+// opens or raises a window.
 import type { Bot, ClawtrateState, Store, Task } from "@clawtrate/core";
 import type { ComputerHost } from "@clawtrate/engine";
 import type { MenuItemConstructorOptions, MessageBoxOptions, Rectangle } from "electron";
@@ -15,7 +17,7 @@ import { duplexPair } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { APP_ID } from "../src/main/identity.ts";
+import { APP_ID, LINUX_DESKTOP_NAME } from "../src/main/identity.ts";
 import type { windowFrame } from "../src/main/window-frame.ts";
 import type * as Sandbox from "../src/setup/sandbox.ts";
 import { enginePackageText } from "./fixtures/engine-stand-in.ts";
@@ -160,6 +162,8 @@ vi.mock("electron", () => {
     };
     setMenuBarVisibility = recorded.showMenuBar;
     setTitleBarOverlay = recorded.caption;
+    setOverlayIcon = (_icon: unknown, description: string) =>
+      calls.push(`setOverlayIcon ${description}`);
     constructor({ x, y, width, height, titleBarOverlay }: Rectangle & WindowOptions) {
       recorded.overlay = titleBarOverlay;
       this.bounds = { x, y, width, height };
@@ -317,7 +321,7 @@ vi.mock("electron", () => {
       recorded.quits += 1;
     },
     exit: (code: number) => calls.push(`exit ${code}`),
-    setBadgeCount() {},
+    setBadgeCount: (count: number) => calls.push(`setBadgeCount ${count}`),
     commandLine: {
       hasSwitch: (name: string) => recorded.chromiumSwitches.includes(name),
       getSwitchValue: () => "",
@@ -361,6 +365,7 @@ vi.mock("electron", () => {
             "clawtrate:storage-written",
             "clawtrate:drafts-changed",
             "clawtrate:drafts-are",
+            "clawtrate:badge",
           ].includes(channel)
         )
           recorded.handlers.set(channel, handler);
@@ -767,6 +772,16 @@ describe("the AppUserModelID at startup", () => {
   });
 });
 
+describe("the desktop file on Linux", () => {
+  it("#6985: package.json gives Electron the desktop file the app names, clawtrate.desktop", () => {
+    // Electron reads `desktopName` before the app's code runs, and names the window, the
+    // notifications and the badge after it.
+    const manifest = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8"));
+    expect(manifest.desktopName).toBe(LINUX_DESKTOP_NAME);
+    expect(LINUX_DESKTOP_NAME).toBe("clawtrate.desktop");
+  });
+});
+
 const GATEWAY = "ab".repeat(32);
 const link = (text: string) => `clawtrate://chat?bot=marlow&gateway=${GATEWAY}&text=${text}`;
 const valid = (id: number, text: string) => ({
@@ -824,14 +839,18 @@ function fromUrl(window: FakeWindow, url: string): unknown {
   }
 }
 
-/** A start as `os`, packaged unless said, launched with these arguments, until its window exists. */
+/**
+ * A start as `os`, packaged unless said, of `program` launched with these arguments, until its
+ * window exists.
+ */
 async function startWith(
   os: NodeJS.Platform,
   args: string[],
   packaged = true,
+  program = "C:/app/Clawtrate.exe",
 ): Promise<FakeWindow> {
   const argv = process.argv;
-  process.argv = ["C:/app/Clawtrate.exe", ...args];
+  process.argv = [program, ...args];
   try {
     await startUp(os, packaged);
   } finally {
@@ -1540,6 +1559,67 @@ describe("Clawtrate links at startup", () => {
     const second = recorded.windows[1]!;
     expect(fromPage(first), "the closed window").toBeNull();
     expect(fromPage(second)).toEqual(valid(2, "Later"));
+  });
+});
+
+describe("Clawtrate links and the badge on Linux", () => {
+  /** The program the package installs, as its desktop file starts it: `<program> -- %u`. */
+  const PROGRAM = "/opt/Clawtrate/clawtrate";
+
+  it("#6985: the link a launch gives after `--` waits for the window, which alone takes it, once", async () => {
+    const window = await startWith("linux", ["--", link("Hi")], true, PROGRAM);
+    expect(recorded.calls).not.toContain("send clawtrate:link");
+    expect(fromPage(window)).toEqual(valid(1, "Hi"));
+    expect(fromPage(window)).toBeNull();
+  });
+
+  it("#6985: a launch from the menu, with nothing after `--`, or a link before it, gives the window none", async () => {
+    for (const args of [["--"], [link("Before")], [link("Before"), "--"]]) {
+      recorded.calls.length = 0;
+      recorded.windows.length = 0;
+      vi.resetModules();
+      const window = await startWith("linux", args, true, PROGRAM);
+      expect(fromPage(window), args.join(" ")).toBeNull();
+    }
+  });
+
+  it("#6985: a second launch brings the window forward and hands over its link, the latest only", async () => {
+    const window = await startWith("linux", ["--"], true, PROGRAM);
+    window.minimized = true;
+    recorded.calls.length = 0;
+    recorded.runtimeUse.length = 0;
+    emit("second-instance", {}, [PROGRAM, "--"], "/");
+    expect(recorded.calls, "without a link it only comes forward").toEqual([
+      "restore",
+      "show",
+      "focus",
+    ]);
+    recorded.calls.length = 0;
+    emit("second-instance", {}, [PROGRAM, "--", link("First")], "/");
+    emit("second-instance", {}, [PROGRAM, "--", link("Second")], "/");
+    // The window is told a link waits, and nothing more.
+    expect(recorded.calls).toEqual([
+      ...["send clawtrate:link", "restore", "show", "focus"],
+      ...["send clawtrate:link", "restore", "show", "focus"],
+    ]);
+    expect(fromPage(window)).toEqual(valid(2, "Second"));
+    expect(fromPage(window)).toBeNull();
+    expect(recorded.windows).toHaveLength(1);
+    expect(recorded.runtimeUse).toEqual([]);
+  });
+
+  it("#6985: the page's count goes to Electron's badge and to no taskbar overlay, and an untrusted count goes nowhere", async () => {
+    const window = await startWith("linux", [], true, PROGRAM);
+    const badge = recorded.handlers.get("clawtrate:badge")!;
+    const page = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+    recorded.calls.length = 0;
+    for (const count of [3, 9999, 0]) badge(page, count);
+    for (const raw of [-1, 1.5, "3", null, 10_000, Number.NaN]) badge(page, raw);
+    // Only the app's page sets it: not another frame in the window, nor other contents.
+    const frame = { url: window.webContents.mainFrame.url, detached: false };
+    badge({ sender: window.webContents, senderFrame: frame }, 5);
+    badge({ sender: {}, senderFrame: window.webContents.mainFrame }, 5);
+    expect(recorded.calls).toEqual(["setBadgeCount 3", "setBadgeCount 9999", "setBadgeCount 0"]);
   });
 });
 
