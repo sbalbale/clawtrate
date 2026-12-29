@@ -17,6 +17,13 @@ import { engineWaitLine } from "../src/bots/words.ts";
 import { ConnectScreen } from "../src/ConnectScreen.tsx";
 import { atStart } from "../src/format.ts";
 import { systemName } from "../src/help-prompt.ts";
+import {
+  NOTIFICATIONS_DEVICE_LABELS,
+  notificationsDeviceHeading,
+  notificationsDeviceLabel,
+  notificationsOffLine,
+  onDevice,
+} from "../src/notify.ts";
 import { OTHER_WORDS } from "../src/OtherComputer.tsx";
 import { machinesOf } from "../src/setup/MachinesSection.tsx";
 import { WHERE_WORDS } from "../src/WhereCode.tsx";
@@ -143,5 +150,27 @@ describe("New bot, where this computer may not make bots", () => {
     expect(systemName({ platform: "Linux aarch64", userAgent: firefox })).toBe("Android");
     expect(line(systemName({ platform: "Linux aarch64", userAgent: firefox }))).toBe("This device");
     expect(line(null)).toBe("This device");
+  });
+});
+
+describe("Settings › Notifications", () => {
+  it("#6985: on Linux it names this computer's switch as Settings › Computers names its row", () => {
+    // The desktop host passes every system but macOS and Windows as `other`.
+    expect(notificationsDeviceHeading("other")).toBe(row("linux"));
+    expect(notificationsDeviceLabel("other")).toBe("Notifications on this computer");
+    expect(notificationsOffLine("other")).toBe("Notifications are off on this computer.");
+    expect(onDevice("other")).toBe("on this computer");
+    // Settings' search finds the switch by its name there too.
+    expect(NOTIFICATIONS_DEVICE_LABELS).toContain("Notifications on this computer");
+  });
+
+  it("#6985: on a Mac and on Windows its switch keeps the names This Mac and This PC", () => {
+    expect(notificationsDeviceHeading("darwin")).toBe(row("darwin"));
+    expect(notificationsDeviceHeading("win32")).toBe(row("win32"));
+    expect(NOTIFICATIONS_DEVICE_LABELS).toEqual([
+      "Notifications on this Mac",
+      "Notifications on this PC",
+      "Notifications on this computer",
+    ]);
   });
 });

@@ -53,11 +53,11 @@ const SYSTEM_PLACE: Record<NotificationsSnapshot["platform"], string> = {
   other: "in your system's settings",
 };
 
-/** This computer, as the notifications rows name it. */
+/** This computer, as the notifications rows name it: on Linux, as Settings › Computers does. */
 const DEVICE_NAME: Record<NotificationsSnapshot["platform"], string> = {
   darwin: "this Mac",
   win32: "this PC",
-  other: "this device",
+  other: "this computer",
 };
 
 /** This computer as a heading over its notifications: "This Mac". */
