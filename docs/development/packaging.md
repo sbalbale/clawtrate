@@ -3,6 +3,7 @@
 ```bash
 pnpm package:mac      # on macOS: Clawtrate.app, a .dmg and a .zip for Apple silicon and Intel
 pnpm package:win      # on Windows: an NSIS installer for x64
+pnpm package:linux    # on Linux: a Debian package for x64 and one for arm64
 pnpm check:packaged   # builds and launches a disposable macOS or Linux app, or launches the packaged Windows app
 ```
 
@@ -34,7 +35,25 @@ The release-candidate plan checks for Windows PE executable structure. Before up
 
 ## On Linux
 
-The only Linux build so far is the launch check's. `node packaging/build.ts linux --check <absolute folder>`, run in `apps/desktop` on Linux after `pnpm run build`, writes the unpacked app for this computer's architecture to `linux-unpacked` in that folder, or `linux-arm64-unpacked` on Arm, with the program `clawtrate`. `pnpm check:packaged` makes one itself in a temporary folder unless `CLAWTRATE_PACKAGED_APP` names one. [Testing](testing.md#the-desktop-checks-on-linux) says how to run it, and how to give the app a sandbox where Ubuntu restricts user namespaces.
+`pnpm package:linux` builds on an x64 Linux computer and writes two Debian packages to `apps/desktop/dist`: `clawtrate_<version>_amd64.deb` and `clawtrate_<version>_arm64.deb`, with `linux-unpacked` and `linux-arm64-unpacked` beside them. electron-builder's `fpm` runs only on x64, so both packages are built there. Set `CLAWTRATE_PACKAGE_OUTPUT` to an absolute folder to write them elsewhere. The packages are not signed.
+
+`node packaging/build.ts linux --check <absolute folder>`, run in `apps/desktop` on Linux after `pnpm run build`, builds no package: it writes the unpacked app for this computer's architecture to `linux-unpacked` in that folder, or `linux-arm64-unpacked` on Arm, with the program `clawtrate`. The launch check runs on it. `pnpm check:packaged` makes one itself in a temporary folder unless `CLAWTRATE_PACKAGED_APP` names one, such as an installed `/opt/Clawtrate`. [Testing](testing.md#the-desktop-checks-on-linux) says how to run it, and how to give the app a sandbox where Ubuntu restricts user namespaces.
+
+Each package installs the app in `/opt/Clawtrate`, a `/usr/bin/clawtrate` link, the menu entry `clawtrate.desktop` and its icons. The menu entry runs `/opt/Clawtrate/clawtrate -- %u` and opens `clawtrate:` links. On Ubuntu 24.04 and later the package also installs an AppArmor profile that lets the app make the user namespaces Chromium's sandbox needs. [Packaging on Linux](../decisions.md#packaging-on-linux) says why.
+
+The build reads each package back with [`packaging/deb-check.ts`](../../apps/desktop/packaging/deb-check.ts), without dpkg, and fails on any problem: the control fields, the scripts dpkg runs, every path it installs, the menu entry, the processor of each program and library, the app's fuses and its `desktopName`, and any file that turns Chromium's sandbox off. Run it on a package yourself with `node apps/desktop/packaging/deb-check.ts <file.deb>`.
+
+The scripts in [`packaging/linux`](../../apps/desktop/packaging/linux) check an installed package as CI's `linux-package-install` job does. To try a package without installing it on your own computer, run it in a throwaway container:
+
+```bash
+docker run --rm --cap-add SYS_ADMIN -v "$PWD/apps/desktop/dist:/debs:ro" \
+  -v "$PWD/apps/desktop/packaging/linux:/checks:ro" ubuntu:24.04 \
+  /checks/container-check.sh /debs/clawtrate_<version>_amd64.deb --start
+```
+
+It installs the package with `apt-get`, checks what it installed and that every library is found, installs it again as an upgrade does, starts the app on Xvfb as a user who is not root with a home of its own (`--start`), checks that its window opens and every page runs in Chromium's sandbox, opens `clawtrate:` links with `xdg-open` through the menu entry (`link-check.sh`), purges the package and checks that nothing is left. `--start` needs `--cap-add SYS_ADMIN`: in a container Chromium can make its user namespaces only with it. Without `--start` it needs nothing extra.
+
+`link-check.sh` opens a chat link with Clawtrate closed and checks that the menu entry started the app with the whole link after `--`. Then it starts the app with a DevTools port, opens a second chat link, and checks that the second copy ended and the open window's page got that link's values. Each link's words are new for each run. A chat link fills a draft and sends nothing.
 
 ## Signing and notarizing
 
@@ -100,6 +119,18 @@ The build fixes the update sources in the Electron main process. Check fetches t
 After packaging, `node packaging/feed.ts <https address of the folder>` in `apps/desktop` writes `dist/update-feed.json`, naming each artifact of this version in `dist` with its size and SHA-512. The generator sets the feed track from the package version, `X.Y.Z` for stable or `X.Y.Z-beta.YYYYMMDD.N` for beta, with a calendar year from 1000 to 9999 and a numeric run number N. Run it with the build's `SOURCE_DATE_EPOCH`. It uploads nothing. Before offering either track, follow the [owner procedure](releases.md#owner-procedure) and its in-place installation gate. The feed itself must be served directly over HTTPS, since the app follows no redirect for it. Each file must be on the feed's origin, including its port, with no redirect, or at this repository's GitHub release downloads, from which the app follows one redirect to GitHub's asset host and no other. `pnpm release:beta` makes a Mac beta's feed with this generator ([Beta for macOS](releases.md#beta-for-macos)). [docs/decisions.md](../decisions.md#updates-and-release-signing) has the format and what is checked before an install.
 
 The installed updater trial must establish cache-only trust using the actual signing leaf. Signed Windows builds keep Restart unavailable pending the installed sharing and in-place upgrade trial.
+
+## A package without apps
+
+Set `CLAWTRATE_APPS=off` for a whole packaging run to leave [apps](../engine-v2.md#a-build-without-apps) out of it. `pnpm package:mac`, `pnpm package:win`, `pnpm engine:package` and `pnpm release:beta` all take it. Leave it unset, or set it to `on`, for a package with them. Any other value stops the build. So does an app or an engine package that was built the other way.
+
+The [Windows beta](releases.md#the-windows-beta-build) needs nothing set: it reads the choice from the engine package of the beta it is built from.
+
+To see it in a finished package:
+
+- `pnpm package:mac` and `pnpm package:win` print `Apps are off in …` for each app they made.
+- `lib/node lib/engine.mjs --version --json` in an unpacked engine package has `"apps":"off"`.
+- `CLAWTRATE_APPS=off pnpm check:packaged` checks an app's own engine and its window. On a Mac it builds an app of its own for that and refuses any other. On Windows it checks the one `pnpm package:win` made.
 
 ## Private Mac computer use trials
 

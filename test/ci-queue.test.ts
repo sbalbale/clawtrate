@@ -22,6 +22,7 @@ const engineJobs = [
   "windows-package",
   "linux-launch",
   "engine",
+  "linux-package",
   "older",
   "test",
   "e2e-engine",
