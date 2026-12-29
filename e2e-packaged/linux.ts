@@ -189,7 +189,9 @@ export function shownWindows(pid: number): X11Window[] {
     tree = execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8" });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      throw new Error("the check reads the window with xwininfo and xprop: install x11-utils");
+      throw new Error("the check reads the window with xwininfo and xprop: install x11-utils", {
+        cause: error,
+      });
     throw error;
   }
   const ids = [...tree.matchAll(/^\s+(0x[0-9a-f]+)\s/gm)].map((match) => match[1]!);
