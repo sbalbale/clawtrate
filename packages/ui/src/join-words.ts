@@ -21,10 +21,11 @@ export const JOIN_WORDS = {
   },
   /** No wait starts: no device may say yes there, and its account isn't an administrator. */
   nobody: {
-    here: {
+    /** On this computer, `here` as the app says it: "this Mac", "this PC", "this computer". */
+    here: (here: string) => ({
       title: "This app can't be let back in yet",
-      line: "It needs a yes on another device, and there isn't one. An administrator of this Mac can make your account an administrator too. Then press Connect again. Your account can be changed back afterwards.",
-    },
+      line: `It needs a yes on another device, and there isn't one. An administrator of ${here} can make your account an administrator too. Then press Connect again. Your account can be changed back afterwards.`,
+    }),
     /** On another computer; `then`: what to do once it is one. */
     there: (computer: string, then: string) => ({
       title: "This app can't be let in yet",

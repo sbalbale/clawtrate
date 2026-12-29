@@ -340,9 +340,11 @@ export function connectProblem(
     case "not-let-in": {
       if (answer.ended !== "nobody")
         return { line: JOIN_WORDS.ended[answer.ended], reason: JOIN_WORDS.codeUsed };
-      const { title, line } =
-        again?.thisMac || isOwnAddress(name)
-          ? JOIN_WORDS.nobody.here
+      // This Mac's background engine, or an engine at this computer's own address, on any system.
+      const { title, line } = again?.thisMac
+        ? JOIN_WORDS.nobody.here("this Mac")
+        : isOwnAddress(name)
+          ? JOIN_WORDS.nobody.here(here)
           : JOIN_WORDS.nobody.there(name, "connect again");
       return { line: `${title}.`, reason: line };
     }

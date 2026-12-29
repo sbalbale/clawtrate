@@ -24,7 +24,7 @@ import {
   notificationsOffLine,
   onDevice,
 } from "../src/notify.ts";
-import { OTHER_WORDS } from "../src/OtherComputer.tsx";
+import { connectProblem, OTHER_WORDS } from "../src/OtherComputer.tsx";
 import { machinesOf } from "../src/setup/MachinesSection.tsx";
 import { WHERE_WORDS } from "../src/WhereCode.tsx";
 
@@ -172,5 +172,25 @@ describe("Settings › Notifications", () => {
       "Notifications on this PC",
       "Notifications on this computer",
     ]);
+  });
+});
+
+describe("a code for this computer's own address that nobody can say yes to", () => {
+  const nobody = { kind: "not-let-in", ended: "nobody" } as const;
+  const said = (here: string) =>
+    `It needs a yes on another device, and there isn't one. An administrator of ${here} can make your account an administrator too. Then press Connect again. Your account can be changed back afterwards.`;
+
+  it("#6985: names this computer as the app does: this computer on Linux, this PC on Windows, this Mac on a Mac", () => {
+    for (const here of ["this computer", "this PC", "this Mac"])
+      expect(connectProblem(nobody, here, undefined, null, "127.0.0.1:4790")).toEqual({
+        line: "This app can't be let back in yet.",
+        reason: said(here),
+      });
+  });
+
+  it("#6985: This Mac's own background engine is always this Mac, whatever the app calls this computer", () => {
+    const own = { homeId: "background", name: "Studio", listed: "Studio", thisMac: true } as const;
+    for (const here of ["this computer", "Studio"])
+      expect(connectProblem(nobody, here, own).reason).toBe(said("this Mac"));
   });
 });
