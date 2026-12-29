@@ -1,9 +1,12 @@
 // The Linux download page and the /download/ index's way to it. The page is a template the site
-// assembly fills, with no Linux build until a beta carries one (site-feed.ts).
+// assembly fills with the Linux beta it serves, or with none (site-feed.ts).
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { fillLinuxPage, type LinuxBeta } from "../apps/desktop/packaging/site-feed.ts";
+
+/** What the page takes of a served Linux beta: its tag and packages, not its trial. */
+type PageBeta = Omit<LinuxBeta, "trial">;
 
 const SITE = new URL("../site/", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, SITE), "utf8");
@@ -13,7 +16,7 @@ const deb = (architecture: string, digit: string) => {
   const url = `https://github.com/sidebandstudio/clawtrate/releases/download/v0.3.0/${name}`;
   return { name, url, size: 104_368_210, sha256: digit.repeat(64) };
 };
-const BETA: LinuxBeta = {
+const BETA: PageBeta = {
   tag: "v0.3.0",
   packages: { amd64: deb("amd64", "a"), arm64: deb("arm64", "b") },
 };
@@ -136,7 +139,7 @@ describe("the Linux download page", () => {
   });
 
   it("#6985: refuses a package whose name isn't plain, so a copied command runs only what it says", () => {
-    const withAmd64 = (change: Partial<LinuxBeta["packages"]["amd64"]>): LinuxBeta => ({
+    const withAmd64 = (change: Partial<LinuxBeta["packages"]["amd64"]>): PageBeta => ({
       ...BETA,
       packages: { ...BETA.packages, amd64: { ...BETA.packages.amd64, ...change } },
     });
@@ -172,11 +175,11 @@ describe("the Linux download page", () => {
 
   it("#6985: refuses a package that isn't the release's own download, or whose digest, size or tag is off", () => {
     const { name } = BETA.packages.amd64;
-    const withAmd64 = (change: Partial<LinuxBeta["packages"]["amd64"]>): LinuxBeta => ({
+    const withAmd64 = (change: Partial<LinuxBeta["packages"]["amd64"]>): PageBeta => ({
       ...BETA,
       packages: { ...BETA.packages, amd64: { ...BETA.packages.amd64, ...change } },
     });
-    const refused = (beta: LinuxBeta, why: string) =>
+    const refused = (beta: PageBeta, why: string) =>
       expect(() => fillLinuxPage(TEMPLATE, beta), why).toThrow(why);
     for (const url of [
       `https://example.com/releases/download/v0.3.0/${name}`,
