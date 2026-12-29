@@ -50,13 +50,20 @@ export const AGENT_FACTS: Readonly<
     needs: "Needs a GitHub account with Copilot, free or paid",
     account: "GitHub account",
   },
+  pi: {
+    name: "pi",
+    maker: "pi",
+    plan: "pi",
+    needs: "Needs an account or API key with a provider of models",
+    account: "provider account",
+  },
 };
 
 /**
  * The agents a person installs and signs in to in a terminal of their own where the engine can't:
  * their row shows the command to run and Check again.
  */
-export const BY_HAND: readonly EngineAgentKind[] = ["opencode", "kiro", "copilot"];
+export const BY_HAND: readonly EngineAgentKind[] = ["opencode", "kiro", "copilot", "pi"];
 
 /** Why there is no install yet, under its title. `during`: the last step its installer named. */
 export const INSTALL_ENDS: Partial<

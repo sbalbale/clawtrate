@@ -280,6 +280,7 @@ export const ENGINE_AGENT_NAMES: Readonly<Record<string, string>> = {
   opencode: "OpenCode",
   kiro: "Kiro",
   copilot: "GitHub Copilot",
+  pi: "pi",
 };
 
 export { PLAN_SERVICES };
