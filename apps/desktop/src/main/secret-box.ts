@@ -103,6 +103,9 @@ export function safeStorageBox(safeStorage: SafeStorageLike, platform: string): 
         answered(false);
         throw refused();
       }
+      // Sealed under the keyring's key: the keyring answers, also after an ask that failed.
+      sealing = true;
+      answered(true);
       return sealed;
     },
     async decrypt(data) {
