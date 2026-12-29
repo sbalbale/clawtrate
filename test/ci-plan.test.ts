@@ -65,7 +65,7 @@ const ALL: Plan = {
   engine: true,
   windows: true,
   "windows-package": true,
-  linux: true,
+  "linux-keyring": true,
   keychain: false,
 };
 const DOCS_ONLY: Plan = {
@@ -81,7 +81,7 @@ const DOCS_ONLY: Plan = {
   engine: false,
   windows: false,
   "windows-package": false,
-  linux: false,
+  "linux-keyring": false,
 };
 const UNIT_ONLY: Plan = {
   ...ALL,
@@ -94,7 +94,7 @@ const UNIT_ONLY: Plan = {
   engine: false,
   windows: false,
   "windows-package": false,
-  linux: false,
+  "linux-keyring": false,
 };
 const pr = (files: string[], rest: Partial<Run> = {}) =>
   plan({ event: "pull_request", files, ...rest }).plan;
@@ -167,7 +167,7 @@ describe("the plan", () => {
         "macos-package": true,
         windows: true,
         "windows-package": true,
-        linux: true,
+        "linux-keyring": true,
       });
       expect(pr(["apps/desktop/src/web-host/" + file])).toEqual({
         ...UNIT_ONLY,
@@ -446,7 +446,7 @@ describe("the plan", () => {
       "e2e-engine": true,
       macos: true,
       windows: true,
-      linux: true,
+      "linux-keyring": true,
     });
   });
 
@@ -549,7 +549,7 @@ describe("the plan", () => {
       "macos-package": false,
       windows: false,
       "windows-package": false,
-      linux: false,
+      "linux-keyring": false,
       engine: false,
     });
     expect(pr(["packages/ui/src/notify.ts"])).toEqual({
@@ -557,7 +557,7 @@ describe("the plan", () => {
       older: false,
       macos: false,
       "macos-package": false,
-      linux: false,
+      "linux-keyring": false,
       engine: false,
     });
     expect(pr(["pnpm-lock.yaml"])).toEqual(ALL);

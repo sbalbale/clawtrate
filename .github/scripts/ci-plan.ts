@@ -32,7 +32,7 @@ export const SWITCHES = {
   windows: "windows",
   "windows-probe": "windows",
   "windows-package": "windows-package",
-  linux: "linux",
+  "linux-keyring": "linux-keyring",
   keychain: "keychain",
 } as const;
 
@@ -285,10 +285,11 @@ export const WINDOWS_PATHS = [
   "packages/import/test/openclaw-tables.ts",
 ];
 
-// The linux job's check: Electron's safeStorage on a keyring of its own, through the app's box, its
-// launch rules and the stores it seals (test/ci-linux-gate.test.ts follows what the check loads).
+// The linux-keyring job's check: Electron's safeStorage on a keyring of its own, through the app's
+// box, its launch rules and the stores it seals (test/ci-linux-keyring-gate.test.ts follows what the
+// check loads).
 // It loads the stores' workspace packages too; their own tests cover them.
-export const LINUX_PATHS = [
+export const LINUX_KEYRING_PATHS = [
   ".github/workflows/ci.yml",
   "package.json",
   "pnpm-lock.yaml",
@@ -617,7 +618,7 @@ const windowsInput = jobInputs(WINDOWS_PATHS);
 /** The windows job runs every test file with this name, whole. Adding one changes no list. */
 const inWindows = (path: string) => path.endsWith(".windows.test.ts") || windowsInput(path);
 const inWindowsPackage = jobInputs(WINDOWS_PACKAGE_PATHS);
-const inLinux = jobInputs(LINUX_PATHS);
+const inLinuxKeyring = jobInputs(LINUX_KEYRING_PATHS);
 const inEngine = jobInputs(ENGINE_PATHS);
 const inOlderClients = jobInputs(OLDER_CLIENT_PATHS);
 const inMobile = anyOf(MOBILE_PATHS);
@@ -995,7 +996,7 @@ export function plan(run: Run): Decision {
   );
   set("windows", code.find(inWindows));
   set("windows-package", code.find(inWindowsPackage));
-  set("linux", code.find(inLinux));
+  set("linux-keyring", code.find(inLinuxKeyring));
   set("visual", code.find(needsVisual));
   return decided;
 }

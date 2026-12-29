@@ -49,7 +49,7 @@ A draft runs only the quick checks: format, lint, types and unit tests. Mark it 
 | `macos-package`             | An unsigned `pnpm package:mac`, then `pnpm check:packaged` on an app it builds itself.                                                                                             |
 | `windows`, `windows-probe`  | On Windows Server 2025, the Windows unit tests and `pnpm test:desktop-updates`, and the check of the first window's probe.                                                         |
 | `windows-package`           | An unsigned `pnpm package:win`, a silent install, the Start menu shortcut, `pnpm check:packaged` against the installed app, and a silent uninstall that must leave nothing behind. |
-| `linux`                     | On Ubuntu 24.04 under Xvfb, Electron's secure storage on a session bus and a gnome-keyring of the check's own.                                                                     |
+| `linux-keyring`             | On Ubuntu 24.04 under Xvfb, Electron's secure storage on a session bus and a gnome-keyring of the check's own.                                                                     |
 
 On a pull request the two Mac jobs are called `macos-pr` and `macos-package-pr`. They start once lint, types and unit tests have passed, and wait in line when three pull request jobs already hold a Mac.
 

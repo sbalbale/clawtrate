@@ -67,7 +67,7 @@ jobs:
       engine: ${{ steps.plan.outputs.engine }}
       windows: ${{ steps.plan.outputs.windows }}
       windows-package: ${{ steps.plan.outputs.windows-package }}
-      linux: ${{ steps.plan.outputs.linux }}
+      linux-keyring: ${{ steps.plan.outputs.linux-keyring }}
       keychain: ${{ steps.plan.outputs.keychain }}
     steps:
       # A PR checks out its merge commit. Two levels include the base we
@@ -792,9 +792,9 @@ jobs:
 
   # What needs Linux's own desktop services: Electron's secure storage on a session bus and a
   # gnome-keyring the check starts for itself, never a person's, with a display from Xvfb.
-  linux:
+  linux-keyring:
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: needs.changes.outputs.linux-keyring == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -893,7 +893,7 @@ jobs:
         windows,
         windows-probe,
         windows-package,
-        linux,
+        linux-keyring,
         keychain,
       ]
     if: always()

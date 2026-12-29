@@ -1,4 +1,4 @@
-// The linux job runs Electron's secure storage check on Linux. Its path list starts the job for
+// The linux-keyring job runs Electron's secure storage check on Linux. Its path list starts the job for
 // what that check runs and loads: the test file, the app's modules its Electron processes load by
 // path, and what those import. The stores' workspace packages are left to their own tests.
 import { readFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { basename, join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { LINUX_PATHS, plan } from "../.github/scripts/ci-plan.ts";
+import { LINUX_KEYRING_PATHS, plan } from "../.github/scripts/ci-plan.ts";
 import { reached, ROOT, tracked } from "./ci-gate.ts";
 
 const yaml = createRequire(join(ROOT, "apps/desktop/package.json"))("js-yaml") as {
@@ -86,9 +86,9 @@ function cases(file: string): number {
 
 const stepText = (step: Step) => [step.name, step.uses, step.run].filter(Boolean).join("\n");
 
-describe("the linux job", () => {
+describe("the linux-keyring job", () => {
   it("#6985: runs the keyring check once, under a display, after Electron is fetched and its sandbox helper made setuid root, and fails unless every case passes", () => {
-    const job = workflow.jobs.linux!;
+    const job = workflow.jobs["linux-keyring"]!;
     const { steps } = job;
     // A GitHub-hosted image with Ubuntu's own packages of the programs the check starts.
     expect(job["runs-on"]).toMatch(/^ubuntu-\d{2}\.\d{2}$/);
@@ -145,7 +145,9 @@ describe("the linux job", () => {
     // The modules the check's processes load are the ones listed here, and no others.
     expect(loadedByPath(CHECK).toSorted()).toEqual(LOADED.map((file) => basename(file)).toSorted());
     const starts = (file: string) =>
-      ["pull_request", "merge_group"].every((event) => plan({ event, files: [file] }).plan.linux);
+      ["pull_request", "merge_group"].every(
+        (event) => plan({ event, files: [file] }).plan["linux-keyring"],
+      );
     const inputs = [
       ...reached([CHECK, ...LOADED, "test/run-temp.ts"]),
       "vitest.config.ts",
@@ -158,7 +160,7 @@ describe("the linux job", () => {
     for (const file of LOADED) expect(inputs).toContain(file);
     expect(
       inputs.filter((file) => !starts(file)),
-      "A change to these doesn't start the linux job. Add them to LINUX_PATHS in .github/scripts/ci-plan.ts",
+      "A change to these doesn't start the linux-keyring job. Add them to LINUX_KEYRING_PATHS in .github/scripts/ci-plan.ts",
     ).toEqual([]);
     // What the job leaves alone: the interface, and the engine and its agents.
     for (const file of ["packages/ui/src/Shell.tsx", "packages/engine/src/run.ts"])
@@ -166,7 +168,7 @@ describe("the linux job", () => {
   });
 
   it("#6985: lists no path that matches nothing", () => {
-    for (const path of LINUX_PATHS)
+    for (const path of LINUX_KEYRING_PATHS)
       expect(tracked(`:(glob)${path}`).length, `${path} matches a file`).toBeGreaterThan(0);
   });
 });
