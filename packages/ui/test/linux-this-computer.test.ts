@@ -180,11 +180,26 @@ describe("a code for this computer's own address that nobody can say yes to", ()
   const said = (here: string) =>
     `It needs a yes on another device, and there isn't one. An administrator of ${here} can make your account an administrator too. Then press Connect again. Your account can be changed back afterwards.`;
 
-  it("#6985: names this computer as the app does: this computer on Linux, this PC on Windows, this Mac on a Mac", () => {
-    for (const here of ["this computer", "this PC", "this Mac"])
-      expect(connectProblem(nobody, here, undefined, null, "127.0.0.1:4790")).toEqual({
+  const yesOnly = "It needs a yes on another device, and there isn't one.";
+
+  it("#6985: on a Mac, says an administrator of this Mac can make the account an administrator too", () => {
+    expect(connectProblem(nobody, "this Mac", undefined, null, "127.0.0.1:4790", "darwin")).toEqual(
+      {
         line: "This app can't be let back in yet.",
-        reason: said(here),
+        reason: said("this Mac"),
+      },
+    );
+  });
+
+  it("#6985: on Linux, Windows or a system it doesn't know, says only that it needs a yes on another device", () => {
+    for (const [here, platform] of [
+      ["this computer", "linux"],
+      ["this PC", "win32"],
+      ["this computer", undefined],
+    ] as const)
+      expect(connectProblem(nobody, here, undefined, null, "127.0.0.1:4790", platform)).toEqual({
+        line: "This app can't be let back in yet.",
+        reason: yesOnly,
       });
   });
 
