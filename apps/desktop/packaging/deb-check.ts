@@ -186,9 +186,19 @@ function checkControl(entries: ReadEntry[], arch: DebArch, problems: string[]) {
   for (const [name, expected, source] of scripts) {
     const script = files.get(name);
     if (!script) problems.push(`it has no ${name}`);
-    else if (script.data.toString("utf8") !== expected())
+    else if (!matches(script.data.toString("utf8"), expected, problems))
       problems.push(`its ${name} is not ${source}`);
     else if ((script.mode & 0o755) !== 0o755) problems.push(`its ${name} is not a program`);
+  }
+}
+
+/** Whether `text` is what `expected` gives; where that throws, a problem says why, and it is not. */
+function matches(text: string, expected: () => string, problems: string[]): boolean {
+  try {
+    return text === expected();
+  } catch (error) {
+    problems.push((error as Error).message);
+    return false;
   }
 }
 

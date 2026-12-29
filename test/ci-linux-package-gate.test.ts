@@ -126,7 +126,7 @@ describe("the linux-package jobs' gate", () => {
     expect(start).not.toMatch(/\b(pkill|killall)\b/);
   });
 
-  it("lists every file the build reaches outside packages/", () => {
+  it("#6985: lists every file the build reaches outside packages/", () => {
     const entries = [
       "apps/desktop/packaging/bundle.ts",
       "apps/desktop/packaging/build.ts",
@@ -138,7 +138,7 @@ describe("the linux-package jobs' gate", () => {
     );
   });
 
-  it("lists the scripts the install job runs, the workflow and the files it installs from", () => {
+  it("#6985: lists the scripts the install job runs, the workflow and the files it installs from", () => {
     for (const file of [
       ...tracked(`${SCRIPTS}/*`),
       ".github/workflows/ci.yml",
@@ -149,7 +149,7 @@ describe("the linux-package jobs' gate", () => {
       expect(covered.has(file), file).toBe(true);
   });
 
-  it("lists no path that matches nothing", () => {
+  it("#6985: lists no path that matches nothing", () => {
     for (const path of LINUX_PACKAGE_PATHS)
       expect(tracked(`:(glob)${path}`).length, `${path} matches a file`).toBeGreaterThan(0);
   });

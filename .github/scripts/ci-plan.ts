@@ -116,7 +116,7 @@ export const ENGINE_PACKAGE_PATHS = [
   "packages/machines/**",
 ];
 
-// Both desktop installers include the engine. The updater tests build their own app.
+// Every desktop package includes the engine. The updater tests build their own app.
 export const DESKTOP_PACKAGE_PATHS = [
   ".github/workflows/ci.yml",
   "package.json",
@@ -146,8 +146,8 @@ export const DESKTOP_PACKAGE_PATHS = [
 // The Linux package job builds both Debian packages, which hold what the other installers do, and
 // reads each back with packaging/deb-check.ts. Its install job checks each with the scripts in
 // apps/desktop/packaging/linux. test/ci-linux-package-gate.test.ts checks the list against what the
-// build reaches.
-export const LINUX_PACKAGE_PATHS = [...DESKTOP_PACKAGE_PATHS];
+// build reaches. deb-check.ts checks the menu entry against the link scheme in chat-link.ts.
+export const LINUX_PACKAGE_PATHS = [...DESKTOP_PACKAGE_PATHS, "packages/core/src/chat-link.ts"];
 
 // The Mac's package job also runs the launch check. The gate test follows what that loads.
 export const MACOS_PACKAGE_PATHS = [

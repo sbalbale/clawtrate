@@ -100,13 +100,23 @@ wanted=$(sed -n 's/^StartupWMClass=//p' "$entry")
 while ((SECONDS - started < 20)); do sleep 1; done
 running "$app" || fail "the app quit within 20 seconds of starting"
 
+# The time process $1 started, in clock ticks after boot, from /proc/<pid>/stat: with its id, it
+# names that one process, never a later one given the same id.
+started_at() {
+  local line fields
+  read -r line 2> /dev/null < "/proc/$1/stat" || return 1
+  fields=(${line##*) })
+  echo "${fields[19]}"
+}
+
 # Every process the app started, from each one's parent in /proc/<pid>/stat.
-declare -A parent
+declare -A parent start
 for stat in /proc/[0-9]*/stat; do
   read -r line 2> /dev/null < "$stat" || continue
   fields=(${line##*) })
   pid=${stat#/proc/}
   parent[${pid%/stat}]=${fields[1]}
+  start[${pid%/stat}]=${fields[19]}
 done
 processes=("$app")
 for ((i = 0; i < ${#processes[@]}; i++)); do
@@ -123,10 +133,12 @@ for pid in "${processes[@]}"; do
   echo "Process $pid: ${type#--type=}."
   case "$arguments" in *--no-sandbox*) fail "process $pid ($type) runs with --no-sandbox" ;; esac
   [ "$type" = --type=renderer ] || continue
+  # A page process that has ended meanwhile is not counted.
+  status=$(cat "/proc/$pid/status" 2> /dev/null) || continue
   renderers=$((renderers + 1))
-  seccomp=$(awk '/^Seccomp:/ { print $2 }' "/proc/$pid/status")
-  ids=$(awk '/^NSpid:/ { print NF - 1 }' "/proc/$pid/status")
-  nspid=$(grep '^NSpid:' "/proc/$pid/status" | tr -s ' \t' ' ')
+  seccomp=$(awk '/^Seccomp:/ { print $2 }' <<< "$status")
+  ids=$(awk '/^NSpid:/ { print NF - 1 }' <<< "$status")
+  nspid=$(grep '^NSpid:' <<< "$status" | tr -s ' \t' ' ' || true)
   echo "Page process $pid: Seccomp: $seccomp, $nspid."
   [ "$seccomp" = 2 ] || fail "page process $pid is not filtered by seccomp (Seccomp: $seccomp)"
   [ "${ids:-0}" -ge 2 ] || fail "page process $pid is not in a PID namespace of its own ($nspid)"
@@ -140,10 +152,12 @@ if [ "${1:-}" = --apparmor ]; then
 fi
 
 stop
-# What the app started ends with it; anything left is stopped by its process id.
+# What the app started ends with it; anything left is stopped by its process id, once its start
+# time shows it is still the process the app started.
+ours() { running "$1" && [ "$(started_at "$1")" = "${start[$1]}" ]; }
 for _ in $(seq 20); do
   left=()
-  for pid in "${processes[@]}"; do running "$pid" && left+=("$pid"); done
+  for pid in "${processes[@]}"; do ours "$pid" && left+=("$pid"); done
   [ "${#left[@]}" -gt 0 ] || break
   sleep 0.5
 done

@@ -2,9 +2,10 @@
 # In a plain Ubuntu or Debian container, as root: installs a Clawtrate Debian package with apt-get,
 # taking only what it depends on, checks what it installed (installed-check.sh), removes it with
 # `apt-get purge` and checks that nothing is left (removed-check.sh). With --start it also starts
-# the app as a user who is not root (start-check.sh) before the purge. In a container Chromium
-# sandboxes the app with its setuid helper, which needs the container started with
-# --cap-add SYS_ADMIN.
+# the app as a user who is not root (start-check.sh) before the purge. That needs the container
+# started with --cap-add SYS_ADMIN: without it Docker refuses the namespaces Chromium's sandbox
+# makes, even through the setuid helper. With it root can make a user namespace, so the postinst
+# leaves the helper 0755.
 #
 #   docker run --rm -v <folder of the .deb>:/debs:ro -v <this folder>:/checks:ro ubuntu:24.04 \
 #     /checks/container-check.sh /debs/clawtrate_<version>_<architecture>.deb [--start]
