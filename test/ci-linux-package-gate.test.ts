@@ -95,8 +95,13 @@ describe("the linux-package jobs' gate", () => {
     const start = at(`${SCRIPTS}/start-check.sh --apparmor`);
     expect(start).toBeGreaterThan(runner);
     expect(runs[start]).not.toContain("sudo");
+    // Links opened with xdg-open through the menu entry, with xdg-open there to open them.
+    expect(install).toContain("xdg-utils python3");
+    const links = at(`${SCRIPTS}/link-check.sh`);
+    expect(links).toBeGreaterThan(start);
+    expect(runs[links]).not.toContain("sudo");
     const purge = at("sudo apt-get purge -y -qq clawtrate");
-    expect(purge).toBeGreaterThan(start);
+    expect(purge).toBeGreaterThan(links);
     expect(runs[purge]).toContain(`sudo ${SCRIPTS}/removed-check.sh`);
     expect(JSON.stringify(job)).not.toContain("no-sandbox");
   });
@@ -104,14 +109,16 @@ describe("the linux-package jobs' gate", () => {
   it("#6985: a container installs the package twice, as an upgrade does, then purges it", () => {
     const steps = script("container-check.sh")
       .split("\n")
-      .filter((line) => /^\s*(apt-get (install|purge)|"\$here\/)/.test(line))
+      .filter((line) => /^\s*(apt-get (install|purge)|"\$here\/|runuser )/.test(line))
       .map((line) => line.trim());
     expect(steps).toEqual([
       'apt-get install -y -qq --no-install-recommends "$deb" > /dev/null',
       '"$here/installed-check.sh"',
       'apt-get install -y -qq --no-install-recommends --reinstall "$deb" > /dev/null',
       '"$here/installed-check.sh"',
-      "apt-get install -y -qq --no-install-recommends xvfb xauth x11-utils dbus > /dev/null",
+      "apt-get install -y -qq --no-install-recommends xvfb xauth x11-utils dbus desktop-file-utils \\",
+      'runuser -u clawtrate-check -- "$here/start-check.sh"',
+      'runuser -u clawtrate-check -- "$here/link-check.sh"',
       "apt-get purge -y -qq clawtrate > /dev/null",
       '"$here/removed-check.sh"',
     ]);
@@ -124,6 +131,19 @@ describe("the linux-package jobs' gate", () => {
     expect(start).toContain('if [ "$(id -u)" = 0 ]; then');
     // A process of the app's is stopped by its id alone.
     expect(start).not.toMatch(/\b(pkill|killall)\b/);
+  });
+
+  it("#6985: the link check opens clawtrate links with xdg-open through the menu entry, closed and open, never as root", () => {
+    const links = script("link-check.sh");
+    expect(links).toContain('if [ "$(id -u)" = 0 ]; then');
+    expect(links).toContain(`command=$(sed -n 's/^Exec=//p' "$entry")`);
+    // Closed: the link reaches a new app after `--`. Open: the app's page gets its values.
+    expect(links).toContain('xdg-open "$closed"');
+    expect(links).toContain('[ "$given" = "$program -- $closed" ]');
+    expect(links).toContain('xdg-open "$open"');
+    expect(links).toContain('[ "$heard" = "$wanted" ]');
+    expect(links).not.toMatch(/\b(pkill|killall)\b/);
+    expect(links).not.toContain("no-sandbox");
   });
 
   it("#6985: lists every file the build reaches outside packages/", () => {
