@@ -1573,14 +1573,13 @@ describe("Clawtrate links and the badge on Linux", () => {
     expect(fromPage(window)).toBeNull();
   });
 
-  it("#6985: a launch from the menu, with nothing after `--`, or a link before it, gives the window none", async () => {
-    for (const args of [["--"], [link("Before")], [link("Before"), "--"]]) {
-      recorded.calls.length = 0;
-      recorded.windows.length = 0;
-      vi.resetModules();
-      const window = await startWith("linux", args, true, PROGRAM);
-      expect(fromPage(window), args.join(" ")).toBeNull();
-    }
+  it.each([
+    ["from the menu, with nothing after `--`", ["--"]],
+    ["with a link and no `--`", [link("Before")]],
+    ["with a link before `--`", [link("Before"), "--"]],
+  ])("#6985: a launch %s gives the window no link", async (_how, args) => {
+    const window = await startWith("linux", args, true, PROGRAM);
+    expect(fromPage(window)).toBeNull();
   });
 
   it("#6985: a second launch brings the window forward and hands over its link, the latest only", async () => {
