@@ -129,7 +129,8 @@ echo "The app runs ${#processes[@]} processes."
 renderers=0
 for pid in "${processes[@]}"; do
   arguments=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null) || continue
-  type=$(grep -o -- '--type=[a-z-]*' <<< "$arguments" || echo "--type=browser")
+  type=$(grep -o -- '--type=[a-z-]*' <<< "$arguments" | head -n 1 || true)
+  type=${type:---type=browser}
   echo "Process $pid: ${type#--type=}."
   case "$arguments" in *--no-sandbox*) fail "process $pid ($type) runs with --no-sandbox" ;; esac
   [ "$type" = --type=renderer ] || continue
