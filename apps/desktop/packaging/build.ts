@@ -123,11 +123,8 @@ export async function packageDesktop(
     process.exit(1);
   }
   const plan = signingPlan(process.env);
-  console.log(
-    target === "linux"
-      ? "Signing plan: none. The Debian packages are not signed."
-      : signingSummary(plan, target),
-  );
+  if (target === "linux") console.log("Signing plan: none. The Debian packages are not signed.");
+  else console.log(signingSummary(plan, target));
 
   // The exact Electron the app is developed and tested with.
   const require = createRequire(join(APP_DIR, "package.json"));
