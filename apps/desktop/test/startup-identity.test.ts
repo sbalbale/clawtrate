@@ -505,6 +505,12 @@ vi.mock("../src/engine/process.ts", async (importOriginal) => {
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 let dataDir: string;
+/** The listeners this test process had for the signals that quit Linux's app, before each test. */
+let signalListeners: Map<NodeJS.Signals, Function[]>;
+const QUIT_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+/** The listener the app added for `signal` in this test. */
+const appSignal = (signal: NodeJS.Signals) =>
+  process.listeners(signal).find((listener) => !signalListeners.get(signal)!.includes(listener));
 
 beforeEach(() => {
   recorded.calls.length = 0;
@@ -545,6 +551,7 @@ beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), "clawtrate-startup-"));
   vi.stubEnv("CLAWTRATE_DATA_DIR", dataDir);
   vi.stubEnv("CLAWTRATE_SCREENSHOT", "");
+  signalListeners = new Map(QUIT_SIGNALS.map((signal) => [signal, process.listeners(signal)]));
   vi.resetModules();
 });
 
@@ -552,6 +559,10 @@ afterEach(async () => {
   // A quit under way asks again a turn after what it waits for: that belongs to its own test.
   for (let turn = 0; turn < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
   Object.defineProperty(process, "platform", platform);
+  // A Linux start's own signal listeners go with its test.
+  for (const signal of QUIT_SIGNALS)
+    for (const listener of process.listeners(signal))
+      if (!signalListeners.get(signal)!.includes(listener)) process.off(signal, listener);
   vi.unstubAllEnvs();
   rmSync(dataDir, { recursive: true, force: true });
   for (const dir of recorded.userData.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -2950,7 +2961,10 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
         }),
     );
     window.close();
-    // The close is held for the quit it asked for, which Electron begins with `before-quit`.
+    // The close is held for the quit it asked for, a turn later, which Electron begins with
+    // `before-quit`.
+    expect([window.closed, recorded.quits]).toEqual([false, 0]);
+    await turn();
     expect([window.closed, recorded.quits]).toEqual([false, 1]);
     expect(quit()).toBe(true);
     expect(recorded.sheet).toHaveBeenCalledExactlyOnceWith(
@@ -2973,6 +2987,7 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
     expect(recorded.runtimeUse).not.toContain("engine.stop");
     // The next close asks again.
     window.close();
+    await turn();
     expect(quit()).toBe(true);
     expect(recorded.sheet).toHaveBeenCalledTimes(2);
     expect(recorded.ask).not.toHaveBeenCalled();
@@ -2997,6 +3012,7 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
     const window = await startWith("linux", []);
     window.minimized = true;
     window.close();
+    await turn();
     expect([window.closed, recorded.quits]).toEqual([false, 1]);
     expect(quit()).toBe(true);
     expect(recorded.ask).toHaveBeenCalledExactlyOnceWith(
@@ -3017,6 +3033,7 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
     const window = await startWith("linux", []);
     window.minimized = true;
     window.close();
+    await turn();
     expect(quit()).toBe(true);
     expect(recorded.ask).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ message: "Otto is waiting for approval. Quit and stop it?" }),
@@ -3025,6 +3042,18 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
     recorded.store!.update((state) => ({ ...state, tasksByBot: { a: [] } }));
     window.close();
     expect([window.closed, recorded.quits]).toEqual([true, 2]);
+  });
+
+  it("#6985: a screenshot check nobody watches closes and quits with a bot at work, and nothing is asked", async () => {
+    recorded.tasks = { a: [open] };
+    vi.stubEnv("CLAWTRATE_SCREENSHOT", join(dataDir, "shot.png"));
+    const window = await startWith("linux", []);
+    window.close();
+    expect(window.closed).toBe(true);
+    expect(quit()).toBe(true);
+    await vi.waitFor(() => expect(recorded.runtimeUse).toContain("engine.stop"));
+    expect(recorded.ask).not.toHaveBeenCalled();
+    expect(recorded.sheet).not.toHaveBeenCalled();
   });
 
   it("#6985: as Linux shuts down the engine starts no run, and the quit that follows asks nothing", async () => {
@@ -3040,6 +3069,22 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
     expect(recorded.ask).not.toHaveBeenCalled();
     expect(recorded.sheet).not.toHaveBeenCalled();
   });
+
+  it.each(QUIT_SIGNALS)(
+    "#6985: a signal to quit, as a logout or kill sends, quits at once with a bot at work, and nothing is asked: %s",
+    async (signal) => {
+      recorded.tasks = { a: [open] };
+      await startWith("linux", []);
+      appSignal(signal)!(signal);
+      expect(recorded.runtimeUse).toContain("engine.pauseRuns true");
+      expect(recorded.quits).toBe(1);
+      expect(quit()).toBe(true);
+      await vi.waitFor(() => expect(recorded.runtimeUse).toContain("engine.stop"));
+      await vi.waitFor(() => expect(quit()).toBe(false));
+      expect(recorded.ask).not.toHaveBeenCalled();
+      expect(recorded.sheet).not.toHaveBeenCalled();
+    },
+  );
 
   it("#6985: a shutdown takes the question off the window, and the quit goes ahead without an answer", async () => {
     await closed();

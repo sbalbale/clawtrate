@@ -110,7 +110,7 @@ import {
   type MoveHost,
 } from "./move-to-applications.ts";
 import { movingOptions, showMoving } from "./moving-window.ts";
-import { onSessionEnd, onShutdown } from "./session-end.ts";
+import { onQuitSignal, onSessionEnd, onShutdown } from "./session-end.ts";
 import { slowStart, startingOptions, type SlowStart } from "./starting-window.ts";
 import { updateSettings } from "./update/update-settings.ts";
 import { createUpdatePreferenceStore } from "./update/preferences.ts";
@@ -691,9 +691,11 @@ function createWindow(hostReady?: Promise<void>): BrowserWindow {
     // with the window still up, so its question stands there and Cancel leaves it as it was (#6985).
     win.on("close", (event) => {
       if (quitting || endingSession || !started || !thisMac) return;
+      if (process.env.CLAWTRATE_SCREENSHOT) return;
       if (stoppedBotIds(thisMac.state).length === 0) return;
       event.preventDefault();
-      app.quit();
+      // Never within the window's own close, which the quit would close again.
+      setImmediate(() => app.quit());
     });
   }
   if (process.platform !== "darwin") {
@@ -1454,13 +1456,20 @@ async function main(): Promise<void> {
     });
   }
   // Linux says it shuts down or restarts before it quits the app: from then on nothing is asked, and
-  // no run starts that would only be cut off (#6985).
-  if (process.platform === "linux")
-    onShutdown(powerMonitor, () => {
+  // no run starts that would only be cut off (#6985). A signal to quit, as a logout, `kill` or Ctrl+C
+  // in a terminal sends, has nobody at the window to answer either, so it quits at once.
+  if (process.platform === "linux") {
+    const ending = () => {
       endingSession = true;
       goes.abort();
       void engineProcess?.pauseRuns(true);
+    };
+    onShutdown(powerMonitor, ending);
+    onQuitSignal(process, () => {
+      ending();
+      app.quit();
     });
+  }
   if (computer) {
     powerMonitor.on("lock-screen", () => computer.lock(true));
     powerMonitor.on("unlock-screen", () => computer.lock(false));
@@ -2571,7 +2580,9 @@ const askQuit = quitAsker({
  * nothing yet: its installer's quit (`quitAfterLaunch`) comes here, after the restart's own question.
  */
 function confirmQuit(update = false): "keep" | "stop" | "cancel" | undefined {
-  if ((process.platform !== "darwin" && process.platform !== "linux") || endingSession) return;
+  if (process.platform !== "darwin" && process.platform !== "linux") return;
+  // A check nobody watches, with nobody to answer.
+  if (process.env.CLAWTRATE_SCREENSHOT || endingSession) return;
   const choice = askQuit(update);
   if (choice === "keep") window?.close();
   return choice;

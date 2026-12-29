@@ -26,3 +26,16 @@ export function onShutdown(
   power.on("shutdown", () => {});
   power.on("shutdown", ending);
 }
+
+/**
+ * Calls `ending` as a signal asks the app to quit on Linux, as a logout or `kill` does, Ctrl+C or a
+ * terminal closed, where nobody may be at the window to answer a question. Electron quits on these
+ * by itself, through `before-quit`, which a question could hold up. A listener of the app's own
+ * takes the signal in its place, so `ending` must quit.
+ */
+export function onQuitSignal(
+  proc: { on(signal: "SIGTERM" | "SIGINT" | "SIGHUP", listener: () => void): unknown },
+  ending: () => void,
+): void {
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) proc.on(signal, ending);
+}
