@@ -3,7 +3,8 @@
 // for OpenClaw from OpenClaw's own repository (`ui/public/favicon.svg`, at rest), for OpenCode
 // from Simple Icons (`icons/opencode.svg`), as Providers draws it, for Kiro and GitHub Copilot
 // from Lobe Icons (`@lobehub/icons-static-svg`, `icons/kiro.svg` and `icons/githubcopilot.svg`),
-// and for Antigravity from Google's own press kit (antigravity.google/press, "Icon - one color").
+// for pi from pi's own repository (`apps/roam-mac/App/AppIcon.icon/Assets/pi-logo.svg`), and for
+// Antigravity from Google's own press kit (antigravity.google/press, "Icon - one color").
 // Only the shapes are kept: paths and circles with their fill and stroke, and the viewBox. Where each came from, and its licence, is in
 // `tools/credits/manual.json`.
 
@@ -15,6 +16,7 @@ export type AgentLogoKey =
   | "opencode"
   | "kiro"
   | "copilot"
+  | "pi"
   | "antigravity"
   | "openclaw"
   | "hermes"
@@ -58,6 +60,7 @@ export const ENGINE_AGENT_LOGOS: Readonly<Record<EngineAgentKind, AgentLogoKey>>
   opencode: "opencode",
   kiro: "kiro",
   copilot: "copilot",
+  pi: "pi",
   antigravity: "antigravity",
 };
 
@@ -123,6 +126,16 @@ export const AGENT_LOGOS: Readonly<Record<AgentLogoKey, AgentLogo>> = {
         fill: "currentColor",
         fillRule: "evenodd",
       },
+    ],
+  },
+  // pi's three blocks keep their own colours.
+  pi: {
+    viewBox: "0 0 560 560",
+    oneColour: false,
+    shapes: [
+      { type: "path", d: "M560 560H420V280H560V560Z", fill: "#f1be58" },
+      { type: "path", d: "M420 0V280H280V140H0V0H420Z", fill: "#f08f88" },
+      { type: "path", d: "M140 560H0V140H140V280H280V420H140V560Z", fill: "#4d9abf" },
     ],
   },
   antigravity: {

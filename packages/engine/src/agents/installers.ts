@@ -29,6 +29,9 @@ type InstallSystem = "posix" | "windows";
  * `COPILOT_VERSION`: the newest that was seen to install and start with no terminal. Kiro's newest can come as a Mac app
  * that its script puts in Applications and opens, and Copilot's as a major its adapter isn't for.
  *
+ * pi's are its maker's own install script for each system, as pi's quickstart gives them
+ * (pi.dev/docs, "Install pi"). The engine has no steps of its own for it: the line is only shown.
+ *
  * Antigravity's are its maker's own install script for each system, as Antigravity's quickstart
  * gives them (antigravity.google/docs/getting-started, the CLI tab). The engine has no steps of its
  * own for it: the line is only shown.
@@ -68,6 +71,10 @@ const LINES: Readonly<Record<KnownAgent, Readonly<Record<InstallSystem, string>>
   opencode: OPENCODE_LINES,
   kiro: KIRO_LINES,
   copilot: COPILOT_LINES,
+  pi: {
+    posix: "curl -fsSL https://pi.dev/install.sh | sh",
+    windows: "irm https://pi.dev/install.ps1 | iex",
+  },
   antigravity: {
     posix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
     windows: "irm https://antigravity.google/cli/install.ps1 | iex",
@@ -82,8 +89,9 @@ type SignedInBy = "engine" | "code" | "person";
  * opens on its computer (`engine`), or only by a page and a short code, on its computer too
  * (`code`); or the person, in a terminal of their own. OpenCode's sign-in asks its questions in the
  * terminal it runs in, which a program the engine starts never has, so the person runs it and then
- * asks the engine to look again. Antigravity's is the person's too, until a sign-in of it started
- * by the engine has been tried on the real program.
+ * asks the engine to look again. pi's needs a terminal too, and signs in to one provider of models
+ * at a time. Antigravity's is the person's too, until a sign-in of it started by the engine has
+ * been tried on the real program.
  */
 const SIGNED_IN_BY: Readonly<Record<KnownAgent, SignedInBy>> = {
   claude: "engine",
@@ -91,6 +99,7 @@ const SIGNED_IN_BY: Readonly<Record<KnownAgent, SignedInBy>> = {
   opencode: "person",
   kiro: "code",
   copilot: "engine",
+  pi: "person",
   antigravity: "person",
 };
 
@@ -101,8 +110,22 @@ export const signedInBy = (agent: KnownAgent): SignedInBy => SIGNED_IN_BY[agent]
  * A turn's line when its agent refused it for want of a sign-in: where the person signs in, or
  * finds the agent's own command for it.
  */
-export const signInNeededLine = (agent: KnownAgent): string =>
-  `${AGENT_NAMES[agent]} isn't signed in. Sign in to it in Settings, then try again.`;
+export const signInNeededLine = (agent: KnownAgent, choice?: string): string => {
+  const provider = agent === "pi" ? providerOf(choice) : undefined;
+  // pi signs in to each provider apart, so it can be ready in Settings with this one signed out.
+  if (provider !== undefined)
+    return `pi isn't signed in to ${provider}. Run pi auth login ${provider} in a terminal, then try again.`;
+  return `${AGENT_NAMES[agent]} isn't signed in. Sign in to it in Settings, then try again.`;
+};
+
+/** The provider of a pi model, `provider/id`, when its name is one a command can carry as it is. */
+const providerOf = (choice: string | undefined): string | undefined => {
+  const at = choice?.indexOf("/") ?? -1;
+  const provider = choice?.slice(0, at);
+  return at > 0 && provider !== undefined && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(provider)
+    ? provider
+    : undefined;
+};
 
 /** The same for a turn of `bot` that ran without the person's plugins, which can bring a sign-in. */
 export const signInWithoutPluginsLine = (agent: KnownAgent, bot: string): string =>

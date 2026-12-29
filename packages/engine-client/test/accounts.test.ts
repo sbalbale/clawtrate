@@ -473,6 +473,7 @@ describe("accounts on the engine", () => {
       ["claude:claude", "claude", "ok"],
       ["opencode:opencode", "opencode", "ok"],
       ["kiro:kiro", "kiro", "ok"],
+      ["pi:pi", "pi", "ok"],
     ]);
     expect(accounts.models).toEqual([
       expect.objectContaining({ provider: "codex", id: DEFAULT_MODEL, name: "Codex picks" }),
@@ -487,6 +488,7 @@ describe("accounts on the engine", () => {
         name: "OpenCode picks",
       }),
       expect.objectContaining({ provider: "kiro", id: DEFAULT_MODEL, name: "Kiro picks" }),
+      expect.objectContaining({ provider: "pi", id: DEFAULT_MODEL, name: "pi picks" }),
     ]);
     expect(defaultModelName("claude")).toBe("Claude Code picks");
   });
@@ -506,7 +508,7 @@ describe("accounts on the engine", () => {
       state.accounts.accounts.find((each) => each.id === added),
     );
     expect(account).toMatchObject({ provider: "codex", label: "Work", status: "ok" });
-    expect(me.client.state.accounts.accounts).toHaveLength(5);
+    expect(me.client.state.accounts.accounts).toHaveLength(6);
 
     // New bot's own Create: the account, its provider and the one model it offers.
     const { botId } = await me.apply({

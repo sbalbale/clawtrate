@@ -94,6 +94,7 @@ describe("the logos' data", () => {
       "kiro",
       "openclaw",
       "opencode",
+      "pi",
       "tailscale",
     ]);
     for (const [name, logo] of Object.entries(AGENT_LOGOS)) {
@@ -138,6 +139,7 @@ describe("the logos' data", () => {
       opencode: "opencode",
       kiro: "kiro",
       copilot: "copilot",
+      pi: "pi",
       antigravity: "antigravity",
       claude: "claude-code",
       codex: "codex",

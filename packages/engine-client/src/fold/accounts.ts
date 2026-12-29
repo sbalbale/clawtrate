@@ -44,6 +44,8 @@ const PLAN_TITLES: Readonly<Record<BotAgent, (max: boolean) => string>> = {
   opencode: () => "OpenCode",
   kiro: () => "Kiro",
   copilot: () => "Your Copilot plan",
+  // It signs in to many providers of models, and names no one plan.
+  pi: () => "pi",
   antigravity: () => "Your Antigravity plan",
 };
 
@@ -61,7 +63,7 @@ function statusOf(
   agentHeld: GatewayAccount | undefined,
 ) {
   const found = shell.agents?.find((each) => each.agent === agent);
-  if (found === undefined || found.state === "ready") return "ok";
+  if (found === undefined || found.state === "ready" || found.state === "needs-plan") return "ok";
   if (found.state === "looking") return (held ?? agentHeld)?.status ?? null;
   if (found.state === "unchecked") return "unchecked";
   // There, and nothing says whether it is signed in: neither signed out nor missing.
@@ -143,6 +145,7 @@ function accountOf(
         ? `Through ${AGENT_NAMES[agent]}${onComputer(computer)}`
         : `Through ${AGENT_NAMES[agent]}.`,
     ...(plan === undefined ? {} : { plan }),
+    ...(subscription.namesNoPaidPlan && { namesNoPaidPlan: true as const }),
     ...(subscription.isDefault ? {} : { nameMax: SUBSCRIPTION_NAME_MAX_CHARS }),
     ...(subscription.startsHere ? { startsHere: true as const } : {}),
     ...(subscription.homeChanged ? { homeChanged: true as const } : {}),
