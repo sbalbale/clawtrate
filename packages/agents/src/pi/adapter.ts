@@ -1,5 +1,5 @@
-// pi, driven through its own program in its RPC mode (`pi --mode rpc`). The engine doesn't start it
-// yet: nothing outside this package and its checks uses it.
+// pi, driven through its own program in its RPC mode (`pi --mode rpc`). The engine knows it and
+// doesn't offer it yet: only a check or a development build that offers every known kind runs it.
 //
 // - A session is one process of pi in the bot's folder, on the conversation of an id the adapter
 //   gives it (`--session-id`): a new one's, or the one to go on with.

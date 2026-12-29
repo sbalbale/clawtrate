@@ -825,7 +825,8 @@ export const SIGN_INS: Readonly<
   kiro: { program: "kiro-cli", args: ["login"], homeVariable: null },
   copilot: { program: "copilot", args: COPILOT_SIGN_IN, homeVariable: null },
   // pi takes a folder of its own (`PI_CODING_AGENT_DIR`), but a person signs in to it in a terminal
-  // of their own, so it has one subscription on each computer.
+  // of their own, so it has one subscription on each computer. The engine never starts this: its
+  // sign-in is the person's (`SIGNED_IN_BY`), whose command names the provider.
   pi: { program: "pi", args: ["auth", "login"], homeVariable: null },
 };
 
