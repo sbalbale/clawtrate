@@ -2,8 +2,8 @@
 // own account in /proc, its window from the X server, and the desktop entry its package installs.
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 
 /** The program in the app's folder, as `linux.executableName` in apps/desktop/packaging/config.ts names it. */
 export const LINUX_EXECUTABLE = "clawtrate";
@@ -15,25 +15,64 @@ export const INSTALLED_APP = "/opt/Clawtrate";
  */
 export const DESKTOP_ENTRY = "clawtrate.desktop";
 
+/** A path as the system resolves it, links followed, or as written once nothing is there. */
+function real(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** Whether a `dbus-run-session` started this process or one above it, and so a bus of its own. */
+export function underDbusRunSession(pid = process.ppid): boolean {
+  for (let at = pid; at > 1;) {
+    try {
+      const program = readFileSync(`/proc/${at}/cmdline`, "utf8").split("\0")[0] ?? "";
+      if (basename(program) === "dbus-run-session") return true;
+      const text = readFileSync(`/proc/${at}/stat`, "utf8");
+      at = Number(text.slice(text.lastIndexOf(")") + 2).split(" ")[1]);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
  * Why the launch check can't run in this session, or null. The app needs an X server: CI and a
  * person's run give it one of its own with `xvfb-run -a`. It must not reach the account's own
  * session bus, where a notification or a keyring question from the app would reach the person's
- * desktop: `dbus-run-session` starts a bus of the run's own.
+ * desktop: `dbus-run-session` starts a bus of the run's own. A bus at a path is refused when it is
+ * the account's, links followed. One the check can't place, such as an abstract socket or one
+ * found in the runtime folder, is taken only under `dbus-run-session`.
  */
 export function linuxSessionProblem(
   env: NodeJS.ProcessEnv,
   uid = process.getuid?.() ?? -1,
+  ownBus = underDbusRunSession(),
 ): string | null {
   if (!env.DISPLAY)
     return "the launch check needs an X server of its own: run it under `xvfb-run -a`";
-  const own = new Set([`/run/user/${uid}/bus`]);
-  if (env.XDG_RUNTIME_DIR) own.add(join(env.XDG_RUNTIME_DIR, "bus"));
-  const paths = (env.DBUS_SESSION_BUS_ADDRESS ?? "")
-    .split(";")
-    .flatMap((address) => /(?:^unix:|,)path=([^,]+)/.exec(address)?.[1] ?? []);
-  if (paths.some((path) => own.has(path)))
-    return "the launch check must not reach this account's session bus: run it under `dbus-run-session`";
+  const refused =
+    "the launch check must not reach this account's session bus: run it under `dbus-run-session`";
+  const account = new Set([`/run/user/${uid}/bus`].map(real));
+  if (env.XDG_RUNTIME_DIR) account.add(real(join(env.XDG_RUNTIME_DIR, "bus")));
+  for (const address of (env.DBUS_SESSION_BUS_ADDRESS ?? "").split(";").filter(Boolean)) {
+    const colon = address.indexOf(":");
+    const transport = colon === -1 ? address : address.slice(0, colon);
+    let path: string | undefined;
+    try {
+      for (const pair of address.slice(colon + 1).split(",")) {
+        const [key, value] = pair.split("=", 2);
+        if (key === "path" && value !== undefined) path = decodeURIComponent(value);
+      }
+    } catch {
+      return refused;
+    }
+    if (transport === "unix" && path !== undefined ? account.has(real(path)) : !ownBus)
+      return refused;
+  }
   return null;
 }
 
@@ -145,7 +184,14 @@ function strings(line: string | undefined): string[] {
  * properties alone.
  */
 export function shownWindows(pid: number): X11Window[] {
-  const tree = execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8" });
+  let tree: string;
+  try {
+    tree = execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      throw new Error("the check reads the window with xwininfo and xprop: install x11-utils");
+    throw error;
+  }
   const ids = [...tree.matchAll(/^\s+(0x[0-9a-f]+)\s/gm)].map((match) => match[1]!);
   return ids.flatMap((id) => {
     let props: string;

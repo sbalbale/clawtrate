@@ -66,7 +66,10 @@ export async function fuseMismatches(binary: string, platform: string): Promise<
   const wire =
     platform === "darwin"
       ? ((await getCurrentFuseWire(binary)) as unknown as Record<number, number>)
-      : await executableFuseWire(binary, platform);
+      : platform === "win32" || platform === "linux"
+        ? await executableFuseWire(binary, platform)
+        : null;
+  if (wire === null) throw new Error(`No packaged app is checked on ${platform}`);
   const wanted = fuses(platform) as unknown as Record<string, unknown>;
   return Object.entries(wanted).flatMap(([key, on]) => {
     if (!/^\d+$/.test(key)) return [];

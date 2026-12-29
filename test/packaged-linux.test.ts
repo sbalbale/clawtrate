@@ -11,35 +11,81 @@ import {
   processTree,
   sandboxRefusal,
   stillRunning,
+  type TreeProcess,
+  underDbusRunSession,
 } from "../e2e-packaged/linux.ts";
 
 describe("the Linux launch check", () => {
   it("#6985: runs only on an X server and a session bus of the run's own", () => {
     const own = "unix:path=/tmp/dbus-0123456789,guid=00112233445566778899aabbccddeeff";
-    expect(linuxSessionProblem({ DISPLAY: ":99", DBUS_SESSION_BUS_ADDRESS: own }, 1000)).toBeNull();
+    const check = (env: NodeJS.ProcessEnv, ownBus = false) =>
+      linuxSessionProblem({ DISPLAY: ":99", ...env }, 1000, ownBus);
+    expect(check({ DBUS_SESSION_BUS_ADDRESS: own })).toBeNull();
     // With no bus at all the app reaches nothing of the account's.
-    expect(linuxSessionProblem({ DISPLAY: ":99" }, 1000)).toBeNull();
-    expect(linuxSessionProblem({ DBUS_SESSION_BUS_ADDRESS: own }, 1000)).toMatch(/xvfb-run -a/);
+    expect(check({})).toBeNull();
+    expect(linuxSessionProblem({ DBUS_SESSION_BUS_ADDRESS: own }, 1000, true)).toMatch(
+      /xvfb-run -a/,
+    );
     for (const account of [
       "unix:path=/run/user/1000/bus",
       "unix:guid=00112233445566778899aabbccddeeff,path=/run/user/1000/bus",
       `${own};unix:path=/run/user/1000/bus`,
+      // The same path, written another way.
+      "unix:path=/run/user/1000/../1000/bus",
+      "unix:path=/run/user/1000/%62us",
     ])
-      expect(
-        linuxSessionProblem({ DISPLAY: ":99", DBUS_SESSION_BUS_ADDRESS: account }, 1000),
-        account,
-      ).toMatch(/dbus-run-session/);
+      for (const ownBus of [false, true])
+        expect(check({ DBUS_SESSION_BUS_ADDRESS: account }, ownBus), account).toMatch(
+          /dbus-run-session/,
+        );
     expect(
-      linuxSessionProblem(
-        {
-          DISPLAY: ":99",
-          XDG_RUNTIME_DIR: "/var/run/me",
-          DBUS_SESSION_BUS_ADDRESS: "unix:path=/var/run/me/bus",
-        },
-        1000,
-      ),
+      check({
+        XDG_RUNTIME_DIR: "/var/run/me",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/var/run/me/bus",
+      }),
     ).toMatch(/dbus-run-session/);
+    // A bus the check can't place is taken only under dbus-run-session.
+    for (const unplaced of [
+      "unix:abstract=/tmp/dbus-0123456789,guid=00112233445566778899aabbccddeeff",
+      "unix:runtime=yes",
+      "unix:tmpdir=/tmp",
+      "tcp:host=localhost,port=1234",
+      "unix:path=/tmp/%zz",
+    ]) {
+      expect(check({ DBUS_SESSION_BUS_ADDRESS: unplaced }), unplaced).toMatch(/dbus-run-session/);
+      if (!unplaced.includes("%zz"))
+        expect(check({ DBUS_SESSION_BUS_ADDRESS: unplaced }, true), unplaced).toBeNull();
+    }
   });
+
+  it.runIf(process.platform === "linux")(
+    "#6985: knows a session bus that dbus-run-session started from the processes above the run",
+    async () => {
+      // A stand-in named dbus-run-session, with a child of its own as the check would be.
+      const standIn = spawn(
+        process.execPath,
+        [
+          "-e",
+          `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); console.log(c.pid); process.stdin.on("end", () => { c.kill(); process.exit(); }); process.stdin.resume()`,
+        ],
+        { argv0: "dbus-run-session", stdio: ["pipe", "pipe", "ignore"] },
+      );
+      const ended = once(standIn, "exit");
+      try {
+        const [line] = (await once(standIn.stdout!, "data")) as [Buffer];
+        const child = Number(line.toString().trim());
+        expect(underDbusRunSession(standIn.pid)).toBe(true);
+        expect(underDbusRunSession(child)).toBe(true);
+        // An ordinary process is under one only if this run is.
+        const ordinary = underDbusRunSession(process.pid);
+        expect(underDbusRunSession(process.ppid)).toBe(ordinary);
+        expect(underDbusRunSession(1)).toBe(false);
+      } finally {
+        standIn.stdin!.end();
+        await ended;
+      }
+    },
+  );
 
   it("#6985: says that Chromium stopped for want of a sandbox, in words of its own", () => {
     for (const line of [
@@ -80,32 +126,40 @@ describe("the Linux launch check", () => {
   it.runIf(process.platform === "linux")(
     "#6985: finds every process under the app, at any depth, and sees each one end",
     async () => {
-      // A child that starts a grandchild which ends a moment later, as Chromium's zygotes start
-      // the renderers.
-      const grandchild = "setTimeout(() => {}, 1500)";
+      // A child that starts a grandchild, as Chromium's zygotes start the renderers, and ends it
+      // when the test writes to the child.
+      const grandchild = "setInterval(() => {}, 999)";
       const child = spawn(
         process.execPath,
         [
           "-e",
-          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "ignore" }); setInterval(() => {}, 1000)`,
+          `const g = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "ignore" }); process.stdin.on("data", () => g.kill()); setInterval(() => {}, 1000)`,
         ],
-        { stdio: "ignore" },
+        { stdio: ["pipe", "ignore", "ignore"] },
       );
       const ended = once(child, "exit");
+      let tree: TreeProcess[] = [];
       try {
-        await expect.poll(() => processTree(child.pid!).length).toBe(2);
-        const tree = processTree(child.pid!);
+        await expect
+          .poll(() => {
+            tree = processTree(child.pid!);
+            return tree.length;
+          })
+          .toBe(2);
         expect(tree[0]!.pid).toBe(child.pid);
         expect(tree[1]!.command).toContain(grandchild);
         expect(stillRunning(tree)).toEqual(tree.map(({ pid }) => pid));
         // A process with the same PID that started at another time is another process.
         expect(stillRunning([{ ...tree[0]!, start: "0" }])).toEqual([]);
         expect(confinement(child.pid!).nspid[0]).toBe(child.pid);
+        child.stdin!.write("end\n");
         await expect.poll(() => stillRunning(tree), { timeout: 10_000 }).toEqual([child.pid]);
         child.kill();
         await ended;
         expect(stillRunning(tree)).toEqual([]);
       } finally {
+        // Only what this test started, by PID: the child and the grandchild it started.
+        for (const pid of stillRunning(tree).reverse()) process.kill(pid, "SIGKILL");
         child.kill("SIGKILL");
       }
     },

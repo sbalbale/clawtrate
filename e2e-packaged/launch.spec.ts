@@ -793,7 +793,7 @@ test("#103: the system opens Clawtrate's links with this app, by the command the
     expect(entry.get("MimeType")?.split(";")).toContain(`x-scheme-handler/${CHAT_LINK_SCHEME}`);
     // The app, then `--` and the link: what `linkArgument` reads (src/main/links.ts).
     const command = entry.get("Exec");
-    const parts = /^(\/\S+) -- %u$/.exec(command ?? "");
+    const parts = /^"?(\/[^"\s]+)"? -- %u$/.exec(command ?? "");
     expect(parts, `the entry's command: ${command}`).not.toBeNull();
     expect(realpathSync(parts![1]!)).toBe(realpathSync(packagedExecutable(APP)));
     const chosen = execFileSync(

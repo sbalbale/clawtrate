@@ -613,7 +613,7 @@ Issue #2880 plans to let a bot see and use the Windows PC the app runs on. Until
   - The window, from the X server (`xprop` and `xwininfo`, from x11-utils): one window of the normal type, titled Clawtrate, of class `clawtrate`. Electron takes the class from the `desktopName` in `apps/desktop/package.json`, `clawtrate.desktop`, and a desktop matches the window to the entry of that name. A tooltip the app shows is a window of its own, of another type.
   - The links (#103), only for an app installed in `/opt/Clawtrate`. Its `clawtrate.desktop` must name `x-scheme-handler/clawtrate` and start the app's own program with `-- %u`, and `xdg-mime` must name that entry as the scheme's handler. A folder that was never installed has no entry, so the test skips there.
   - The fuses, from the ELF program `clawtrate`.
-  - The quit. SIGTERM, as at logout, must end the app with status 0, and every process under it must be gone 15 seconds later. Chromium's zygotes don't name the data folder, so the check takes the app's process tree from `/proc` as the quit begins.
+  - The quit. SIGTERM, as at logout, must end the app with status 0 within 15 seconds, and every process under it must be gone within 10 seconds after. Chromium's zygotes don't name the data folder, so the check takes the app's process tree from `/proc` as the quit begins.
   - Not read: the count on the app's icon, which Electron sends over the session bus (`com.canonical.Unity.LauncherEntry`) for a desktop to show. Updates report `unsupported-system`, since there is no Linux update to fetch yet.
   - No check here can prove what only a real desktop shows: bringing the window forward from another app, input methods, a keyring's prompts, removing a notification, the idle time, and Wayland.
 
