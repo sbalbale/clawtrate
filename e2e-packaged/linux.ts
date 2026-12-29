@@ -24,12 +24,15 @@ function real(path: string): string {
   }
 }
 
-/** Whether a `dbus-run-session` started this process or one above it, and so a bus of its own. */
-export function underDbusRunSession(pid = process.ppid): boolean {
+/**
+ * Whether `name` started this process or one above it. A script such as `xvfb-run` runs as its
+ * shell, with its own path second on the command line.
+ */
+function underProgram(name: string, pid: number): boolean {
   for (let at = pid; at > 1;) {
     try {
-      const program = readFileSync(`/proc/${at}/cmdline`, "utf8").split("\0")[0] ?? "";
-      if (basename(program) === "dbus-run-session") return true;
+      const [program = "", script = ""] = readFileSync(`/proc/${at}/cmdline`, "utf8").split("\0");
+      if (basename(program) === name || basename(script) === name) return true;
       const text = readFileSync(`/proc/${at}/stat`, "utf8");
       at = Number(text.slice(text.lastIndexOf(")") + 2).split(" ")[1]);
     } catch {
@@ -39,23 +42,32 @@ export function underDbusRunSession(pid = process.ppid): boolean {
   return false;
 }
 
+/** Whether a `dbus-run-session` started this process or one above it, and so a bus of its own. */
+export const underDbusRunSession = (pid = process.ppid): boolean =>
+  underProgram("dbus-run-session", pid);
+
+/** Whether an `xvfb-run` started this process or one above it, and so an X server of its own. */
+export const underXvfbRun = (pid = process.ppid): boolean => underProgram("xvfb-run", pid);
+
 /**
- * Why the launch check can't run in this session, or null. The app needs an X server: CI and a
- * person's run give it one of its own with `xvfb-run -a`. It must not reach the account's own
- * session bus, where a notification or a keyring question from the app would reach the person's
- * desktop: `dbus-run-session` starts a bus of the run's own. A bus at a path is refused when it is
- * the account's, links followed. One the check can't place, such as an abstract socket or one
- * found in the runtime folder, is taken only under `dbus-run-session`.
+ * Why the launch check can't run in this session, or null. The app needs an X server of the run's
+ * own, which `xvfb-run -a` starts: on the person's own display it would open windows on their
+ * screen, and a bus that display names could reach their desktop. It must not reach the account's
+ * own session bus, where a notification or a keyring question from the app would reach the
+ * person's desktop: `dbus-run-session` starts a bus of the run's own, and the check runs only
+ * under it. Even there, a bus at the account's own path, links followed, is refused.
  */
 export function linuxSessionProblem(
   env: NodeJS.ProcessEnv,
   uid = process.getuid?.() ?? -1,
   ownBus = underDbusRunSession(),
+  ownDisplay = underXvfbRun(),
 ): string | null {
-  if (!env.DISPLAY)
+  if (!env.DISPLAY || !ownDisplay)
     return "the launch check needs an X server of its own: run it under `xvfb-run -a`";
   const refused =
     "the launch check must not reach this account's session bus: run it under `dbus-run-session`";
+  if (!ownBus) return refused;
   const account = new Set([`/run/user/${uid}/bus`].map(real));
   if (env.XDG_RUNTIME_DIR) account.add(real(join(env.XDG_RUNTIME_DIR, "bus")));
   for (const address of (env.DBUS_SESSION_BUS_ADDRESS ?? "").split(";").filter(Boolean)) {
@@ -70,8 +82,7 @@ export function linuxSessionProblem(
     } catch {
       return refused;
     }
-    if (transport === "unix" && path !== undefined ? account.has(real(path)) : !ownBus)
-      return refused;
+    if (transport === "unix" && path !== undefined && account.has(real(path))) return refused;
   }
   return null;
 }
@@ -184,15 +195,18 @@ function strings(line: string | undefined): string[] {
  * properties alone.
  */
 export function shownWindows(pid: number): X11Window[] {
+  // A tool that is missing says so; any other failure of a look at one window means it went away.
+  const missing = (error: unknown) =>
+    (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? new Error("the check reads the window with xwininfo and xprop: install x11-utils", {
+          cause: error,
+        })
+      : null;
   let tree: string;
   try {
     tree = execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8" });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      throw new Error("the check reads the window with xwininfo and xprop: install x11-utils", {
-        cause: error,
-      });
-    throw error;
+    throw missing(error) ?? error;
   }
   const ids = [...tree.matchAll(/^\s+(0x[0-9a-f]+)\s/gm)].map((match) => match[1]!);
   return ids.flatMap((id) => {
@@ -206,7 +220,9 @@ export function shownWindows(pid: number): X11Window[] {
           stdio: ["ignore", "pipe", "ignore"],
         },
       );
-    } catch {
+    } catch (error) {
+      const tool = missing(error);
+      if (tool) throw tool;
       // The window went away between the two looks.
       return [];
     }
@@ -217,8 +233,13 @@ export function shownWindows(pid: number): X11Window[] {
     if (type !== undefined && type !== "_NET_WM_WINDOW_TYPE_NORMAL") return [];
     let shown: string;
     try {
-      shown = execFileSync("xwininfo", ["-id", id], { encoding: "utf8" });
-    } catch {
+      shown = execFileSync("xwininfo", ["-id", id], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch (error) {
+      const tool = missing(error);
+      if (tool) throw tool;
       return [];
     }
     if (!/^\s*Map State: IsViewable$/m.test(shown)) return [];

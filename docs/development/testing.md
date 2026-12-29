@@ -71,7 +71,7 @@ The [two-engines workflow](../../.github/workflows/two-engines.yml) joins two en
 
 ## The desktop checks on Linux
 
-`pnpm check:packaged` runs on Linux too, on an X server and a session bus of its own. It refuses your account's own session bus, where the app could reach your keyring. It reads the window with `xprop` and `xwininfo`, from the `x11-utils` package, and `xvfb-run` comes with `xvfb`.
+`pnpm check:packaged` runs on Linux too, on an X server and a session bus of its own. It refuses to start outside `xvfb-run` and `dbus-run-session`, and on your account's own session bus, where the app could reach your keyring. It reads the window with `xprop` and `xwininfo`, from the `x11-utils` package, and `xvfb-run` comes with `xvfb`.
 
 Chromium needs user namespaces for its sandbox, or a `chrome-sandbox` helper that root owns with mode 4755. Where your account may make user namespaces, the check builds its own app in a temporary folder, as on a Mac:
 

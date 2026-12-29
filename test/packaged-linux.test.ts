@@ -3,6 +3,9 @@
 // under the app.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   confinement,
@@ -13,19 +16,35 @@ import {
   stillRunning,
   type TreeProcess,
   underDbusRunSession,
+  underXvfbRun,
 } from "../e2e-packaged/linux.ts";
 
 describe("the Linux launch check", () => {
   it("#6985: runs only on an X server and a session bus of the run's own", () => {
     const own = "unix:path=/tmp/dbus-0123456789,guid=00112233445566778899aabbccddeeff";
-    const check = (env: NodeJS.ProcessEnv, ownBus = false) =>
-      linuxSessionProblem({ DISPLAY: ":99", ...env }, 1000, ownBus);
+    const check = (env: NodeJS.ProcessEnv, ownBus = true, ownDisplay = true) =>
+      linuxSessionProblem({ DISPLAY: ":99", ...env }, 1000, ownBus, ownDisplay);
     expect(check({ DBUS_SESSION_BUS_ADDRESS: own })).toBeNull();
-    // With no bus at all the app reaches nothing of the account's.
-    expect(check({})).toBeNull();
-    expect(linuxSessionProblem({ DBUS_SESSION_BUS_ADDRESS: own }, 1000, true)).toMatch(
+    // No X server, or one xvfb-run did not start, such as the person's own display.
+    expect(linuxSessionProblem({ DBUS_SESSION_BUS_ADDRESS: own }, 1000, true, true)).toMatch(
       /xvfb-run -a/,
     );
+    expect(check({ DISPLAY: ":0", DBUS_SESSION_BUS_ADDRESS: own }, true, false)).toMatch(
+      /xvfb-run -a/,
+    );
+    // Outside dbus-run-session any bus is refused, or none, which the app could find itself:
+    // a session bus can live at any path, as one dbus-launch starts does.
+    for (const address of [
+      own,
+      "unix:abstract=/tmp/dbus-0123456789,guid=00112233445566778899aabbccddeeff",
+      "unix:runtime=yes",
+      "tcp:host=localhost,port=1234",
+      undefined,
+    ])
+      expect(check({ DBUS_SESSION_BUS_ADDRESS: address }, false), String(address)).toMatch(
+        /dbus-run-session/,
+      );
+    // Even under dbus-run-session, the account's own bus is refused.
     for (const account of [
       "unix:path=/run/user/1000/bus",
       "unix:guid=00112233445566778899aabbccddeeff,path=/run/user/1000/bus",
@@ -33,29 +52,24 @@ describe("the Linux launch check", () => {
       // The same path, written another way.
       "unix:path=/run/user/1000/../1000/bus",
       "unix:path=/run/user/1000/%62us",
+      // One the check can't read.
+      "unix:path=/tmp/%zz",
     ])
-      for (const ownBus of [false, true])
-        expect(check({ DBUS_SESSION_BUS_ADDRESS: account }, ownBus), account).toMatch(
-          /dbus-run-session/,
-        );
+      expect(check({ DBUS_SESSION_BUS_ADDRESS: account }), account).toMatch(/dbus-run-session/);
     expect(
       check({
         XDG_RUNTIME_DIR: "/var/run/me",
         DBUS_SESSION_BUS_ADDRESS: "unix:path=/var/run/me/bus",
       }),
     ).toMatch(/dbus-run-session/);
-    // A bus the check can't place is taken only under dbus-run-session.
+    // A bus the check can't place is the one dbus-run-session started.
     for (const unplaced of [
       "unix:abstract=/tmp/dbus-0123456789,guid=00112233445566778899aabbccddeeff",
       "unix:runtime=yes",
       "unix:tmpdir=/tmp",
       "tcp:host=localhost,port=1234",
-      "unix:path=/tmp/%zz",
-    ]) {
-      expect(check({ DBUS_SESSION_BUS_ADDRESS: unplaced }), unplaced).toMatch(/dbus-run-session/);
-      if (!unplaced.includes("%zz"))
-        expect(check({ DBUS_SESSION_BUS_ADDRESS: unplaced }, true), unplaced).toBeNull();
-    }
+    ])
+      expect(check({ DBUS_SESSION_BUS_ADDRESS: unplaced }), unplaced).toBeNull();
   });
 
   it.runIf(process.platform === "linux")(
@@ -83,6 +97,30 @@ describe("the Linux launch check", () => {
       } finally {
         standIn.stdin!.end();
         await ended;
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "#6985: knows an X server that xvfb-run, a script, started from the processes above the run",
+    async () => {
+      // A stand-in script named xvfb-run, which runs as its interpreter with its path second.
+      const dir = mkdtempSync(join(tmpdir(), "clawtrate-xvfb-"));
+      const script = join(dir, "xvfb-run");
+      writeFileSync(
+        script,
+        `console.log(process.pid); process.stdin.on("end", () => process.exit()); process.stdin.resume()`,
+      );
+      const standIn = spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "ignore"] });
+      const ended = once(standIn, "exit");
+      try {
+        await once(standIn.stdout!, "data");
+        expect(underXvfbRun(standIn.pid)).toBe(true);
+        expect(underXvfbRun(1)).toBe(false);
+      } finally {
+        standIn.stdin!.end();
+        await ended;
+        rmSync(dir, { recursive: true, force: true });
       }
     },
   );
