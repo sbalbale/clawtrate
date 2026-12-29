@@ -593,7 +593,7 @@ describe("what the app is told", () => {
     expect(again.refusal("bot.update", { botId: "otto", model: FREE })).toBe(HELD);
     expect((await shown(again)).otto.google).toEqual({
       choice: HELD,
-      agents: { kiro: heldFrom("Kiro") },
+      agents: { kiro: heldFrom("Kiro"), antigravity: heldFrom("Antigravity") },
     });
   });
 
@@ -614,7 +614,7 @@ describe("what the app is told", () => {
     expect(before.of("codex")).not.toHaveProperty("noGoogle");
     expect(before.of("kiro").noGoogle).toBe(true);
     hasRead(s);
-    const agents = { kiro: heldFrom("Kiro") };
+    const agents = { kiro: heldFrom("Kiro"), antigravity: heldFrom("Antigravity") };
     expect((await shown(s)).otto.google).toEqual({ choice: HELD, agents });
     s.stands({ model: FREE });
     expect((await shown(s)).otto.google).toEqual({ choice: HELD, agents, access: CANT });
@@ -782,8 +782,17 @@ describe("with a team", () => {
           .google;
       }
     };
-    expect(await google(apps.mine)).toEqual({ choice: HELD, agents: { kiro: heldFrom("Kiro") } });
-    expect(await google(apps.kits)).toEqual({ choice: CANT_HAVE, agents: { kiro: KIRO_CANT } });
+    expect(await google(apps.mine)).toEqual({
+      choice: HELD,
+      agents: { kiro: heldFrom("Kiro"), antigravity: heldFrom("Antigravity") },
+    });
+    expect(await google(apps.kits)).toEqual({
+      choice: CANT_HAVE,
+      agents: {
+        kiro: KIRO_CANT,
+        antigravity: "Otto can't run on Antigravity. The owner can see why.",
+      },
+    });
     expect(await google(apps.sams)).toBeUndefined();
   });
 });

@@ -93,9 +93,10 @@ test("F-757: not on the computer, Kiro is folded under More agents on the welcom
     await expect(more).toHaveAttribute("aria-expanded", "true");
     // Folded in their fixed order, after the agents listed.
     const rows = first.locator("[data-agent]");
-    await expect(rows).toHaveCount(4);
+    await expect(rows).toHaveCount(5);
     await expect(rows.nth(2)).toHaveAttribute("data-agent", "opencode");
     await expect(rows.nth(3)).toHaveAttribute("data-agent", "kiro");
+    await expect(rows.nth(4)).toHaveAttribute("data-agent", "antigravity");
     const row = first.locator('[data-agent="kiro"]');
     await expect(row.getByText(NOT_YET)).toBeVisible();
     await expect(row.getByRole("button", { name: "Set up" })).toBeVisible();

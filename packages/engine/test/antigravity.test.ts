@@ -1,5 +1,4 @@
-// Antigravity on an engine that offers it: the check-only switch turns it on here, as no released
-// build does yet. Its row has its maker's own install line, which the engine only shows, and its
+// Antigravity on an engine that offers it, as every released build does. Its row has its maker's own install line, which the engine only shows, and its
 // own sign-in command, which the person runs; it runs on one subscription; a bot on it starts on
 // Antigravity's own model, is held to its mode and offered no asking first yet. A message whose
 // first word is a slash command is never sent to it, whoever sends it. The adapter is a stand-in
@@ -19,7 +18,7 @@ import {
   type OpenSessionInput,
   type ScriptStep,
 } from "@clawtrate/agents";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { tempDir } from "../../../test/temp-dir.ts";
 import { installLine, signInCommand, signInNeededLine } from "../src/agents/installers.ts";
 import { SIGN_INS } from "../src/agents/setup.ts";
@@ -29,8 +28,6 @@ import {
   AGENTS,
   isOffered,
   KNOWN_AGENTS,
-  NOT_OFFERED_LINE,
-  offerUnreleased,
   SLASH_COMMAND_LINES,
   type ShellSubscription,
 } from "../src/wire/frames.ts";
@@ -141,15 +138,11 @@ const settled = (frame: Frame) => {
   return row !== undefined && row.state !== "looking";
 };
 
-describe("Antigravity, not offered", () => {
-  it("#6989: is known to this engine and offered by no released build", () => {
+describe("Antigravity, released", () => {
+  it("#6989: is offered by a released build, with no switch turned on", () => {
     expect(KNOWN_AGENTS).toContain("antigravity");
-    expect([...AGENTS]).not.toContain("antigravity");
-    expect(isOffered("antigravity")).toBe(false);
-    offerUnreleased(true);
+    expect([...AGENTS]).toEqual(["codex", "claude", "opencode", "kiro", "antigravity"]);
     expect(isOffered("antigravity")).toBe(true);
-    offerUnreleased(false);
-    expect(isOffered("antigravity")).toBe(false);
   });
 
   it("#6989: has its own sign-in, `agy login`, and its maker's own install line for each system", () => {
@@ -163,35 +156,19 @@ describe("Antigravity, not offered", () => {
     expect(installLine("antigravity", "aix")).toBeUndefined();
   });
 
-  it("#6989: an engine with its adapter lists no row, subscription, install or sign-in for it, makes no bot on it and runs nothing", async () => {
-    const { adapter, opened } = antigravity({ found: true, signedIn: true, models: MODELS }, []);
-    const { peer, setUp, fetched } = await engineWith(adapter);
-    const shell = await until(peer, (frame) => frame.t === "shell");
-    expect(shell.offered).not.toContain("antigravity");
-    expect(rowOf(shell)).toBeUndefined();
-    expect(
-      (shell.subscriptions as ShellSubscription[]).some((each) => each.agent === "antigravity"),
-    ).toBe(false);
-    const made = await send(peer, "command", "bot.create", {
-      name: "Ada",
-      job: "Helps.",
-      agent: "antigravity",
-    });
-    expect(made).toMatchObject({ ok: false, reason: NOT_OFFERED_LINE });
-    for (const kind of ["agent.install", "agent.sign-in", "agent.sign-in.away"]) {
-      const asked = await send(peer, "call", kind, { agent: "antigravity" });
-      expect(asked, kind).not.toMatchObject({ ok: true, value: { result: "started" } });
-    }
-    expect(setUp.started).toEqual([]);
-    expect(fetched).toEqual([]);
-    expect(opened).toEqual([]);
+  it("#6989: an engine with its adapter lists its row and its subscription, and tells the app it isn't held to asking first", async () => {
+    const { adapter } = antigravity({ found: true, signedIn: true, models: MODELS }, []);
+    const { peer } = await engineWith(adapter);
+    const shell = await shellWith(peer, settled);
+    expect(shell.offered).toEqual(["codex", "claude", "opencode", "kiro", "antigravity"]);
+    expect(rowOf(shell)).toMatchObject({ state: "ready", canAskFirst: false });
+    expect(shell.subscriptions as ShellSubscription[]).toContainEqual(
+      expect.objectContaining({ id: "antigravity", agent: "antigravity", isDefault: true }),
+    );
   });
 });
 
 describe("Antigravity, offered", () => {
-  beforeEach(() => offerUnreleased(true));
-  afterEach(() => offerUnreleased(false));
-
   it("#6989: not on this computer: its row shows its maker's own install line, which the engine doesn't run", async () => {
     const { adapter } = antigravity({ found: false }, []);
     const { peer, setUp, fetched } = await engineWith(adapter);
@@ -374,9 +351,6 @@ describe("Antigravity, offered", () => {
 });
 
 describe("a slash command sent to an Antigravity bot by another bot or a routine", () => {
-  beforeEach(() => offerUnreleased(true));
-  afterEach(() => offerUnreleased(false));
-
   const commit = (record: EngineRecord, kind: string, payload: Payload) =>
     record.commit({ id: randomUUID(), kind, payload, at: 5000 });
   const refusal = (result: ReturnType<typeof commit>) => result.receipt.error;

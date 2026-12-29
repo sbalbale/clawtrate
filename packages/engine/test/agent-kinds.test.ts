@@ -72,9 +72,9 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const UNOFFERED = KNOWN_AGENTS.filter((kind) => !isOffered(kind));
 
 describe("the agents an engine knows and the ones it offers", () => {
-  it("offers Claude Code, Codex, OpenCode and Kiro, and knows GitHub Copilot and Antigravity besides", () => {
-    expect([...AGENTS].sort()).toEqual(["claude", "codex", "kiro", "opencode"]);
-    expect(UNOFFERED).toEqual(["copilot", "antigravity"]);
+  it("offers Claude Code, Codex, OpenCode, Kiro and Antigravity, and knows GitHub Copilot besides", () => {
+    expect([...AGENTS].sort()).toEqual(["antigravity", "claude", "codex", "kiro", "opencode"]);
+    expect(UNOFFERED).toEqual(["copilot"]);
     for (const kind of UNOFFERED)
       expect(AGENTS.some((each) => each === (kind as string))).toBe(false);
   });
@@ -150,6 +150,7 @@ describe("the agents an engine knows and the ones it offers", () => {
     // Nothing of it was made, and the bot that was named runs on Codex as it did.
     const shell = record.shell();
     expect(shell.subscriptions.map((each) => each.agent).sort()).toEqual([
+      "antigravity",
       "claude",
       "codex",
       "kiro",

@@ -2729,7 +2729,7 @@ export type BotAgent = KnownAgent;
 export const KINDS_READ_UNNAMED: readonly KnownAgent[] = ["codex", "claude"];
 
 /** The agents a released build offers. Adding a kind here offers it everywhere. */
-const RELEASED: readonly BotAgent[] = ["codex", "claude", "opencode", "kiro"];
+const RELEASED: readonly BotAgent[] = ["codex", "claude", "opencode", "kiro", "antigravity"];
 
 /** The agents offered now, in `KNOWN_AGENTS`' order; changed only by `offerUnreleased`. */
 const offered: BotAgent[] = [...RELEASED];

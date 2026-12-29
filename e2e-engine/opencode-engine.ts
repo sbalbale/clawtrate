@@ -1,7 +1,7 @@
 // An engine of its own for the checks of an agent that runs through ACP (OpenCode, Kiro, GitHub
 // Copilot or Antigravity), started in this process with the agents a released build offers; for
-// GitHub Copilot and Antigravity, which no released build offers yet, with every known agent,
-// through the development switch, turned off again when it closes. Its agents are scripted: Claude
+// GitHub Copilot, which no released build offers yet, with every known agent, through the
+// development switch, turned off again when it closes. Its agents are scripted: Claude
 // Code and Codex are installed and signed in; the agent under check is as the check sets it (not on
 // the computer, there and signed out, there with only its own free models, or there and signed in),
 // with two models, one its own default; the other ACP agents are not on the computer.
@@ -252,7 +252,7 @@ export async function startAcpEngine(
     rmSync(dir, { recursive: true, force: true });
   };
   // Not released yet: offered in this process only while its engine runs.
-  if (agent === "copilot" || agent === "antigravity") {
+  if (agent === "copilot") {
     offerUnreleased(true);
     stops.push(async () => offerUnreleased(false));
   }

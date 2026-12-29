@@ -1,15 +1,15 @@
-// Antigravity in the app, on an engine of its own (opencode-engine.ts), offered there through the
-// development switch as no released build offers it yet. The engine runs its own Antigravity
-// adapter on a made-up `agy` (`fake-antigravity.mjs` in the agents package): no real Antigravity
-// runs. Not on the computer, it is folded under More agents with its maker's own install line to
-// run, which the engine never runs, and Check again finds it once it is there. Signed out, its row
-// shows its own sign-in, `agy login`, for the person to run. An editor's launcher named `agy` is
-// no Antigravity: only its version is asked, and its row says Antigravity isn't there. A bot made
-// on it in New bot runs on `agy acp` on Antigravity's own model, answers, asks before a command,
-// lists Antigravity's models in its settings and runs on the one chosen; it shows no Ask before
-// changes, which waits until Antigravity's asking is checked on the real program, and Your plan
-// says it reports no limits. A message whose first word is a slash command is refused by the
-// engine in its own words, and nothing reaches the program.
+// Antigravity in the app, on an engine of its own (opencode-engine.ts), offered there as every
+// released build offers it. The engine runs its own Antigravity adapter on a made-up `agy`
+// (`fake-antigravity.mjs` in the agents package): no real Antigravity runs. Not on the computer, it
+// is folded under More agents with its maker's own install line to run, which the engine never
+// runs, and Check again finds it once it is there. Signed out, its row shows its own sign-in,
+// `agy login`, for the person to run. An editor's launcher named `agy` is no Antigravity: only its
+// version is asked, and its row says Antigravity isn't there. A bot made on it in New bot runs on
+// `agy acp` on Antigravity's own model, answers, asks before a command, lists Antigravity's models
+// in its settings and runs on the one chosen; it shows no Ask before changes, which waits until
+// Antigravity's asking is checked on the real program, and Your plan says it reports no limits. A
+// message whose first word is a slash command is refused by the engine in its own words, and
+// nothing reaches the program.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { startAcpEngine } from "./opencode-engine.ts";
@@ -60,10 +60,11 @@ test("#6989: not on the computer, Antigravity is folded under More agents with i
     await expect(first.locator('[data-agent="antigravity"]')).toHaveCount(0);
     const more = first.getByRole("button", { name: "More agents" });
     await more.click();
-    // Folded in their fixed order, after the agents listed: last.
+    // Folded in their fixed order, after the agents listed: last of the agents a released build
+    // offers.
     const rows = first.locator("[data-agent]");
-    await expect(rows).toHaveCount(6);
-    await expect(rows.nth(5)).toHaveAttribute("data-agent", "antigravity");
+    await expect(rows).toHaveCount(5);
+    await expect(rows.nth(4)).toHaveAttribute("data-agent", "antigravity");
     const row = first.locator('[data-agent="antigravity"]');
     await expect(row).toHaveAttribute("data-state", "not-found");
     await expect(row.getByText("Antigravity", { exact: true })).toBeVisible();
