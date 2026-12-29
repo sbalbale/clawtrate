@@ -10,6 +10,11 @@ export const NATIVE_JOBS = {
   "windows-package": ["windows-package"],
   linux: ["linux"],
   engine: ["engine-package (linux-x64)", "engine-package (linux-arm64)"],
+  "linux-package": [
+    "linux-package",
+    "linux-package-install (amd64)",
+    "linux-package-install (arm64)",
+  ],
 } as const;
 const shards = (id: string, length: number) => Array.from({ length }, (_, i) => `${id} (${i + 1})`);
 const visualJobs = shards("visual-linux", 16);
