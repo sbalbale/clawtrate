@@ -54,12 +54,12 @@ const SYSTEM_PLACE: Record<NotificationsSnapshot["platform"], string> = {
   other: "in your system's settings",
 };
 
-/** This computer, as the notifications rows name it: as Settings › Computers does (`computerOn`). */
+/** This computer, as the notifications rows name it: on Linux, as Settings › Computers does. */
 const DEVICE_NAME: Record<NotificationsSnapshot["platform"], string> = {
   darwin: "this Mac",
-  win32: "this PC",
   linux: "this computer",
-  other: "this device",
+  win32: "this PC",
+  other: "this computer",
 };
 
 /** This computer as a heading over its notifications: "This Mac". */
@@ -73,8 +73,8 @@ export function notificationsDeviceLabel(platform: NotificationsSnapshot["platfo
   return `Notifications on ${DEVICE_NAME[platform]}`;
 }
 
-/** That label on every kind of device: Settings' search finds the switch by each. */
-export const NOTIFICATIONS_DEVICE_LABELS = Object.values(DEVICE_NAME).map(
+/** That label on every kind of device, each once: Settings' search finds the switch by each. */
+export const NOTIFICATIONS_DEVICE_LABELS = [...new Set(Object.values(DEVICE_NAME))].map(
   (name) => `Notifications on ${name}`,
 );
 

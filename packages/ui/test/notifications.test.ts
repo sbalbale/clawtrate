@@ -145,6 +145,19 @@ describe("a bot's Notifications row", () => {
     expect(NOTIFICATIONS_DEVICE_LABELS).toContain("Notifications on this computer");
   });
 
+  it("#6985: a system it can't tell keeps the neutral name, this computer, beside Linux's own", () => {
+    expect(notificationsDeviceHeading("other")).toBe("This computer");
+    expect(notificationsDeviceAnnouncement("other", false)).toBe(
+      "Notifications off on this computer",
+    );
+    // Settings' search lists each name once.
+    expect(NOTIFICATIONS_DEVICE_LABELS).toEqual([
+      "Notifications on this Mac",
+      "Notifications on this computer",
+      "Notifications on this PC",
+    ]);
+  });
+
   it("#6985: on Linux one that failed is a mark and says the last one couldn't be shown, never that notifications are off", () => {
     const failed = { ...ON, platform: "linux", system: "failed" } as const;
     const warning =
@@ -189,10 +202,10 @@ describe("a bot's Notifications row", () => {
     expect(htmlOff).toContain("disabled");
     expect(notificationsDeviceLabel("darwin")).toBe("Notifications on this Mac");
     expect(notificationsDeviceLabel("win32")).toBe("Notifications on this PC");
-    expect(notificationsDeviceLabel("other")).toBe("Notifications on this device");
+    expect(notificationsDeviceLabel("other")).toBe("Notifications on this computer");
     expect(notificationsOffLine("darwin")).toBe("Notifications are off on this Mac.");
     expect(notificationsOffLine("win32")).toBe("Notifications are off on this PC.");
-    expect(notificationsOffLine("other")).toBe("Notifications are off on this device.");
+    expect(notificationsOffLine("other")).toBe("Notifications are off on this computer.");
     expect(notificationsDeviceAnnouncement("darwin", false)).toBe("Notifications off on this Mac");
     expect(notificationsDeviceAnnouncement("darwin", true)).toBe("Notifications on for this Mac");
     expect(DEVICE_NOTIFY_LINE).toBe("Get an alert when a bot needs you or finishes.");
