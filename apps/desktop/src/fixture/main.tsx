@@ -134,6 +134,11 @@ if (params.get("host") === "mac") {
   document.documentElement.dataset.platform = "darwin";
   document.documentElement.style.setProperty("--window-zoom", params.get("zoom") ?? "1");
 }
+// The Linux app, which has the system's own title bar and only marks the page with its platform.
+if (params.get("host") === "linux") {
+  document.documentElement.dataset.host = "desktop";
+  document.documentElement.dataset.platform = "linux";
+}
 // The Windows app's title row at the zoom `zoom` names: its caption buttons, 137 × 40 DIP at the
 // right as Chromium reports them, in CSS px as env(titlebar-area-*) gives them; `caption=left`
 // for a window laid out right to left, which has them at the left, and `caption=system` for a
