@@ -39,7 +39,7 @@ const filled = (beta: boolean) => {
 
 for (const width of [390, 1440]) {
   for (const beta of [true, false]) {
-    test(`#6985: the Linux download page ${beta ? "offers both packages, the apt line and the check" : "with no build says so and how to keep bots on a Linux computer"} at ${width}`, async ({
+    test(`#6985: the Linux download page ${beta ? "offers both packages, and the check before the apt line" : "with no build says so and how to keep bots on a Linux computer"} at ${width}`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: 900 });
@@ -66,10 +66,10 @@ for (const width of [390, 1440]) {
               .evaluateAll((all) => all.map((code) => (code as HTMLElement).innerText)),
           )
           .toEqual([
-            "sudo apt install ./Clawtrate-0.3.0-linux-amd64.deb",
-            "sudo apt install ./Clawtrate-0.3.0-linux-arm64.deb",
             "gh attestation verify Clawtrate-0.3.0-linux-amd64.deb --repo sidebandstudio/clawtrate",
             "gh attestation verify Clawtrate-0.3.0-linux-arm64.deb --repo sidebandstudio/clawtrate",
+            "sudo apt install ./Clawtrate-0.3.0-linux-amd64.deb",
+            "sudo apt install ./Clawtrate-0.3.0-linux-arm64.deb",
           ]);
       } else {
         await expect(download).toHaveCount(0);

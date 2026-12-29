@@ -84,7 +84,7 @@ describe("the Linux download page", () => {
     expect(TEMPLATE).toMatch(/<!-- linux-none -->[\s\S]*?<!-- \/linux-none -->/);
   });
 
-  it("#6985: with a Linux build, offers both packages, the apt line and the attestation check", () => {
+  it("#6985: with a Linux build, offers both packages, and the attestation check before the apt line", () => {
     const page = fillLinuxPage(TEMPLATE, BETA);
     expect(page).not.toMatch(/__CLAWTRATE_|linux-package|linux-none/);
     expect(page.match(/class="pill navget"/g)).toHaveLength(1);
@@ -108,6 +108,18 @@ describe("the Linux download page", () => {
       expect(text).toContain(`gh attestation verify ${name} --repo sidebandstudio/clawtrate`);
       expect(text).toContain(`${architecture} SHA-256 ${sha256}`);
     }
+    // The check says to run it before you install, so it comes first.
+    expect(text).toContain(
+      "GitHub keeps a record of the build that made each package. Check yours with the GitHub CLI before you install it.",
+    );
+    expect(page.indexOf('id="check"')).toBeLessThan(page.indexOf('id="install"'));
+    expect(text.lastIndexOf("gh attestation verify")).toBeLessThan(
+      text.indexOf("sudo apt install"),
+    );
+    // sudo asks for the password, not apt.
+    expect(text).toContain(
+      "In Terminal, go to the folder you saved the package in and run its line. Enter your password when asked, and apt adds Clawtrate to your apps.",
+    );
     expect(text).not.toContain("There's no Linux app yet.");
     expect(text).not.toContain("Bots on a Linux computer");
   });

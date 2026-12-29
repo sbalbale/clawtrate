@@ -19,12 +19,6 @@
   - link "iPhone on TestFlight":
     - /url: https://testflight.apple.com/join/eHGeScRV
   - img "A mint Claw and its headphones arrive in a flight case."
-  - heading "Install with apt" [level=2]
-  - paragraph: In Terminal, go to the folder you saved the package in and run its line. apt asks for your password, then adds Clawtrate to your apps.
-  - code: sudo apt install ./Clawtrate-0.3.0-linux-amd64.deb
-  - button "Copy the amd64 command": Copy
-  - code: sudo apt install ./Clawtrate-0.3.0-linux-arm64.deb
-  - button "Copy the arm64 command": Copy
   - heading "Check the package" [level=2]
   - paragraph: GitHub keeps a record of the build that made each package. Check yours with the GitHub CLI before you install it.
   - code: gh attestation verify Clawtrate-0.3.0-linux-amd64.deb --repo sidebandstudio/clawtrate
@@ -39,3 +33,9 @@
     - code: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
   - link "All releases":
     - /url: https://github.com/sidebandstudio/clawtrate/releases
+  - heading "Install with apt" [level=2]
+  - paragraph: In Terminal, go to the folder you saved the package in and run its line. Enter your password when asked, and apt adds Clawtrate to your apps.
+  - code: sudo apt install ./Clawtrate-0.3.0-linux-amd64.deb
+  - button "Copy the amd64 command": Copy
+  - code: sudo apt install ./Clawtrate-0.3.0-linux-arm64.deb
+  - button "Copy the arm64 command": Copy
