@@ -53,13 +53,31 @@ describe("the Linux download page", () => {
     expect(text).not.toMatch(/Download for Linux|Check the package|Ubuntu|Debian/);
     // The header's Download goes to the Mac page, as on the home page and the guide, not back here.
     expect(page.match(/class="pill navget"/g)).toHaveLength(1);
-    expect(page).toContain('<a href="../../download/mac/" class="pill navget">Download</a>');
+    expect(page).toContain(
+      '<a href="../../download/mac/" class="pill navget">Download for Mac</a>',
+    );
     expect(page).not.toContain('href="../../download/linux/"');
     expect(page).toContain('href="../mac/"');
     expect(page).toContain('href="https://testflight.apple.com/join/eHGeScRV"');
     expect(TEMPLATE).toContain(
       '<link rel="canonical" href="https://clawtrate.dev/download/linux/" />',
     );
+  });
+
+  it("#6985: every link to the Mac page names the Mac, with a Linux build or without", () => {
+    for (const beta of [null, BETA]) {
+      const page = fillLinuxPage(TEMPLATE, beta);
+      const toMac = [
+        ...page.matchAll(
+          /<a\b[^>]*href="(?:\.\.\/\.\.\/download\/)?(?:\.\.\/)?mac\/[^"]*"[^>]*>([\s\S]*?)<\/a\s*>/g,
+        ),
+      ];
+      expect(toMac.length, String(beta?.tag)).toBeGreaterThanOrEqual(3);
+      for (const [link, label] of toMac) expect(words(label!).trim(), link).toMatch(/\bMac\b/);
+    }
+    const footer = words(fillLinuxPage(TEMPLATE, null).split("<footer")[1]!);
+    expect(footer).toContain("Install on a Mac in Terminal");
+    expect(footer).not.toContain("Install in Terminal");
   });
 
   it("#6985: sends a reader to the guide's own account of another machine", () => {
