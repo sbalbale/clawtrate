@@ -212,6 +212,14 @@ jobs:
         run: |
           xvfb-run -a node e2e-packaged/linux-beta/installed.ts --package "$PACKAGE" --arch "$ARCH" \
             --version "$VERSION" --commit "$COMMIT" --out "$RUNNER_TEMP/installed.json"
+      # What the installed app said, kept when the check fails too.
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-installed-${{ env.ARCH }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installed.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   installed-arm64:
     name: Check the installed app (arm64)

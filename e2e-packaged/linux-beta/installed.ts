@@ -1,11 +1,12 @@
 // The Linux beta build's check of an installed package (.github/workflows/linux-beta.yml), before
 // anything attests the packages. Run only on a disposable GitHub-hosted Linux runner of the
 // package's architecture, under Xvfb: it installs the exact package with apt, as root, and starts
-// the app the package installed, as it installed it, with its sandbox, a data folder of its own and
-// a debugging port. A start with a debugging port is automated, so its engine runs the scripted
-// agent (apps/desktop/src/engine/mode.ts): no agent program runs. The app must say it is on Beta,
-// reading the Linux Beta feed's host alone, at <version> and built from <commit>, with its engine
-// at the same version. dpkg must list the package for <arch>, with the program it starts. The
+// the app as the package's menu entry starts it, with its sandbox, a data folder of its own and a
+// debugging port. The menu entry must start the installed program and turn off no sandbox. A start
+// with a debugging port is automated, so its engine runs the scripted agent
+// (apps/desktop/src/engine/mode.ts): no agent program runs. The app must say it is on Beta, reading
+// the Linux Beta feed's host alone, at <version> and built from <commit>, with its engine at the
+// same version. dpkg must list the package for <arch>, with the program and the menu entry. The
 // kernel must show each of the app's renderers in Chromium's sandbox. It writes what the app said
 // to <out> as JSON, and to the step's outputs as `facts`.
 //
@@ -36,6 +37,51 @@ import { attach, ending, facts, stoppable, UPDATES, type Page } from "../windows
 
 /** The program the package installs, which its desktop entry starts. */
 export const INSTALLED_APP = "/opt/Clawtrate/clawtrate";
+/** The menu entry the package installs, which starts the app as a person does. */
+export const DESKTOP_ENTRY = "/usr/share/applications/clawtrate.desktop";
+
+/**
+ * The words of the `Exec` line in a desktop entry's `[Desktop Entry]` group, or null when it has
+ * none. The package's entry quotes nothing, so the words are split at spaces.
+ */
+export function desktopExec(text: string): string[] | null {
+  let group = "";
+  for (const line of text.split("\n")) {
+    const header = /^\[(.+)\][ \t]*$/.exec(line);
+    if (header) group = header[1]!;
+    else if (group === "Desktop Entry" && /^Exec[ \t]*=/.test(line))
+      return line
+        .replace(/^Exec[ \t]*=[ \t]*/, "")
+        .trim()
+        .split(/[ \t]+/)
+        .filter(Boolean);
+  }
+  return null;
+}
+
+/**
+ * What makes the desktop entry start anything but the installed app with its sandbox, if anything:
+ * it must start INSTALLED_APP, turn off no sandbox, and pass a link only after `--`.
+ */
+export function desktopProblems(exec: readonly string[] | null): string[] {
+  if (!exec) return [`its menu entry has no Exec line`];
+  const end = exec.indexOf("--");
+  const flags = end === -1 ? exec.slice(1) : exec.slice(1, end);
+  return [
+    exec[0] !== INSTALLED_APP && `its menu entry starts ${exec[0] ?? "nothing"}`,
+    ...flags
+      .filter((word) =>
+        /^--(no-sandbox|disable-setuid-sandbox|disable-seccomp-filter-sandbox)(=|$)/.test(word),
+      )
+      .map((word) => `its menu entry starts the app with ${word}`),
+    flags.some((word) => word.startsWith("%")) && "its menu entry passes a link before --",
+  ].filter((problem): problem is string => typeof problem === "string");
+}
+
+/** The words the desktop entry gives the app, without its program and with no link in place of %u. */
+export function desktopArguments(exec: readonly string[]): string[] {
+  return exec.slice(1).filter((word) => !/^%[a-zA-Z]$/.test(word));
+}
 
 /**
  * Why this computer is not a disposable GitHub-hosted Linux runner, in fixed words, or null when it
@@ -244,11 +290,17 @@ interface Running {
  * Starts the installed app with `userData` as its data folder and a debugging port, its output in
  * `log`, in a process group of its own, and opens its window's page once its bridge is there.
  */
-async function launch(userData: string, log: string): Promise<Running> {
+async function launch(userData: string, log: string, entry: readonly string[]): Promise<Running> {
   const out = openSync(log, "w");
   let child: ChildProcess;
   try {
-    child = spawn(INSTALLED_APP, [`--user-data-dir=${userData}`, "--remote-debugging-port=0"], {
+    // The check's own switches first, then the menu entry's words, which end with `--`.
+    const args = [
+      `--user-data-dir=${userData}`,
+      "--remote-debugging-port=0",
+      ...desktopArguments(entry),
+    ];
+    child = spawn(INSTALLED_APP, args, {
       stdio: ["ignore", out, out],
       detached: true,
     });
@@ -332,11 +384,21 @@ async function main(): Promise<void> {
   console.log(`dpkg lists ${JSON.stringify(listed)}`);
   if (!files.includes(INSTALLED_APP))
     throw new Error(`dpkg lists no ${INSTALLED_APP} among ${PACKAGE}'s files, so nothing starts.`);
+  if (!files.includes(DESKTOP_ENTRY))
+    throw new Error(
+      `dpkg lists no ${DESKTOP_ENTRY} among ${PACKAGE}'s files, so the menu can't start it.`,
+    );
+  const entry = desktopExec(readFileSync(DESKTOP_ENTRY, "utf8"));
+  const entryProblems = desktopProblems(entry);
+  if (entryProblems.length)
+    throw new Error(
+      `The app installed for ${arch} can't start as it should: ${entryProblems.join("; ")}.`,
+    );
   const folder = mkdtempSync(join(tmpdir(), "clawtrate-installed-"));
   const log = join(folder, "app.log");
   let running: Running;
   try {
-    running = await launch(join(folder, "data"), log);
+    running = await launch(join(folder, "data"), log, entry!);
   } catch (error) {
     console.error(`The installed app's output:\n${tail(log)}`);
     throw error;

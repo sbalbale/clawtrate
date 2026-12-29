@@ -10,6 +10,10 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   confinementIn,
+  desktopArguments,
+  desktopExec,
+  desktopProblems,
+  INSTALLED_APP,
   installedProblems,
   LISTED_FORMAT,
   parentIn,
@@ -404,6 +408,34 @@ describe("the installed app's check", () => {
       "not a GitHub-hosted runner",
     );
     expect(runnerRefusal("linux", { ...runner, RUNNER_OS: "Windows" })).toBe("not a Linux runner");
+  });
+
+  it("#6985: starts the app as its menu entry does, and refuses an entry that turns the sandbox off", () => {
+    const entry = [
+      "[Desktop Entry]",
+      "Name=Clawtrate",
+      `Exec=${INSTALLED_APP} -- %u`,
+      "MimeType=x-scheme-handler/clawtrate;",
+      "",
+      "[Desktop Action New]",
+      "Exec=/bin/false",
+    ].join("\n");
+    const exec = desktopExec(entry);
+    expect(exec).toEqual([INSTALLED_APP, "--", "%u"]);
+    expect(desktopProblems(exec)).toEqual([]);
+    expect(desktopArguments(exec!)).toEqual(["--"]);
+    expect(desktopExec("[Desktop Action New]\nExec=/bin/true\n")).toBeNull();
+    expect(desktopProblems(null)).toEqual(["its menu entry has no Exec line"]);
+    expect(desktopProblems([INSTALLED_APP, "--no-sandbox", "--", "%u"])).toEqual([
+      "its menu entry starts the app with --no-sandbox",
+    ]);
+    expect(desktopProblems([INSTALLED_APP, "--disable-setuid-sandbox", "%U"])).toEqual([
+      "its menu entry starts the app with --disable-setuid-sandbox",
+      "its menu entry passes a link before --",
+    ]);
+    expect(desktopProblems(["/usr/bin/env", INSTALLED_APP])).toEqual([
+      "its menu entry starts /usr/bin/env",
+    ]);
   });
 
   it("#6985: reads dpkg's line for the installed package", () => {
@@ -801,6 +833,7 @@ describe("the workflow", () => {
   );
   interface Step {
     id?: string;
+    if?: string;
     name?: string;
     uses?: string;
     run?: string;
@@ -926,9 +959,12 @@ describe("the workflow", () => {
       expect(check?.run).toContain(
         'test "$(sha256sum < "$file" | cut -d\' \' -f1)" = "$(jq -r .sha256 <<< "$row")"',
       );
-      expect(job.steps.at(-1)?.run).toMatch(
+      expect(job.steps.find((step) => step.id === "check")?.run).toMatch(
         /^xvfb-run -a node e2e-packaged\/linux-beta\/installed\.ts --package "\$PACKAGE" --arch "\$ARCH" /,
       );
+      const kept = job.steps.at(-1);
+      expect(kept?.if).toBe("always()");
+      expect(kept?.with?.path).toBe("${{ runner.temp }}/installed.json");
       expect(job.outputs).toEqual({
         facts: "${{ steps.check.outputs.facts }}",
         attempt: "${{ steps.check.outputs.facts && github.run_attempt }}",
