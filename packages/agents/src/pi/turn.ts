@@ -264,19 +264,28 @@ export class PiTurnEvents {
           : kind === "thinking" && given.type === "thinking"
             ? text(given.thinking)
             : undefined;
-    const closing = [...this.#blocks.entries()].flatMap(([index, block]) =>
-      this.#close(index, wordsOf(content[index], block.kind)),
-    );
-    const unstreamed = content.flatMap((given, index) => {
-      if (this.#opened.has(index) || !isRecord(given)) return [];
-      const kind = given.type === "text" ? "text" : given.type === "thinking" ? "thinking" : null;
-      return kind === null ? [] : this.#given(index, kind, wordsOf(given, kind));
-    });
-    this.#opened.clear();
     this.#last = {
       stopReason: text(message.stopReason),
       errorMessage: text(message.errorMessage),
     };
+    // A reply cut off by a stop or a failure closes nothing as done: what it showed is left open,
+    // for the turn's end to settle as unfinished.
+    const cut = this.#last.stopReason === "aborted" || this.#last.stopReason === "error";
+    const closing = cut
+      ? []
+      : [...this.#blocks.entries()].flatMap(([index, block]) =>
+          this.#close(index, wordsOf(content[index], block.kind)),
+        );
+    const unstreamed = content.flatMap((given, index) => {
+      if (this.#opened.has(index) || !isRecord(given)) return [];
+      const kind = given.type === "text" ? "text" : given.type === "thinking" ? "thinking" : null;
+      if (kind === null) return [];
+      const words = wordsOf(given, kind);
+      if (!cut) return this.#given(index, kind, words);
+      return words ? this.#open(index, kind, words) : [];
+    });
+    if (cut) this.#blocks.clear();
+    this.#opened.clear();
     return [...closing, ...unstreamed, ...this.#counted(message.usage)];
   }
 

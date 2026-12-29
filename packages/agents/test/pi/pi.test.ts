@@ -213,6 +213,17 @@ describe("#6986: a pi session, run for real on a stand-in", () => {
     });
   });
 
+  it("#6986: words that hold U+2028 and U+2029 reach pi and come back whole, as records split on line feeds only", async () => {
+    const fake = onFake();
+    await withSession(fake, {}, async ({ heard, turn }) => {
+      const words = "keep\u2028these\u2029lines";
+      expect(await turn("t1", words)).toMatchObject({ outcome: "finished" });
+      expect(fake.reads("prompt").at(-1)).toMatchObject({ message: words });
+      expect(await turn("t2", "what did I say")).toMatchObject({ outcome: "finished" });
+      expect(of(heard, "message", "t2").at(-1)).toMatchObject({ text: `First: ${words}` });
+    });
+  });
+
   it("#6986: a reply pi gives whole, none of it streamed, is shown", async () => {
     const fake = onFake();
     await withSession(fake, {}, async ({ heard, turn }) => {
@@ -295,6 +306,12 @@ describe("#6986: a pi session, run for real on a stand-in", () => {
       await heard.next((event) => event.type === "message" && event.text === "Working");
       await session.interruptTurn();
       expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
+      // pi ended the reply as aborted: what it had said shows unfinished.
+      expect(of(heard, "message", "t1").at(-1)).toMatchObject({
+        text: "Working",
+        streaming: false,
+        unfinished: true,
+      });
       const sent = fake.reads().map((read) => read.type);
       expect(sent.slice(sent.indexOf("clear_queue"))).toEqual(["clear_queue", "abort"]);
       // The session goes on.
@@ -1049,6 +1066,19 @@ describe("#6986: a pi session on a scripted pi", () => {
       },
     );
     const stopping = session.interruptTurn();
+    // pi ends the reply as aborted, with what it had said, before its run settles.
+    pi.write({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "Hmm" },
+          { type: "text", text: "The first half" },
+        ],
+        stopReason: "aborted",
+        errorMessage: "Request was aborted",
+      },
+    });
     pi.answer(pi.last("abort"));
     pi.write({ type: "agent_settled", aborted: true });
     await stopping;
