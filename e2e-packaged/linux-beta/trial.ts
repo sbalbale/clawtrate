@@ -459,8 +459,14 @@ async function trial(): Promise<void> {
       }),
     );
     check("the app runs on Beta", first.runningTrack === "nightly", first.runningTrack);
+    // A check the app started itself at launch may still be reading; only this check's reads count.
+    const settled = await until("the app's own check to end", 120_000, async () => {
+      const now = await snapshot(page);
+      return now.state.kind === "checking" ? null : now;
+    });
+    requests.length = 0;
     await page.evaluate(
-      `${UPDATES}.check(${JSON.stringify(first.selectedTrack)}, ${first.revision})`,
+      `${UPDATES}.check(${JSON.stringify(settled.selectedTrack)}, ${settled.revision})`,
     );
     const checked = await until("the check", 120_000, async () => {
       const now = await snapshot(page);

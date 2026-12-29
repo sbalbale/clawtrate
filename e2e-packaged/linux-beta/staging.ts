@@ -1,7 +1,7 @@
 // The Linux upgrade trial's staging server (trial.ts): the feed's files as the site serves them, at
 // the paths of the site's own. A Linux build downloads nothing, so no package is served: a request
 // for one is a failure the trial sees. It changes nothing on the machine, so
-// apps/desktop/test/linux-trial-staging.test.ts starts it on a port of its own and reads it with the
+// apps/desktop/test/linux-trial.test.ts starts it on a port of its own and reads it with the
 // app's own feed reader.
 
 import { createServer, type Server, type ServerOptions } from "node:https";
