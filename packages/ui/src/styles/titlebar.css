@@ -37,15 +37,19 @@
    or both. So the row keeps clear of both ends. It is as tall as the buttons, never less than
    24 px, which its own controls need. In full screen no buttons are drawn, but Windows still gives
    their place, so the window's own state frees the row to both ends there (main/index.ts). Linux
-   gives none there, and the row keeps the buttons' 40 DIP: 40 CSS px divided by the page's zoom,
+   gives none there, so its row keeps the buttons' 40 DIP: 40 CSS px divided by the page's zoom,
    which the desktop renderer sets as --window-zoom. */
 :root[data-host="desktop"][data-own-title-row] {
   --titlebar-area-x: env(titlebar-area-x, 0px);
   --titlebar-area-width: env(titlebar-area-width, 100vw);
-  --titlebar-area-height: env(titlebar-area-height, calc(40px / var(--window-zoom, 1)));
+  --titlebar-area-height: env(titlebar-area-height, 40px);
   --caption-start: var(--titlebar-area-x);
   --caption-end: calc(100vw - var(--titlebar-area-x) - var(--titlebar-area-width));
   --titlebar-height: max(var(--titlebar-area-height), 24px);
+}
+
+:root[data-host="desktop"][data-own-title-row][data-platform="linux"] {
+  --titlebar-area-height: env(titlebar-area-height, calc(40px / var(--window-zoom, 1)));
 }
 
 :root[data-host="desktop"][data-own-title-row][data-full-screen] {
