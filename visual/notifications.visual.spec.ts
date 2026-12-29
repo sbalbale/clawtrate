@@ -586,6 +586,60 @@ for (const size of [WIDE, PHONE])
     });
   });
 
+/** What the "i" beside the device's switch says while the system shows them. */
+const DEVICE_NOTE =
+  "Turns off system notifications here without changing your bots, tasks or quiet hours. Unread marks stay. Kept on this device.";
+
+for (const size of [WIDE, PHONE])
+  test.describe(`Linux notifications ${size.name}`, () => {
+    test.use(contextFor(size, "dark"));
+
+    /** The device's row, its switch, and what its "i" says once opened by keyboard. */
+    async function deviceRow(page: Page, notify: string) {
+      const settings = await notificationSettings(page, notify);
+      await expect(settings.getByRole("heading", { name: "This computer" })).toBeVisible();
+      const row = settings.getByTestId("device-notifications");
+      const toggle = row.getByRole("switch", { name: "Notifications on this computer" });
+      await expect(toggle).toBeChecked();
+      await row.getByRole("button", { name: "About Notifications on this computer" }).focus();
+      const note = settings.locator("#device-notify-note");
+      await expect(note).toBeVisible();
+      return { row, toggle, note };
+    }
+
+    test("#6985: Settings names this computer on Linux, with no mark while it shows them", async ({
+      page,
+    }) => {
+      const { row, toggle, note } = await deviceRow(page, "linux");
+      await expect(row.getByTestId("system-notify-off")).toHaveCount(0);
+      await expect(toggle).toHaveAccessibleDescription(DEVICE_NOTE);
+      await expect(note).toHaveText(DEVICE_NOTE);
+      await picture(page, `settings-notifications-linux-dark-${size.name}.png`);
+    });
+
+    test("#6985: Settings warns about one notification Linux couldn't show and keeps the switch on", async ({
+      page,
+    }) => {
+      const { row, toggle, note } = await deviceRow(page, "linux-failed");
+      const message = `Your system couldn't show the last notification. If none show, check that a notification service is running. ${DEVICE_NOTE}`;
+      await expect(row.getByTestId("system-notify-off")).toBeVisible();
+      await expect(toggle).toHaveAccessibleDescription(message);
+      await expect(note).toHaveText(message);
+      await picture(page, `settings-notifications-linux-failed-dark-${size.name}.png`);
+    });
+
+    test("#6985: Settings says a Linux system without libnotify can't show notifications and keeps the switch on", async ({
+      page,
+    }) => {
+      const { row, toggle, note } = await deviceRow(page, "linux-unsupported");
+      const message = `Your system can't show notifications from Clawtrate. Install libnotify to get them. ${DEVICE_NOTE}`;
+      await expect(row.getByTestId("system-notify-off")).toBeVisible();
+      await expect(toggle).toHaveAccessibleDescription(message);
+      await expect(note).toHaveText(message);
+      await picture(page, `settings-notifications-linux-unsupported-dark-${size.name}.png`);
+    });
+  });
+
 test.describe("quiet hours", () => {
   test.use(contextFor(WIDE, "dark"));
 
