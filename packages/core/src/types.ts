@@ -1565,7 +1565,7 @@ export type AnsweredQuestion = {
  * the engine offers are listed, offered or run; a record that names another shows its bot as
  * unavailable.
  */
-export type EngineAgentKind = "claude" | "codex" | "opencode" | "kiro" | "copilot";
+export type EngineAgentKind = "claude" | "codex" | "opencode" | "kiro" | "copilot" | "pi";
 
 /**
  * What the person saw a bot would run on, as one choice: made, moved or brought over on exactly

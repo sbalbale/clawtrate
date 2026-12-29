@@ -28,6 +28,9 @@ type InstallSystem = "posix" | "windows";
  * The engine installs one fixed version of these three, `OPENCODE_VERSION`, `KIRO_VERSION` and
  * `COPILOT_VERSION`: the newest that was seen to install and start with no terminal. Kiro's newest can come as a Mac app
  * that its script puts in Applications and opens, and Copilot's as a major its adapter isn't for.
+ *
+ * pi's are its maker's own install script for each system, as pi's quickstart gives them
+ * (pi.dev/docs, "Install pi"). The engine has no steps of its own for it: the line is only shown.
  */
 export const OPENCODE_VERSION = "1.19.6";
 export const KIRO_VERSION = "3.14.0";
@@ -64,6 +67,10 @@ const LINES: Readonly<Record<KnownAgent, Readonly<Record<InstallSystem, string>>
   opencode: OPENCODE_LINES,
   kiro: KIRO_LINES,
   copilot: COPILOT_LINES,
+  pi: {
+    posix: "curl -fsSL https://pi.dev/install.sh | sh",
+    windows: "irm https://pi.dev/install.ps1 | iex",
+  },
 };
 
 /** Who starts a kind's sign-in, and how: see `SIGNED_IN_BY`. */
@@ -74,7 +81,8 @@ type SignedInBy = "engine" | "code" | "person";
  * opens on its computer (`engine`), or only by a page and a short code, on its computer too
  * (`code`); or the person, in a terminal of their own. OpenCode's sign-in asks its questions in the
  * terminal it runs in, which a program the engine starts never has, so the person runs it and then
- * asks the engine to look again.
+ * asks the engine to look again. pi's needs a terminal too, and signs in to one provider of models
+ * at a time.
  */
 const SIGNED_IN_BY: Readonly<Record<KnownAgent, SignedInBy>> = {
   claude: "engine",
@@ -82,6 +90,7 @@ const SIGNED_IN_BY: Readonly<Record<KnownAgent, SignedInBy>> = {
   opencode: "person",
   kiro: "code",
   copilot: "engine",
+  pi: "person",
 };
 
 /** Who starts `agent`'s sign-in, the engine or the person, who then asks it to look again. */

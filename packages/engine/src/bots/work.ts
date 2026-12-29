@@ -634,11 +634,11 @@ export function botSettingsOf(
 
 /**
  * The agents whose program reads the bot's `AGENTS.md` from its folder itself: Claude Code through
- * the engine's `CLAUDE.md`, which imports it, and Codex, Kiro and GitHub Copilot in the folder
+ * the engine's `CLAUDE.md`, which imports it, and Codex, Kiro, GitHub Copilot and pi in the folder
  * they work in. OpenCode reads no setup from its folder, so the engine hands it the file with the
  * bot's instructions, and hands it to Codex for a bot with rules or that asks first (`loadsOf`).
  */
-const READS_OWN_INSTRUCTIONS: readonly string[] = ["claude", "codex", "kiro", "copilot"];
+const READS_OWN_INSTRUCTIONS: readonly string[] = ["claude", "codex", "kiro", "copilot", "pi"];
 
 /** The files of a bot's folder each of those programs loads itself, in the order it loads them. */
 const PROGRAM_LOADS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(

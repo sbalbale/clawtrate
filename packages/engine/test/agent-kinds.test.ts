@@ -72,9 +72,9 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const UNOFFERED = KNOWN_AGENTS.filter((kind) => !isOffered(kind));
 
 describe("the agents an engine knows and the ones it offers", () => {
-  it("offers Claude Code, Codex, OpenCode and Kiro, and knows GitHub Copilot besides", () => {
+  it("offers Claude Code, Codex, OpenCode and Kiro, and knows GitHub Copilot and pi besides", () => {
     expect([...AGENTS].sort()).toEqual(["claude", "codex", "kiro", "opencode"]);
-    expect(UNOFFERED).toEqual(["copilot"]);
+    expect(UNOFFERED).toEqual(["copilot", "pi"]);
     for (const kind of UNOFFERED)
       expect(AGENTS.some((each) => each === (kind as string))).toBe(false);
   });
@@ -86,7 +86,8 @@ describe("the agents an engine knows and the ones it offers", () => {
       const own = SIGN_INS[kind].program;
       expect(signInCommand(kind).split(" ")[0]).toBe(own);
       for (const other of KNOWN_AGENTS.filter((each) => each !== kind)) {
-        expect(signInCommand(kind)).not.toContain(SIGN_INS[other].program);
+        // By its words: Copilot's name has pi's in it.
+        expect(signInCommand(kind).split(" ")).not.toContain(SIGN_INS[other].program);
         for (const platform of ["darwin", "linux", "win32"] as const) {
           expect(installLine(kind, platform)).not.toBe(installLine(other, platform));
         }
@@ -117,15 +118,22 @@ describe("the agents an engine knows and the ones it offers", () => {
     }
     expect(installLine("kiro", "win32")).toBe("irm 'https://cli.kiro.dev/install.ps1' | iex");
     expect(installLine("kiro", "aix")).toBeUndefined();
+    // pi's: its own sign-in to a provider, and its maker's own line for each system.
+    expect(signInCommand("pi")).toBe("pi auth login <provider>");
+    expect(SIGN_INS.pi).toEqual({ program: "pi", args: ["auth", "login"], homeVariable: null });
+    for (const platform of ["darwin", "linux"] as const)
+      expect(installLine("pi", platform)).toBe("curl -fsSL https://pi.dev/install.sh | sh");
+    expect(installLine("pi", "win32")).toBe("irm https://pi.dev/install.ps1 | iex");
   });
 
-  it("says which kinds need a chosen model: OpenCode, Kiro and GitHub Copilot", () => {
+  it("says which kinds need a chosen model: OpenCode, Kiro, GitHub Copilot and pi", () => {
     expect(CHOICE_REQUIRED).toEqual({
       codex: false,
       claude: false,
       opencode: true,
       kiro: true,
       copilot: true,
+      pi: true,
     });
   });
 
