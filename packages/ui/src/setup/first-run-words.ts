@@ -50,13 +50,20 @@ export const AGENT_FACTS: Readonly<
     needs: "Needs a GitHub account with Copilot, free or paid",
     account: "GitHub account",
   },
+  antigravity: {
+    name: "Antigravity",
+    maker: "Google",
+    plan: "Your Antigravity plan",
+    needs: "Needs a Google account, free or paid",
+    account: "Google account",
+  },
 };
 
 /**
  * The agents a person installs and signs in to in a terminal of their own where the engine can't:
  * their row shows the command to run and Check again.
  */
-export const BY_HAND: readonly EngineAgentKind[] = ["opencode", "kiro", "copilot"];
+export const BY_HAND: readonly EngineAgentKind[] = ["opencode", "kiro", "copilot", "antigravity"];
 
 /** Why there is no install yet, under its title. `during`: the last step its installer named. */
 export const INSTALL_ENDS: Partial<

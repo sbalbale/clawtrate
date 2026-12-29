@@ -3,6 +3,7 @@
 import { arch, homedir, hostname, release, type } from "node:os";
 import {
   AcpAdapter,
+  ANTIGRAVITY,
   ClaudeAdapter,
   CodexAdapter,
   COPILOT,
@@ -29,6 +30,7 @@ export const realAgents = (): Map<string, AgentAdapter> =>
     ["opencode", new AcpAdapter({ agent: OPENCODE, version: ENGINE_VERSION })],
     ["kiro", new AcpAdapter({ agent: KIRO, version: ENGINE_VERSION })],
     ["copilot", new AcpAdapter({ agent: COPILOT, version: ENGINE_VERSION })],
+    ["antigravity", new AcpAdapter({ agent: ANTIGRAVITY, version: ENGINE_VERSION })],
   ]);
 
 /**

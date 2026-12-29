@@ -44,6 +44,7 @@ const PLAN_TITLES: Readonly<Record<BotAgent, (max: boolean) => string>> = {
   opencode: () => "OpenCode",
   kiro: () => "Kiro",
   copilot: () => "Your Copilot plan",
+  antigravity: () => "Your Antigravity plan",
 };
 
 /**

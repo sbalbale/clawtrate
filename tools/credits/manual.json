@@ -660,6 +660,17 @@
       "shipsIn": ["desktop"]
     },
     {
+      "id": "antigravity-mark",
+      "name": "Antigravity logo",
+      "sourceUrl": "https://antigravity.google/press",
+      "sourceDetail": "Google's own press-kit file \"Icon - one color\" (antigravity-symbol-one-color.svg), its one path and viewBox unchanged, drawn in the text colour as Google gives it in near-black and in white",
+      "repoPath": "packages/ui/src/agent-logos.ts",
+      "marks": ["Antigravity"],
+      "license": "Trademark",
+      "note": "The Antigravity name and mark belong to Google LLC. The mark appears unchanged beside the program's name, only to identify the program.",
+      "shipsIn": ["desktop"]
+    },
+    {
       "id": "openclaw-mark",
       "name": "OpenClaw logo",
       "sourceUrl": "https://github.com/openclaw/openclaw",

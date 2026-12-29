@@ -311,6 +311,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
+Antigravity logo (Antigravity)
+https://antigravity.google/press
+
+The Antigravity name and mark belong to Google LLC. The mark appears unchanged beside the program's name, only to identify the program.
+
+================================================================================
 OpenClaw logo (OpenClaw)
 https://github.com/openclaw/openclaw
 

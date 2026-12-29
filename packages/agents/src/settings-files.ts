@@ -83,6 +83,10 @@ export const OWN_SETTINGS_FOLDERS: readonly (readonly string[])[] = [
  * - GitHub Copilot: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `.github/` with its
  *   instructions, settings, hooks, agents, skills and tool servers, and parts of `.claude/` and
  *   `.agents/`.
+ * - Antigravity: `AGENTS.md`, `GEMINI.md` and `.agents/` with its rules, skills, agents, plugins,
+ *   hooks, tool servers (`mcp_config.json`) and the lists that load more from elsewhere, the same
+ *   in `.agent/`, `_agents/` and `_agent/`, and `.gemini/config.json`, which can name a folder of
+ *   the person's to load more from.
  * - OpenCode: nothing, as it is started with its folder's setup off (`OPENCODE_NO_FOLDER_SETUP`).
  */
 export const LOADED_FILES: readonly string[] = [
@@ -99,14 +103,21 @@ export const LOADED_FOLDERS: readonly string[] = [
   ".agents",
   ".kiro",
   ".github",
+  ".agent",
+  "_agents",
+  "_agent",
+  ".gemini",
 ];
 /** The instructions a program also reads from a folder further down once it works on a file there. */
 export const LOADED_BELOW: readonly string[] = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"];
 
-/** Settings, hooks and tool servers in those folders, and the commands Codex's rules allow. */
+/**
+ * Settings, hooks, tool servers and plugins in those folders, the lists that load plugins and
+ * workflows from elsewhere, and the commands Codex's rules allow.
+ */
 const LOADED_SETTINGS =
-  /^\.mcp\.json$|^\.[^/]+\/(?:.*\/)?(?:settings(?:\.local)?\.json|config\.toml|mcp\.json|hooks\.json)$|^\.[^/]+\/hooks\/|^\.codex\/rules\/|^\.kiro\/settings\/|^\.github\/copilot\//i;
-const LOADED_SKILL = /^\.[^/]+\/skills\/([^/]+)(?:\/|$)/;
+  /^\.mcp\.json$|^[._][^/]+\/(?:.*\/)?(?:settings(?:\.local)?\.json|config\.toml|mcp\.json|mcp_config\.json|hooks\.json|plugins\.json|workflows\.json)$|^[._][^/]+\/(?:hooks|plugins)\/|^\.codex\/rules\/|^\.kiro\/settings\/|^\.github\/copilot\/|^\.gemini\/config\.json$/i;
+const LOADED_SKILL = /^[._][^/]+\/skills\/([^/]+)(?:\/|$)/;
 
 /**
  * What a path in one of those places holds: what the bot may do without asking, one skill, or its

@@ -332,6 +332,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 | Codex logo in colour, from Lobe Icons (https://github.com/lobehub/lobe-icons)                        | Codex                                                    | `packages/ui/src/assets/codex-color.svg`        | MIT                                                                |
 | Kiro logo, from Lobe Icons (https://github.com/lobehub/lobe-icons)                                   | Kiro                                                     | `packages/ui/src/agent-logos.ts`                | MIT                                                                |
 | GitHub Copilot logo, from Lobe Icons (https://github.com/lobehub/lobe-icons)                         | GitHub Copilot                                           | `packages/ui/src/agent-logos.ts`                | MIT                                                                |
+| Antigravity logo (https://antigravity.google/press)                                                  | Antigravity                                              | `packages/ui/src/agent-logos.ts`                | Trademark                                                          |
 | OpenClaw logo (https://github.com/openclaw/openclaw)                                                 | OpenClaw                                                 | `packages/ui/src/agent-logos.ts`                | MIT                                                                |
 | Google, Gmail and Google Calendar logos (https://developers.google.com/identity/branding-guidelines) | Google, Gmail, Google Calendar                           | `packages/ui/src/connections/logos`             | Trademark                                                          |
 | Slack icon (https://slack.com/media-kit)                                                             | Slack                                                    | `packages/ui/src/connections/logos/slack.svg`   | Trademark                                                          |
@@ -564,6 +565,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+### Antigravity logo
+
+Source: https://antigravity.google/press (Google's own press-kit file "Icon - one color" (antigravity-symbol-one-color.svg), its one path and viewBox unchanged, drawn in the text colour as Google gives it in near-black and in white).
+
+The Antigravity name and mark belong to Google LLC. The mark appears unchanged beside the program's name, only to identify the program.
 
 ### OpenClaw logo
 

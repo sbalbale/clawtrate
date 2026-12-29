@@ -5,6 +5,7 @@ import {
   ALLOW_ONCE,
   DECLINES,
   allowedOf,
+  ANTIGRAVITY,
   CARD_TEXT_MAX_CHARS,
   cleanText,
   commandsSent,
@@ -2217,6 +2218,7 @@ export function whyNotRunnable(
 /** The commands of its own each agent in `SLASH_COMMAND_LINES` may run from a message: none yet. */
 const COMMANDS_SENT: Readonly<Partial<Record<BotAgent, readonly string[]>>> = {
   copilot: commandsSent(COPILOT) ?? [],
+  antigravity: commandsSent(ANTIGRAVITY) ?? [],
 };
 
 /**

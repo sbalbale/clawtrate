@@ -95,6 +95,10 @@ const FILE_TESTS = new Map([
     "packages/agents/test/acp/fake-acp.mjs",
     ["packages/agents/test/acp/binding.test.ts", "packages/agents/test/acp/process.test.ts"],
   ],
+  [
+    "packages/agents/test/acp/fake-antigravity.mjs",
+    ["packages/agents/test/acp/antigravity.test.ts"],
+  ],
   ["packages/agents/test/acp/fake-kiro.mjs", ["packages/agents/test/acp/kiro.test.ts"]],
   ["packages/agents/test/codex/fake-codex.mjs", ["packages/agents/test/codex/process.test.ts"]],
   ["packages/agents/test/codex/outlived.mjs", ["packages/agents/test/codex/process.test.ts"]],

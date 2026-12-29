@@ -506,7 +506,7 @@ describe("a slash command sent to a Copilot bot by another bot or a routine", ()
     expect(counts()).toEqual(before);
   });
 
-  it("names only Copilot", () => {
-    expect(SLASH_COMMAND_LINES).toEqual({ copilot: LINE });
+  it("names only Copilot and Antigravity", () => {
+    expect(SLASH_COMMAND_LINES).toEqual({ copilot: LINE, antigravity: expect.any(String) });
   });
 });

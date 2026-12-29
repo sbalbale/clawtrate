@@ -190,17 +190,42 @@ export interface AcpAgent {
    * any version runs.
    */
   readonly majors?: readonly number[];
+  /**
+   * For a program whose name another program can have: its version alone, read from what
+   * `--version` printed, when that is said the way this program says it; undefined for anything
+   * else. Its version is read first in each look and before each start of a session, and nothing
+   * else of a program is run until it says its version so, at `from.runs` or later: a start fails
+   * with `ProgramNotFoundError`, and a look finds no program. An agent with one has no sign-in the
+   * engine starts (`signIn`, `deviceSignIn`), which isn't held to it. Not given: any program of the
+   * name runs.
+   */
+  readonly ownVersion?: (stdout: string) => string | undefined;
+  /**
+   * The name the program gives itself in its handshake (`agentInfo.name`): one that gives another,
+   * or none, is sent nothing more. Not given: any name.
+   */
+  readonly handshakeName?: string;
   /** The agent's own form of a question, read into questions; undefined for any other form. */
   readonly questionForm?: (request: unknown) => QuestionForm | undefined;
   /**
    * How a look reads whether the program is signed in: the arguments of one short run of it, and
-   * what its standard output says. Not given: a look says nothing of its sign-in.
+   * either what its standard output says or, for a program that says it by how it ends, which
+   * exit status says which. Not given: a look says nothing of its sign-in.
    */
-  readonly signInList?: {
-    readonly args: readonly string[];
-    /** Whether it lists any sign-in; undefined when its output can't be read as such a list. */
-    readonly read: (stdout: string) => boolean | undefined;
-  };
+  readonly signInList?:
+    | {
+        readonly args: readonly string[];
+        /** Whether it lists any sign-in; undefined when its output can't be read as such a list. */
+        readonly read: (stdout: string) => boolean | undefined;
+      }
+    | {
+        readonly args: readonly string[];
+        /**
+         * The exit status that says it is signed in, and the one that says it isn't; any other
+         * says neither. Nothing it prints is read or kept.
+         */
+        readonly exits: { readonly signedIn: number; readonly signedOut: number };
+      };
   /**
    * The file its maker's installer puts the program in on Windows, from the session's environment;
    * undefined when that doesn't say. Looked at only when the PATH has none: an engine that was
@@ -342,8 +367,8 @@ export interface AcpAgent {
   readonly waitsForAnswer?: true;
   /**
    * The first version that runs here, and the first that runs a session that asks before changes
-   * and takes all of `ownStart`. The program's version is read before each start. Not given: none
-   * is read.
+   * and takes all of `ownStart`. The program's version is read before each start of a program
+   * with `ownStart` or `ownVersion`. Not given: none is read.
    */
   readonly from?: { readonly runs: string; readonly asks: string };
   /**

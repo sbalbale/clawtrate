@@ -390,7 +390,19 @@ export class AcpSession implements AgentSession {
       );
     }
     this.#capabilities = isRecord(init.agentCapabilities) ? init.agentCapabilities : {};
+    this.#checkName(init);
     this.#checkVersion(init);
+  }
+
+  /** Refuses a program that gives itself another name than the agent's own (`handshakeName`). */
+  #checkName(init: InitializeResult) {
+    const { handshakeName, name, program } = this.#agent;
+    if (handshakeName === undefined) return;
+    const said = isRecord(init.agentInfo) ? text(init.agentInfo.name) : undefined;
+    if (said === handshakeName) return;
+    throw new Error(
+      `The \`${program}\` started for ${name} didn't answer as ${name}, so nothing was sent to it`,
+    );
   }
 
   /** Refuses a program whose reported version this adapter was not proven on, before any context. */

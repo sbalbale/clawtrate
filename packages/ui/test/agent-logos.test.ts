@@ -83,9 +83,10 @@ describe("the logos' data", () => {
   const KEYS = { path: ["type", "d", ...PAINT], circle: ["type", "cx", "cy", "r", ...PAINT] };
   const COLOUR = /^(#[0-9a-fA-F]{3,8}|currentColor|none)$/;
 
-  it("holds all nine programs, each with a viewBox and only shapes", () => {
+  it("holds all ten programs, each with a viewBox and only shapes", () => {
     expect(Object.keys(AGENT_LOGOS).sort()).toEqual([
       "anthropic",
+      "antigravity",
       "claude-code",
       "codex",
       "copilot",
@@ -137,6 +138,7 @@ describe("the logos' data", () => {
       opencode: "opencode",
       kiro: "kiro",
       copilot: "copilot",
+      antigravity: "antigravity",
       claude: "claude-code",
       codex: "codex",
     });
