@@ -1,9 +1,10 @@
-// Antigravity on an engine that offers it, as every released build does. Its row has its maker's own install line, which the engine only shows, and its
-// own sign-in command, which the person runs; it runs on one subscription; a bot on it starts on
-// Antigravity's own model, is held to its mode and offered no asking first yet. A message whose
-// first word is a slash command is never sent to it, whoever sends it. The adapter is a stand-in
-// with the Antigravity adapter's own capabilities, and the look's answer is the test's; one check
-// runs the adapter itself on a made-up program named `agy` that is an editor's launcher.
+// Antigravity on an engine that offers it, as every released build does. Its row has its maker's
+// own install line, which the engine only shows, and its own sign-in command, which the person
+// runs; it runs on one subscription; a bot on it starts on Antigravity's own model, is held to its
+// mode and offered no asking first yet. A message whose first word is a slash command is never
+// sent to it, whoever sends it. The adapter is a stand-in with the Antigravity adapter's own
+// capabilities, and the look's answer is the test's; one check runs the adapter itself on a made-up
+// program named `agy` that is an editor's launcher.
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
