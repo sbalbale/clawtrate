@@ -100,8 +100,22 @@ export const signedInBy = (agent: KnownAgent): SignedInBy => SIGNED_IN_BY[agent]
  * A turn's line when its agent refused it for want of a sign-in: where the person signs in, or
  * finds the agent's own command for it.
  */
-export const signInNeededLine = (agent: KnownAgent): string =>
-  `${AGENT_NAMES[agent]} isn't signed in. Sign in to it in Settings, then try again.`;
+export const signInNeededLine = (agent: KnownAgent, choice?: string): string => {
+  const provider = agent === "pi" ? providerOf(choice) : undefined;
+  // pi signs in to each provider apart, so it can be ready in Settings with this one signed out.
+  if (provider !== undefined)
+    return `pi isn't signed in to ${provider}. Run pi auth login ${provider} in a terminal, then try again.`;
+  return `${AGENT_NAMES[agent]} isn't signed in. Sign in to it in Settings, then try again.`;
+};
+
+/** The provider of a pi model, `provider/id`, when its name is one a command can carry as it is. */
+const providerOf = (choice: string | undefined): string | undefined => {
+  const at = choice?.indexOf("/") ?? -1;
+  const provider = choice?.slice(0, at);
+  return at > 0 && provider !== undefined && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(provider)
+    ? provider
+    : undefined;
+};
 
 /** The same for a turn of `bot` that ran without the person's plugins, which can bring a sign-in. */
 export const signInWithoutPluginsLine = (agent: KnownAgent, bot: string): string =>
