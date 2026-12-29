@@ -3,7 +3,7 @@
 // listener added after its first listener of any kind, which it counts before that one is in place.
 import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
-import { onShutdown } from "../src/main/session-end.ts";
+import { onQuitSignal, onShutdown } from "../src/main/session-end.ts";
 
 /** A powerMonitor as Electron 45 makes one on Linux, and logind's word that it shuts down. */
 function powerMonitor() {
@@ -36,4 +36,17 @@ it("#6985: a Linux shutdown is heard, also when it is the first thing powerMonit
   power.on("shutdown", alone);
   power.shutsDown();
   expect(alone).not.toHaveBeenCalled();
+});
+
+it("#6985: each signal to quit is heard once, so the same signal again ends the process at once", () => {
+  const proc = new EventEmitter();
+  const ending = vi.fn();
+  onQuitSignal(proc, ending);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    expect(proc.listenerCount(signal), signal).toBe(1);
+    proc.emit(signal);
+    // With no listener left, the system's own handling ends the process.
+    expect(proc.listenerCount(signal), signal).toBe(0);
+  }
+  expect(ending).toHaveBeenCalledTimes(3);
 });
