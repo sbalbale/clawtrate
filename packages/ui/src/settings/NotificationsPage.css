@@ -45,6 +45,11 @@
   }
 }
 
+/* A long name for this computer, with the system's mark beside it, wraps balanced (rule 26). */
+.notifications-page .sp-title > span:first-child {
+  text-wrap: balance;
+}
+
 /* Off on this device: the rows it turns off read as off. */
 .notifications-page[data-off] .sp-row:has(.b-switch:disabled) .sp-title {
   color: var(--text-muted);

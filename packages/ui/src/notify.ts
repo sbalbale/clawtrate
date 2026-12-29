@@ -50,13 +50,15 @@ export function useNotificationsSnapshot(
 const SYSTEM_PLACE: Record<NotificationsSnapshot["platform"], string> = {
   darwin: "in System Settings › Notifications › Clawtrate",
   win32: "in Settings › System › Notifications › Clawtrate",
+  linux: "in Settings › Notifications",
   other: "in your system's settings",
 };
 
-/** This computer, as the notifications rows name it. */
+/** This computer, as the notifications rows name it: as Settings › Computers does (`computerOn`). */
 const DEVICE_NAME: Record<NotificationsSnapshot["platform"], string> = {
   darwin: "this Mac",
   win32: "this PC",
+  linux: "this computer",
   other: "this device",
 };
 
@@ -118,17 +120,39 @@ export function notificationsOffLine(platform: NotificationsSnapshot["platform"]
   return `Notifications are off on ${DEVICE_NAME[platform]}.`;
 }
 
+/** What the system said of Clawtrate's notifications, in words; null while it shows them or hasn't said. */
+function systemSaid({
+  system,
+  platform,
+}: Pick<NotificationsSnapshot, "system" | "platform">): string | null {
+  switch (system) {
+    case "off":
+      return `Your system has notifications off for Clawtrate. Turn them on ${SYSTEM_PLACE[platform]}.`;
+    // Only Windows and Linux say that one failed.
+    case "failed":
+      return platform === "linux"
+        ? "Your system couldn't show the last notification. If none show, check that a notification service is running."
+        : `Windows couldn't show the last notification. If none show, look ${SYSTEM_PLACE.win32}.`;
+    // Only Linux says this.
+    case "unsupported":
+      return "Your system can't show notifications from Clawtrate. Install libnotify to get them.";
+    default:
+      return null;
+  }
+}
+
+/** Whether the system's answer marks the switch: it has notifications off, failed or has none. */
+export const systemWarns = (system: NotificationsSnapshot["system"]): boolean =>
+  system === "off" || system === "failed" || system === "unsupported";
+
 /** What the "i" beside a bot's Notifications switch says; beside quiet hours or the device switch, `kept` is theirs. */
 export function notificationsNote(
   snapshot: Pick<NotificationsSnapshot, "system" | "platform"> & { enabled?: boolean },
   kept = "Kept on this device.",
 ) {
   if (snapshot.enabled === false) return kept;
-  if (snapshot.system === "failed")
-    return `Windows couldn't show the last notification. If none show, look ${SYSTEM_PLACE.win32}. ${kept}`;
-  return snapshot.system === "off"
-    ? `Your system has notifications off for Clawtrate. Turn them on ${SYSTEM_PLACE[snapshot.platform]}. ${kept}`
-    : kept;
+  const said = systemSaid(snapshot);
+  return said === null ? kept : `${said} ${kept}`;
 }
 
 /** The grey line under "Notifications on this Mac". */

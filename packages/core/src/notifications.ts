@@ -132,8 +132,12 @@ export type NoticeView = {
   calling?: string | null;
 };
 
-/** A failed Windows notification says nothing about the system's notification setting. */
-export type SystemNotifications = "unknown" | "on" | "off" | "failed";
+/**
+ * What the system said of the notifications it was given. A failed one on Windows or Linux says
+ * nothing about the system's notification setting: on Linux it is mostly that no notification
+ * service is running. `unsupported`: a Linux system that can't show any, with no libnotify.
+ */
+export type SystemNotifications = "unknown" | "on" | "off" | "failed" | "unsupported";
 
 export type NotificationsSnapshot = {
   /** Notifications on this device as a whole: on by default; false silences every event here. */
@@ -141,7 +145,7 @@ export type NotificationsSnapshot = {
   off: string[];
   system: SystemNotifications;
   /** Where the system's own switch is: the words differ (`NotificationsRow`). */
-  platform: "darwin" | "win32" | "other";
+  platform: "darwin" | "win32" | "linux" | "other";
   quiet: QuietHours;
   /** The tasks' own settings, of every gateway: the interface draws one only for the gateway now. */
   tasks: TaskNotifyChoice[];

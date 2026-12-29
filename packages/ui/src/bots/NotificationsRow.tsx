@@ -1,8 +1,9 @@
 // A bot's Notifications switch (docs/design/notifications.md, sections 5 and 6): on for every bot,
 // kept on this device. Shown only where the host shows system notifications (the desktop app).
-// The system's answer, when it has them off for Clawtrate, is a mark beside the name and words
-// behind the "i", here and in Settings › Notifications (`settings/NotificationsPage.tsx`). A task's
-// own setting (section 8), in the Work pane's Details, is shown only there too.
+// The system's answer, when it has them off for Clawtrate, couldn't show one or can't show any, is
+// a mark beside the name and words behind the "i", here and in Settings › Notifications
+// (`settings/NotificationsPage.tsx`). A task's own setting (section 8), in the Work pane's
+// Details, is shown only there too.
 
 import {
   MAX_TASK_NOTIFY_CHOICES,
@@ -30,6 +31,7 @@ import {
   offUntilAnnouncement,
   pendingTaskChoice,
   saveTaskChoice,
+  systemWarns,
   TASK_CHOICES_FULL,
   taskIdentity,
   taskNotifyChoice,
@@ -80,7 +82,7 @@ export function NotificationsSwitch({
     : until === null
       ? null
       : OFF_FOR_A_WHILE.off(until, now, snapshot.clock);
-  const systemWarning = !deviceOff && (snapshot.system === "off" || snapshot.system === "failed");
+  const systemWarning = !deviceOff && systemWarns(snapshot.system);
   return (
     <>
       {/* One row that carries the card's name: no label above it (rule 14). */}
