@@ -211,5 +211,7 @@ export function builderConfig(
       // installer kept for an updater.
       include: "packaging/installer.nsh",
     },
+    // The program's name on Linux, as a package installs it: /opt/Clawtrate/clawtrate.
+    linux: { executableName: "clawtrate" },
   };
 }

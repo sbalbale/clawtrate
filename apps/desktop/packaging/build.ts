@@ -6,6 +6,9 @@
 //   node packaging/build.ts mac --check <absolute folder>
 //                                 # for `pnpm check:packaged`: an ad hoc signed app for this
 //                                 # Mac's architecture, under a fresh check bundle id
+//   node packaging/build.ts linux --check <absolute folder>
+//                                 # for `pnpm check:packaged`: the unpacked app for this
+//                                 # computer's architecture; run it on Linux
 //
 // Output goes to apps/desktop/dist, which git ignores, or for --check to the
 // folder named. Nothing is published.
@@ -80,7 +83,7 @@ export async function packageComputerDesktop(env: NodeJS.ProcessEnv) {
  * which only the step that compiles them gets, and no tool started here.
  */
 export async function packageDesktop(
-  target: "mac" | "win",
+  target: "mac" | "win" | "linux",
   proof?: ComputerProof,
   given = takeConnections(process.env),
 ) {
@@ -91,6 +94,15 @@ export async function packageDesktop(
   if (target === "win" && process.platform !== "win32") {
     console.error("The Windows installer is packaged on Windows.");
     process.exit(1);
+  }
+  if (target === "linux" && process.platform !== "linux") {
+    console.error("The Linux app is packaged on Linux.");
+    process.exit(1);
+  }
+  // On Linux only the launch check's unpacked app is built so far.
+  if (target === "linux" && process.argv[3] !== "--check") {
+    console.error("usage: node packaging/build.ts linux --check <absolute folder>");
+    process.exit(2);
   }
 
   // The icons come from the logo through `pnpm brand:icons`; refuse stale ones.
@@ -107,27 +119,27 @@ export async function packageDesktop(
   }
 
   // Signing runs only with the owner's identities in the environment; a partial
-  // set stops here, before anything is built, naming the variables only.
-  const problems = signingProblems(process.env, target);
+  // set stops here, before anything is built, naming the variables only. The Linux
+  // app is not signed, and its check build refuses those variables below.
+  const problems = target === "linux" ? [] : signingProblems(process.env, target);
   if (problems.length > 0) {
     for (const problem of problems) console.error(`Signing variables: ${problem}.`);
     process.exit(1);
   }
   const plan = signingPlan(process.env);
-  console.log(signingSummary(plan, target));
+  if (target !== "linux") console.log(signingSummary(plan, target));
 
   // The exact Electron the app is developed and tested with.
   const require = createRequire(join(APP_DIR, "package.json"));
   const electronVersion = (require("electron/package.json") as { version: string }).version;
 
-  const platform = target === "mac" ? Platform.MAC : Platform.WINDOWS;
-  // A check build carries an identifier of its own, so the preferences macOS keeps
-  // by bundle id are never those of a Clawtrate someone uses.
-  const check = !proof && target === "mac" && process.argv[3] === "--check";
+  const platform =
+    target === "mac" ? Platform.MAC : target === "win" ? Platform.WINDOWS : Platform.LINUX;
+  const check = !proof && target !== "win" && process.argv[3] === "--check";
   if (check) {
     requireUnsignedEnvironment(process.env);
     if (!process.argv[4] || !isAbsolute(process.argv[4])) {
-      console.error("usage: node packaging/build.ts mac --check <absolute folder>");
+      console.error(`usage: node packaging/build.ts ${target} --check <absolute folder>`);
       process.exit(2);
     }
   }
@@ -143,9 +155,12 @@ export async function packageDesktop(
   const artifacts = await build({
     projectDir: APP_DIR,
     targets: platform.createTarget(check ? "dir" : undefined),
-    config: check
-      ? { ...config, appId: `${APP_ID}.check.${randomBytes(8).toString("hex")}` }
-      : config,
+    // A Mac check build carries an identifier of its own, so the preferences macOS keeps
+    // by bundle id are never those of a Clawtrate someone uses. Linux keeps nothing by it.
+    config:
+      check && target === "mac"
+        ? { ...config, appId: `${APP_ID}.check.${randomBytes(8).toString("hex")}` }
+        : config,
     publish: "never",
   });
   for (const artifact of artifacts) console.log(artifact);
@@ -195,8 +210,8 @@ export async function packageDesktop(
 if (import.meta.main) {
   requireOrdinaryBuild(process.env);
   const target = process.argv[2];
-  if (target !== "mac" && target !== "win") {
-    console.error("usage: node packaging/build.ts mac|win");
+  if (target !== "mac" && target !== "win" && target !== "linux") {
+    console.error("usage: node packaging/build.ts mac|win|linux");
     process.exit(2);
   }
   await packageDesktop(target);

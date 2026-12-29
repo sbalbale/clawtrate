@@ -1,6 +1,7 @@
 {
   "name": "@clawtrate/desktop",
   "productName": "Clawtrate",
+  "desktopName": "clawtrate.desktop",
   "description": "Your agents, orchestrated.",
   "author": "Clawtrate contributors",
   "version": "0.2.0",
