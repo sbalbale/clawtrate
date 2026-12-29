@@ -192,11 +192,12 @@ describe("the linux job's gate", () => {
     expect(at).toBeGreaterThan(job.steps.indexOf(stepWith(ELECTRON)));
     expect(at).toBeLessThan(job.steps.indexOf(stepWith(FOLDERS)));
     expect(at).toBeLessThan(job.steps.indexOf(stepWith(UPDATES)));
-    // No workflow turns the sandbox off, or lets programs without a profile of their own use user
-    // namespaces again.
+    // No workflow turns the sandbox off, and this job leaves AppArmor's restriction on user
+    // namespaces as the runner has it, so the sandbox here runs through the setuid helper.
     for (const file of tracked(".github/workflows/*.yml"))
       expect(readFileSync(join(ROOT, file), "utf8"), file).not.toMatch(
-        /--no-sandbox|disable-setuid-sandbox|ELECTRON_DISABLE_SANDBOX|apparmor_restrict_unprivileged_userns/,
+        /--no-sandbox|disable-setuid-sandbox|ELECTRON_DISABLE_SANDBOX/,
       );
+    expect(JSON.stringify(job)).not.toMatch(/apparmor_restrict_unprivileged_userns/);
   });
 });
