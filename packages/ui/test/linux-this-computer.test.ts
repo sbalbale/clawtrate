@@ -13,8 +13,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeProvider } from "../src/bridge.tsx";
+import { engineWaitLine } from "../src/bots/words.ts";
 import { ConnectScreen } from "../src/ConnectScreen.tsx";
 import { atStart } from "../src/format.ts";
+import { systemName } from "../src/help-prompt.ts";
 import { OTHER_WORDS } from "../src/OtherComputer.tsx";
 import { machinesOf } from "../src/setup/MachinesSection.tsx";
 import { WHERE_WORDS } from "../src/WhereCode.tsx";
@@ -116,5 +118,30 @@ describe("where to get a setup code", () => {
     expect(WHERE_WORDS.getLine).toBe(
       `On the other computer, open Clawtrate and go to ${path}. Press Make a code, then Copy code.`,
     );
+  });
+});
+
+describe("New bot, where this computer may not make bots", () => {
+  const line = (platform: string | null) =>
+    engineWaitLine("no-manage", "studio", platform).split(" can't make bots on studio.")[0];
+
+  it("#6985: on Linux it says This computer can't make bots there, as Settings › Computers names it", () => {
+    for (const nav of [{ platform: "Linux x86_64" }, { userAgentData: { platform: "Linux" } }])
+      expect(line(systemName(nav))).toBe(row("linux"));
+    expect(engineWaitLine("no-manage", "studio", "Linux")).toBe(
+      "This computer can't make bots on studio. To change that, add it again there with a new setup code.",
+    );
+  });
+
+  it("#6985: a Mac and a PC keep their names, and a phone or a system it can't tell is a device", () => {
+    expect(line(systemName({ platform: "MacIntel" }))).toBe("This Mac");
+    expect(line(systemName({ platform: "Win32" }))).toBe("This PC");
+    expect(line(systemName({ platform: "iPhone" }))).toBe("This device");
+    expect(line(systemName({ userAgentData: { platform: "Android" } }))).toBe("This device");
+    // Firefox on Android names only Linux as its platform; its user agent says Android.
+    const firefox = "Mozilla/5.0 (Android 14; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0";
+    expect(systemName({ platform: "Linux aarch64", userAgent: firefox })).toBe("Android");
+    expect(line(systemName({ platform: "Linux aarch64", userAgent: firefox }))).toBe("This device");
+    expect(line(null)).toBe("This device");
   });
 });
