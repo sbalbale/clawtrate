@@ -137,7 +137,7 @@ export type DesktopHostApi = {
   notifications: DesktopNotifications;
   /** Trackpad feedback for a moment, by its kind alone. A Mac's only: absent on other systems. */
   haptic?(kind: HapticKind): void;
-  /** Which task's chat is on screen, for whether somebody is at it. On a Mac and on Windows. */
+  /** Which task's chat is on screen, for whether somebody is at it. */
   chatOnScreen?(key: string | null): void;
 };
 
@@ -414,9 +414,7 @@ const api: DesktopHostApi = {
     ipcRenderer.on("clawtrate:app-setting", handler);
     return () => ipcRenderer.removeListener("clawtrate:app-setting", handler);
   },
-  ...((process.platform === "darwin" || process.platform === "win32") && {
-    chatOnScreen: (key: string | null) => ipcRenderer.send("clawtrate:chat-on-screen", key),
-  }),
+  chatOnScreen: (key: string | null) => ipcRenderer.send("clawtrate:chat-on-screen", key),
   // Only the kind word crosses; the main process checks it, the window and the time since the last.
   ...(process.platform === "darwin"
     ? {

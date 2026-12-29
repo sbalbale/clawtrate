@@ -192,7 +192,16 @@ describe("the preload's haptic call", () => {
       api.chatOnScreen!("plan");
       expect(send).toHaveBeenCalledExactlyOnceWith("clawtrate:chat-on-screen", "plan");
     }
-    expect((await preloadOn("linux")).api.chatOnScreen).toBeUndefined();
+  });
+
+  it("#6985: on Linux the page says which chat is on screen too, and when none is", async () => {
+    const { api, send } = await preloadOn("linux");
+    api.chatOnScreen!("plan");
+    api.chatOnScreen!(null);
+    expect(send.mock.calls).toEqual([
+      ["clawtrate:chat-on-screen", "plan"],
+      ["clawtrate:chat-on-screen", null],
+    ]);
   });
 });
 
