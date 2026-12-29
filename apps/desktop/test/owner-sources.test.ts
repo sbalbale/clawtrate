@@ -376,6 +376,10 @@ const ALLOWED: Record<string, string> = {
     "the bots at work the person agreed to stop for one move to Applications, set anew at each question, gone with the move",
   "apps/desktop/src/main/index.ts:startInterface>sessions":
     "one bridge session per open window, removed when it closes",
+  "apps/desktop/src/main/secret-box.ts:LINUX_KEYRINGS":
+    "static, the four Linux backends that keep safeStorage's key in a keyring",
+  "apps/desktop/src/main/secret-box.ts:safeStorageBox>followers":
+    "one entry per follower of the box's keyring answer, the app's one machines host, removed when it stops",
   "apps/desktop/src/main/save.ts:replacing":
     "one tail per destination comparing and renaming a save, removed when its last turn ends",
   "apps/desktop/src/main/index.ts:startInterface>handedSaves":
