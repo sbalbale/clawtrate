@@ -7,6 +7,7 @@
 // - `--version` prints FAKE_PI_VERSION, or 1.5.1.
 // - The providers signed in are FAKE_PI_PROVIDERS, split at commas: "fake" when it is not set, none
 //   when it is empty. The models are fake/quick (no thinking) and fake/deep, and other/model-1.
+//   Each model in FAKE_PI_REFUSE_MODELS, split at commas, is listed but can't be set.
 // - `auth check --provider <p> --json` says whether <p> is signed in. Without `--no-refresh` it
 //   fails, as a check that could renew a sign-in.
 // - `--list-models` lists the models it can run, or says there are none.
@@ -33,6 +34,7 @@ const log = (entry) => {
 log({ started: argv });
 
 const signedIn = (process.env.FAKE_PI_PROVIDERS ?? "fake").split(",").filter(Boolean);
+const unset = (process.env.FAKE_PI_REFUSE_MODELS ?? "").split(",").filter(Boolean);
 const usage = (input, output, total) => ({
   input,
   output,
@@ -457,6 +459,18 @@ async function run(text, images) {
       willRetry: false,
     });
     last = await say("Shorter now.");
+  } else if (text.includes("at once")) {
+    // A reply given whole as it ends, none of it streamed.
+    out({ type: "message_start", message: reply([], ZERO, "pending") });
+    last = reply(
+      [
+        { type: "thinking", thinking: "No need to stream." },
+        { type: "text", text: "All at once." },
+      ],
+      usage(10, 5, 0.25),
+    );
+    out({ type: "message_end", message: last });
+    messages.push(last);
   } else if (text.includes("ask me")) {
     const id = "dialog-1";
     const answered = new Promise((resolve) => dialogs.set(id, resolve));
@@ -537,6 +551,8 @@ function handle(command) {
       );
       if (found === undefined)
         return refuse(id, type, `Model not found: ${command.provider}/${command.modelId}`);
+      if (unset.includes(`${found.provider}/${found.id}`))
+        return refuse(id, type, `No API key for ${found.provider}/${found.id}`);
       model = found;
       thinkingLevel = clamp(SETTINGS_LEVEL);
       return respond(id, type, shown(found));

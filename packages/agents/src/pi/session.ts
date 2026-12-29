@@ -193,6 +193,11 @@ export class PiSession implements AgentSession {
   #stray: Promise<void> | undefined;
   /** Words sent into a turn that pi has not answered yet: they could still begin a run. */
   readonly #unanswered = new Set<Promise<unknown>>();
+  /**
+   * The last turn's setting of its model and level, until pi has said what it set: a turn stopped
+   * meanwhile leaves pi on what it was sent, which the next turn reads before it sets its own.
+   */
+  #choosing: Promise<unknown> = Promise.resolve();
 
   constructor(started: PiStarted, input: OpenSessionInput, clock?: Clock) {
     this.#started = started;
@@ -313,11 +318,16 @@ export class PiSession implements AgentSession {
     // Words sent into the last turn are answered first, and a run they began too late is over.
     await this.#lateWords();
     if (this.#turn !== turn) return;
-    const failed = await this.#choose(
+    // What a stopped turn sent to be set is read back first, so the model pi says is its own.
+    await this.#choosing;
+    if (this.#turn !== turn) return;
+    const choosing = this.#choose(
       choice?.model ?? this.#input.model,
       choice?.effort ?? this.#input.effort,
       turn,
     );
+    this.#choosing = choosing;
+    const failed = await choosing;
     // Stopped, or closed, while it was being set up.
     if (this.#turn !== turn) return;
     if (failed !== undefined) return this.#end(turn, { failure: failed });
@@ -363,7 +373,8 @@ export class PiSession implements AgentSession {
   /**
    * Sets the turn's model and thinking level where pi says others, and reads them back: the model
    * first, as a model of its own can change the level. Its failure when the model is not the one
-   * pi then says; a level pi brought within what the model takes is the one the turn runs on.
+   * pi then says; a level pi brought within what the model takes is the one the turn runs on. What
+   * pi set is read back even once the turn has stopped; nothing more is set for a stopped turn.
    */
   async #choose(
     model: string | undefined,
@@ -388,7 +399,7 @@ export class PiSession implements AgentSession {
             return { kind: "auth_required", choice: model, message };
           return refused(message);
         }
-        if (this.#turn !== turn) return undefined;
+        // pi answers each command as it is done, not in the order sent: read after its answer.
         this.#take(await this.#rpc.request<unknown>("get_state"));
       }
       if (this.#turn !== turn) return undefined;
@@ -396,8 +407,8 @@ export class PiSession implements AgentSession {
         if (!PI_THINKING_LEVELS.includes(effort))
           return refused(`${PI_NAME} has no thinking level ${shownId(effort)}`);
         await this.#rpc.request("set_thinking_level", { level: effort });
-        if (this.#turn !== turn) return undefined;
         this.#take(await this.#rpc.request<unknown>("get_state"));
+        if (this.#turn !== turn) return undefined;
       }
       if (model !== undefined && this.#model !== model) {
         const says = this.#model === undefined ? "none" : shownId(this.#model);
@@ -485,7 +496,9 @@ export class PiSession implements AgentSession {
           return input.written?.();
         }
         // The run had settled as they went: they began a run of their own, which is stopped,
-        // whether or not the turn's end came first.
+        // whether or not the turn's end came first. It is theirs alone: pi runs one run at a time
+        // and refuses a turn's prompt sent while one runs, so a next turn's sent meanwhile did not
+        // begin one.
         if (disposition === "started") {
           this.#strayRun();
           if (drop()) reject(new UnansweredError(`${PI_NAME}'s run had ended when the words came`));
@@ -663,10 +676,14 @@ export class PiSession implements AgentSession {
     this.#emit({ type: "notice", notice: { kind: "warning", text: words } });
   }
 
-  /** An extension's error: the engine's own, said once as its tool server failing, or another's. */
+  /**
+   * An extension's error: the engine's own, by its path or its own words, said once as its tool
+   * server failing, or another's.
+   */
   #extensionError(frame: Readonly<Record<string, unknown>>) {
     const path = text(frame.extensionPath);
-    if (path !== undefined && this.#toolPaths.has(path)) {
+    const said = text(frame.error);
+    if ((path !== undefined && this.#toolPaths.has(path)) || said === PI_TOOLS_NOT_ADDED) {
       if (this.#toolsFailed) return;
       this.#toolsFailed = true;
       return this.#emit({
@@ -674,8 +691,7 @@ export class PiSession implements AgentSession {
         notice: { kind: "tool_server_failed", name: TOOL_SERVER_NAME },
       });
     }
-    const said = text(frame.error);
-    if (said === undefined || said === PI_TOOLS_NOT_ADDED) return;
+    if (said === undefined) return;
     const words = `An extension of ${PI_NAME}'s failed: ${said}`;
     this.#emit({ type: "notice", notice: { kind: "warning", text: words } });
   }
@@ -688,9 +704,10 @@ export class PiSession implements AgentSession {
     if (turn) {
       const message = exit.status === "success" ? undefined : programEndedWords(PI_NAME, exit);
       const unsure = turn.dispatched && !turn.started;
+      // A turn being stopped ends stopped, however pi ended.
       this.#end(
         turn,
-        turn.dispatched
+        turn.dispatched && !turn.stopping
           ? {
               failure: {
                 kind: "process_ended",

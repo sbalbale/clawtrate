@@ -100,6 +100,8 @@ export class PiTurnEvents {
   #thoughts = 0;
   /** The reply under way's open blocks, by their index in it. */
   readonly #blocks = new Map<number, Block>();
+  /** The index of each block of the reply under way that was shown, open or closed. */
+  readonly #opened = new Set<number>();
   readonly #tools = new Map<string, WorkItemEvent>();
   #used: TokensUsed = NO_TOKENS;
   #cost = 0;
@@ -121,11 +123,13 @@ export class PiTurnEvents {
   /** The events one of pi's records makes; none for one that is not about the turn's work. */
   apply(event: Readonly<Record<string, unknown>>): AgentEvent[] {
     switch (event.type) {
-      case "message_start":
+      case "message_start": {
         // A new reply: what was open of the one before it is over.
-        return isRecord(event.message) && event.message.role === "assistant"
-          ? this.#closeAll()
-          : [];
+        if (!isRecord(event.message) || event.message.role !== "assistant") return [];
+        const closed = this.#closeAll();
+        this.#opened.clear();
+        return closed;
+      }
       case "message_update":
         return isRecord(event.assistantMessageEvent)
           ? this.#update(event.assistantMessageEvent)
@@ -170,11 +174,17 @@ export class PiTurnEvents {
       const kind = type === "text_end" ? "text" : "thinking";
       const whole = text(update.content);
       const block = this.#blocks.get(index);
-      if (block?.kind !== kind)
-        return whole ? [...this.#open(index, kind, whole), ...this.#close(index)] : [];
+      if (block?.kind !== kind) return [...this.#close(index), ...this.#given(index, kind, whole)];
       return this.#close(index, whole);
     }
     return [];
+  }
+
+  /** A block pi gave whole, none of it streamed: shown at once, done. */
+  #given(index: number, kind: Block["kind"], words: string | undefined): AgentEvent[] {
+    if (!words) return [];
+    this.#open(index, kind, words);
+    return this.#close(index);
   }
 
   /** A new block at `index`, shown once it holds words. */
@@ -205,6 +215,7 @@ export class PiTurnEvents {
             },
           };
     this.#blocks.set(index, block);
+    this.#opened.add(index);
     return words === "" ? [] : [block.event];
   }
 
@@ -239,27 +250,34 @@ export class PiTurnEvents {
   }
 
   /**
-   * The end of a reply: each block still open closes with the words its message gives, and what the
-   * reply used is added to the turn's.
+   * The end of a reply: each block still open closes with the words its message gives, a block of
+   * words or thinking it gives that nothing streamed shows whole, and what the reply used is added
+   * to the turn's.
    */
   #ended(message: Readonly<Record<string, unknown>>): AgentEvent[] {
-    const content = Array.isArray(message.content) ? message.content : [];
-    const closing = [...this.#blocks.entries()].flatMap(([index, block]) => {
-      const given: unknown = content[index];
-      const whole = !isRecord(given)
+    const content: unknown[] = Array.isArray(message.content) ? message.content : [];
+    const wordsOf = (given: unknown, kind: Block["kind"]): string | undefined =>
+      !isRecord(given)
         ? undefined
-        : block.kind === "text" && given.type === "text"
+        : kind === "text" && given.type === "text"
           ? text(given.text)
-          : block.kind === "thinking" && given.type === "thinking"
+          : kind === "thinking" && given.type === "thinking"
             ? text(given.thinking)
             : undefined;
-      return this.#close(index, whole);
+    const closing = [...this.#blocks.entries()].flatMap(([index, block]) =>
+      this.#close(index, wordsOf(content[index], block.kind)),
+    );
+    const unstreamed = content.flatMap((given, index) => {
+      if (this.#opened.has(index) || !isRecord(given)) return [];
+      const kind = given.type === "text" ? "text" : given.type === "thinking" ? "thinking" : null;
+      return kind === null ? [] : this.#given(index, kind, wordsOf(given, kind));
     });
+    this.#opened.clear();
     this.#last = {
       stopReason: text(message.stopReason),
       errorMessage: text(message.errorMessage),
     };
-    return [...closing, ...this.#counted(message.usage)];
+    return [...closing, ...unstreamed, ...this.#counted(message.usage)];
   }
 
   /** What `usage` says was used, added to the turn's, and the turn's whole count so far. */

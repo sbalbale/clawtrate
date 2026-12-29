@@ -69,7 +69,7 @@ import {
   signedOutBy,
   type PiProgram,
 } from "./launch.ts";
-import { PiEndedError, PiRpc } from "./rpc.ts";
+import { PiCommandError, PiEndedError, PiRpc } from "./rpc.ts";
 import { OPEN_DEADLINE_MS, PiSession } from "./session.ts";
 import { startFiles, toolServerEnv, type StartFiles } from "./start.ts";
 
@@ -386,10 +386,16 @@ export class PiAdapter implements AgentAdapter {
         return COULD_NOT_LOOK;
       }
     };
-    const stopped = new Promise<AgentLook>((resolve) =>
-      input.signal.addEventListener("abort", () => resolve(COULD_NOT_LOOK), { once: true }),
-    );
-    return Promise.race([this.#oneAtATime(run), stopped]);
+    let stop = () => {};
+    const stopped = new Promise<AgentLook>((resolve) => {
+      stop = () => resolve(COULD_NOT_LOOK);
+      input.signal.addEventListener("abort", stop, { once: true });
+    });
+    try {
+      return await Promise.race([this.#oneAtATime(run), stopped]);
+    } finally {
+      input.signal.removeEventListener("abort", stop);
+    }
   }
 
   /**
@@ -424,7 +430,10 @@ export class PiAdapter implements AgentAdapter {
   /**
    * One run of pi over RPC that saves nothing and starts none of the person's tool servers: its
    * models, and for each that thinks, the levels it offers and the one it starts on, as pi says them
-   * once it is set to it. Ended once it has answered.
+   * once it is set to it. A model or a level set over RPC is the run's alone: pi saves it to the
+   * person's settings only when asked to keep it, which RPC never asks, and with `--no-session`
+   * there is no conversation to write it to. A model pi lists but won't be set to now is kept, with
+   * no level to choose. Ended once it has answered.
    */
   async #lookInRpc(
     program: PiProgram,
@@ -465,12 +474,17 @@ export class PiAdapter implements AgentAdapter {
         let efforts: string[] = [];
         let defaultEffort: string | undefined;
         if (model.reasoning === true) {
-          await rpc.request("set_model", { provider, modelId: id });
-          const levels = await rpc.request<unknown>("get_available_thinking_levels");
-          const now = await rpc.request<unknown>("get_state");
-          efforts = effortsOf(isRecord(levels) ? levels.levels : undefined);
-          const level = isRecord(now) ? text(now.thinkingLevel) : undefined;
-          if (level !== undefined && efforts.includes(level)) defaultEffort = level;
+          try {
+            await rpc.request("set_model", { provider, modelId: id });
+            const levels = await rpc.request<unknown>("get_available_thinking_levels");
+            const now = await rpc.request<unknown>("get_state");
+            efforts = effortsOf(isRecord(levels) ? levels.levels : undefined);
+            const level = isRecord(now) ? text(now.thinkingLevel) : undefined;
+            if (level !== undefined && efforts.includes(level)) defaultEffort = level;
+          } catch (error) {
+            // Refused: the model stays on the list, with no level to choose.
+            if (!(error instanceof PiCommandError)) throw error;
+          }
         }
         read.push({
           id: named,

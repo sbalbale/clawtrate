@@ -1,6 +1,7 @@
 // pi on its own adapter, against stand-ins only: a made-up program (`fake-pi.mjs`) shaped as pi's
 // own documentation and source describe its RPC mode, run as a real child process, and made-up
 // files for Windows. No real pi runs here, and nothing reads or writes a pi folder or sign-in.
+import { getEventListeners } from "node:events";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -34,7 +35,7 @@ import {
   signedOutBy,
 } from "../../src/pi/launch.ts";
 import { CANCEL_WAIT_MS, piMessage } from "../../src/pi/session.ts";
-import { PI_TOOLS_EXTENSION } from "../../src/pi/start.ts";
+import { PI_TOOLS_EXTENSION, PI_TOOLS_NOT_ADDED } from "../../src/pi/start.ts";
 import { flush, Heard, ManualClock, running } from "../acp/scripted.ts";
 import { HEADERS } from "../pictures.ts";
 import { npmScriptLauncher } from "../windows-installs.ts";
@@ -208,6 +209,26 @@ describe("#6986: a pi session, run for real on a stand-in", () => {
         turnId: "t1",
         of: "turn",
         count: { tokens: { read: 11, reread: 2, written: 5 }, cost: { amount: 0.25, unit: "USD" } },
+      });
+    });
+  });
+
+  it("#6986: a reply pi gives whole, none of it streamed, is shown", async () => {
+    const fake = onFake();
+    await withSession(fake, {}, async ({ heard, turn }) => {
+      expect(await turn("t1", "say it all at once")).toMatchObject({ outcome: "finished" });
+      expect(of(heard, "work_item", "t1")).toEqual([
+        expect.objectContaining({
+          kind: "thinking",
+          status: "completed",
+          detail: "No need to stream.",
+        }),
+      ]);
+      expect(of(heard, "message", "t1").map(({ text, streaming }) => [text, streaming])).toEqual([
+        ["All at once.", false],
+      ]);
+      expect(of(heard, "usage", "t1").at(-1)).toMatchObject({
+        count: { tokens: { read: 11, reread: 2, written: 5 } },
       });
     });
   });
@@ -506,6 +527,26 @@ describe("#6986: pi's sign-in", () => {
       ["--version"],
       ["--mode", "rpc", "--no-approve", "--no-session", "--no-mcp"],
     ]);
+  });
+
+  it("#6986: a model pi lists but won't be set to stays on a look's list, with no level to choose", async () => {
+    const fake = onFake({ FAKE_PI_PROVIDERS: "fake,other", FAKE_PI_REFUSE_MODELS: "fake/deep" });
+    expect(await fake.adapter.look(fake.look())).toEqual({
+      found: true,
+      signedIn: true,
+      models: [
+        { id: "fake/quick", name: "Quick", isDefault: true, efforts: [], fast: false },
+        { id: "fake/deep", name: "Deep", isDefault: false, efforts: [], fast: false },
+        {
+          id: "other/model-1",
+          name: "Model One",
+          isDefault: false,
+          efforts: ["off", "high"],
+          defaultEffort: "off",
+          fast: false,
+        },
+      ],
+    });
   });
 
   it("#6986: signed out, a look says so and a session asks for a sign-in", async () => {
@@ -855,6 +896,16 @@ describe("#6986: a look that can't finish", () => {
     expect(await fake.adapter.look(fake.look({ signal: stop.signal }))).toBe(COULD_NOT_LOOK);
     expect(fake.starts()).toEqual([]);
   });
+
+  it("#6986: a look that finished leaves nothing listening for its stop", async () => {
+    const fake = onFake();
+    const stop = new AbortController();
+    expect(await fake.adapter.look(fake.look({ signal: stop.signal }))).toMatchObject({
+      found: true,
+      signedIn: true,
+    });
+    expect(getEventListeners(stop.signal, "abort")).toEqual([]);
+  });
 });
 
 /** pi on the other end of the transport, scripted: the test says what it writes, and when. */
@@ -995,5 +1046,93 @@ describe("#6986: a pi session on a scripted pi", () => {
     await next;
     expect(pi.count("prompt")).toBe(3);
     expect(pi.last("prompt")).toMatchObject({ message: "again" });
+  });
+
+  it("#6986: a turn stopped while pi was being set to its model leaves the next on the model it asks for", async () => {
+    const pi = new ScriptedPi();
+    const on = (id: string) => ({
+      model: { provider: "fake", id },
+      thinkingLevel: "off",
+      sessionId: "conv-1",
+      messageCount: 0,
+    });
+    pi.answers.set("get_state", on("quick"));
+    const adapter = new PiAdapter({
+      start: () => pi.process,
+      clock: new ManualClock(),
+      newId: () => "conv-1",
+    });
+    const session = await adapter.openSession({
+      cwd: tempDir("pi-work-"),
+      instructions: "",
+      env: {},
+    });
+    const heard = new Heard(session);
+    const first = session.startTurn({
+      turnId: "t1",
+      text: "deep",
+      files: [],
+      choice: { model: "fake/deep", fast: false },
+    });
+    await flush();
+    const toDeep = pi.last("set_model");
+    expect(toDeep).toMatchObject({ provider: "fake", modelId: "deep" });
+    await session.interruptTurn();
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
+
+    const second = session.startTurn({
+      turnId: "t2",
+      text: "quick",
+      files: [],
+      choice: { model: "fake/quick", fast: false },
+    });
+    await flush();
+    // Nothing of the next turn goes out until pi has said what the stopped one had it set to.
+    expect(pi.count("set_model")).toBe(1);
+    pi.answers.set("get_state", on("deep"));
+    pi.answer(toDeep);
+    await first;
+    await flush();
+    const toQuick = pi.last("set_model");
+    expect(toQuick).toMatchObject({ provider: "fake", modelId: "quick" });
+    pi.answers.set("get_state", on("quick"));
+    pi.answer(toQuick);
+    await second;
+    expect(pi.count("prompt")).toBe(1);
+    expect(pi.last("prompt")).toMatchObject({ message: "quick" });
+    expect(of(heard, "turn_settings", "t2")).toEqual([
+      { type: "turn_settings", turnId: "t2", model: "fake/quick", effort: "off" },
+    ]);
+    await session.close();
+  });
+
+  it("#6986: a stop that pi ends during ends the turn stopped", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    const stopping = session.interruptTurn();
+    pi.exit({ status: "error", error: new Error("made-up crash") });
+    await stopping;
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
+    expect(heard.of("session").at(-1)).toMatchObject({ status: "closed" });
+  });
+
+  it("#6986: the engine's extension failing under a path pi spells its own way still says the tool server failed", async () => {
+    const { pi, heard } = await scripted();
+    const failed = {
+      type: "extension_error",
+      extensionPath: "/elsewhere/clawtrate-tools.ts",
+      event: "session_start",
+      error: PI_TOOLS_NOT_ADDED,
+    };
+    pi.write(failed, failed, {
+      type: "extension_error",
+      extensionPath: "/elsewhere/other.ts",
+      event: "tool_call",
+      error: "Oops",
+    });
+    expect(heard.of("notice").map(({ notice }) => notice)).toEqual([
+      { kind: "tool_server_failed", name: "clawtrate" },
+      { kind: "warning", text: "An extension of pi's failed: Oops" },
+    ]);
   });
 });
