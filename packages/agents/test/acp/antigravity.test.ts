@@ -465,7 +465,7 @@ const sessionOf = (env: Record<string, string>, more: Partial<OpenSessionInput> 
 });
 
 describe("Antigravity's stand-in program, run for real", () => {
-  it("#6989: a look reads its version, its sign-in by how `login --status` ends, then its models from a session", async () => {
+  it("#6989: a look reads its version, its sign-in by how `login --status` ends, then its models from a session, its own with the session's thinking levels", async () => {
     const { env, starts } = onFake();
     const runs: ProgramCall[] = [];
     const adapter = onProgram({ startProgram: (call) => (runs.push(call), spawnProgram(call)) });
@@ -473,7 +473,14 @@ describe("Antigravity's stand-in program, run for real", () => {
       found: true,
       signedIn: true,
       models: [
-        { id: "gemini-neon", name: "gemini-neon", isDefault: true, efforts: [], fast: false },
+        {
+          id: "gemini-neon",
+          name: "gemini-neon",
+          isDefault: true,
+          efforts: ["low", "medium", "high"],
+          defaultEffort: "high",
+          fast: false,
+        },
         { id: "gemini-helium", name: "gemini-helium", isDefault: false, efforts: [], fast: false },
       ],
     });
