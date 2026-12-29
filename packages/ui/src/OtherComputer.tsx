@@ -2356,7 +2356,7 @@ export function OtherPhone({
                     : KEY_WORDS.there[noKey.why](other.name)
                   : stop === null
                     ? OTHER_WORDS.problems.phone
-                    : problemLine(stop, hereOf(connection))}
+                    : problemLine(stop, hereOf(connection, bridge.info.setup?.platform))}
             </p>
             {unreadable && (
               <button
@@ -2374,7 +2374,7 @@ export function OtherPhone({
       {sharingOff}
       {askingKey && (
         <MakeNewKey
-          here={hereOf(connection)}
+          here={hereOf(connection, bridge.info.setup?.platform)}
           after={main}
           onMade={make}
           onClose={() => setAskingKey(false)}

@@ -48,6 +48,7 @@ import { OpenOpenClawUpdates } from "./bots/UpdateOpenClaw.tsx";
 import { ChatCovered, OpenSettings, returnFocus, settingsReturn } from "./settings-close.ts";
 import type { AskedService } from "./connections/ServiceLinks.tsx";
 import { GetHelp } from "./GetHelp.tsx";
+import { hereOf } from "./format.ts";
 import { ComputerQuestionProvider } from "./joining/ComputerQuestion.tsx";
 import { JoinQuestionProvider } from "./joining/JoinQuestion.tsx";
 import { HelpProvider } from "./help-context.tsx";
@@ -437,7 +438,8 @@ export function App({
       onWatch={screen === "shell" ? watch : null}
     />
   );
-  const here = state.connection.otherComputer?.here ?? state.connection.computer ?? "this computer";
+  // This computer as Settings › Computers names it, by the host's system until its engine says.
+  const here = hereOf(state.connection, bridge.info.setup?.platform);
   return (
     <OtherComputerSheetProvider here={here} onSsh={addOverSsh} settingsOpen={settingsOpen}>
       <WaitPressProvider>

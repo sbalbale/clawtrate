@@ -265,9 +265,6 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       await expect(page.getByRole("main").getByRole("button")).toHaveCount(0);
       await noGateway(page);
       await picture(page, `engine-connect-starting-linux-dark-${size.name}.png`);
-      // Its engine names it as the owner's: on Linux, this computer too.
-      await set(page, { status: "connecting", computer: "this computer" });
-      await expect(starting).toHaveText("Starting Clawtrate on this computer…");
       // A browser on Linux, whose host says no system, goes by its user agent.
       await openFixture(page, "scene=connecting&engine=on");
       await expect(starting).toHaveText("Starting Clawtrate on this computer…");
