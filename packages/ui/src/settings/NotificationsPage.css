@@ -46,7 +46,7 @@
 }
 
 /* A long name for this computer, with the system's mark beside it, wraps balanced (rule 26). */
-.notifications-page .sp-title > span:first-child {
+.notifications-page [data-testid="device-notifications"] .sp-title > span:first-child {
   text-wrap: balance;
 }
 
