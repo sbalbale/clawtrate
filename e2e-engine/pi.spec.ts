@@ -1,5 +1,5 @@
 // pi in the app, on an engine of its own (pi-engine.ts) where pi's own adapter runs a stand-in for
-// its program, offered there through the development switch as no released build offers it yet.
+// its program, offered there as every released build offers it.
 // Signed in to no provider, its row on the welcome says so and shows pi's own sign-in command, with
 // Check again. Signed in, a bot made on it in New bot starts on pi's own model, and its first run
 // shows the reply and each of pi's actions as a card, and Usage the tokens and cost pi reported.

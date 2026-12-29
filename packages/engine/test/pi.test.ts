@@ -1,11 +1,10 @@
-// pi on an engine, which knows it and offers it only where a check turns it on, as no released
-// build offers it yet. Offered, its row has pi's own install line and sign-in command, never another
-// program's, and tells the app it can't hold asks first; it runs on one subscription; and a bot on
-// it starts on pi's own model, is given no permission mode, isn't handed its instructions a second
-// time, and its run's reply, actions and the tokens pi counted are kept. The adapter is pi's own
-// (`PiAdapter`), running the stand-in for pi's program its own checks use (`fake-pi.mjs`): no real
-// pi is run, and no model or account is behind it. The stand-in keeps no conversation, as it is
-// given no folder of its own, and reads no one's home.
+// pi on an engine that offers it, as every released build does. Its row has pi's own install line
+// and sign-in command, never another program's, and tells the app it can't hold asks first; it runs
+// on one subscription; and a bot on it starts on pi's own model, is given no permission mode, isn't
+// handed its instructions a second time, and its run's reply, actions and the tokens pi counted are
+// kept. The adapter is pi's own (`PiAdapter`), running the stand-in for pi's program its own checks
+// use (`fake-pi.mjs`): no real pi is run, and no model or account is behind it. The stand-in keeps
+// no conversation, as it is given no folder of its own, and reads no one's home.
 import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +15,7 @@ import {
   type AgentAdapter,
   type OpenSessionInput,
 } from "@clawtrate/agents";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { tempDir } from "../../../test/temp-dir.ts";
 import { signedInBy, signInNeededLine } from "../src/agents/installers.ts";
 import { startEngine, type ShellAgent } from "../src/index.ts";
@@ -26,8 +25,6 @@ import {
   AGENTS,
   isOffered,
   KNOWN_AGENTS,
-  NOT_OFFERED_LINE,
-  offerUnreleased,
   SLASH_COMMAND_LINES,
   type ShellSubscription,
 } from "../src/wire/frames.ts";
@@ -105,40 +102,26 @@ const settled = (frame: Frame) => {
   return row !== undefined && row.state !== "looking";
 };
 
-describe("#6986: pi, not offered", () => {
-  it("#6986: is known to this engine, has an adapter of its own, and is offered by no released build", () => {
+describe("#6986: pi, released", () => {
+  it("#6986: is offered by a released build, with no switch turned on, and has an adapter of its own", () => {
     expect(KNOWN_AGENTS).toContain("pi");
-    expect([...AGENTS]).toEqual(["codex", "claude", "opencode", "kiro"]);
-    expect(isOffered("pi")).toBe(false);
-    expect(realAgents().get("pi")).toBeInstanceOf(PiAdapter);
-    offerUnreleased(true);
+    expect([...AGENTS]).toEqual(["codex", "claude", "opencode", "kiro", "pi"]);
     expect(isOffered("pi")).toBe(true);
-    offerUnreleased(false);
-    expect(isOffered("pi")).toBe(false);
+    expect(realAgents().get("pi")).toBeInstanceOf(PiAdapter);
   });
 
-  it("#6986: an engine with its adapter lists no row or subscription for it, makes no bot on it and starts no pi", async () => {
-    const { peer, pi } = await engineOnFake();
-    const shell = await until(peer, (frame) => frame.t === "shell");
-    expect(shell.offered).toEqual(["codex", "claude", "opencode", "kiro"]);
-    expect(rowOf(shell)).toBeUndefined();
-    expect((shell.subscriptions as ShellSubscription[]).some((each) => each.agent === "pi")).toBe(
-      false,
+  it("#6986: an engine with its adapter lists its row and its subscription, and tells the app it can't hold asks first", async () => {
+    const { peer } = await engineOnFake();
+    const shell = await shellWith(peer, settled);
+    expect(shell.offered).toEqual(["codex", "claude", "opencode", "kiro", "pi"]);
+    expect(rowOf(shell)).toMatchObject({ state: "ready", canAskFirst: false });
+    expect(shell.subscriptions as ShellSubscription[]).toContainEqual(
+      expect.objectContaining({ id: "pi", agent: "pi", isDefault: true }),
     );
-    const made = await send(peer, "command", "bot.create", {
-      name: "Pim",
-      job: "Helps.",
-      agent: "pi",
-    });
-    expect(made).toMatchObject({ ok: false, reason: NOT_OFFERED_LINE });
-    expect(pi.opened).toEqual([]);
   });
 });
 
 describe("#6986: pi, offered", () => {
-  beforeEach(() => offerUnreleased(true));
-  afterEach(() => offerUnreleased(false));
-
   it("#6986: its row has pi's own install line and sign-in command, is signed in to by the person, and tells the app it can't hold asks first", async () => {
     const { peer } = await engineOnFake();
     const row = rowOf(await shellWith(peer, settled))!;

@@ -1,9 +1,8 @@
-// An engine of its own for the checks of pi, started in this process with every known agent,
-// through the development switch, as no released build offers pi yet; turned off again when it
-// closes. pi runs through its own adapter (`PiAdapter`) on a stand-in for its program, the one its
-// adapter's checks use (`packages/agents/test/pi/fake-pi.mjs`): no real pi is run, and no model or
-// account is behind it. Claude Code and Codex are scripted, installed and signed in; the other
-// agents are not on the computer.
+// An engine of its own for the checks of pi, started in this process with the agents a released
+// build offers, pi among them. pi runs through its own adapter (`PiAdapter`) on a stand-in for its
+// program, the one its adapter's checks use (`packages/agents/test/pi/fake-pi.mjs`): no real pi is
+// run, and no model or account is behind it. Claude Code and Codex are scripted, installed and
+// signed in; the other agents are not on the computer.
 // pi's program on the engine's PATH is a script that starts the stand-in with this Node. The
 // stand-in is signed in to the providers the check names: by default its made-up provider, with two
 // models, its own default first. It keeps no conversation, as it is given no folder of its own,
@@ -24,7 +23,7 @@ import {
   type AgentLook,
 } from "../packages/agents/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
-import { AGENTS, offerUnreleased } from "../packages/engine/src/wire/frames.ts";
+import { AGENTS } from "../packages/engine/src/wire/frames.ts";
 
 /** The stand-in for pi's program. */
 const FAKE_PI = join(import.meta.dirname, "../packages/agents/test/pi/fake-pi.mjs");
@@ -78,9 +77,6 @@ export async function startPiEngine(options: { providers?: readonly string[] } =
     for (const each of stops) await each().catch(() => {});
     rmSync(dir, { recursive: true, force: true });
   };
-  // Not released yet: offered in this process only while its engine runs.
-  offerUnreleased(true);
-  stops.push(async () => offerUnreleased(false));
   try {
     const engine = await startEngine({
       home: join(dir, "engine"),
