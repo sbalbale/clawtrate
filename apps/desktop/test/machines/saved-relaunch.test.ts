@@ -18,7 +18,12 @@ import { WebSocket } from "ws";
 import { freePort } from "../../../../packages/engine/test/socket.ts";
 import { tempDir } from "../../../../test/temp-dir.ts";
 import { throughSocket } from "../../src/host/machine-socket.ts";
-import { sealedMachineStore, withMachines, type KeptMachine } from "../../src/host/machines.ts";
+import {
+  sealedMachineStore,
+  withMachines,
+  type KeptMachine,
+  type MachinesOptions,
+} from "../../src/host/machines.ts";
 import {
   listOf,
   NOT_FOUND,
@@ -32,6 +37,7 @@ import {
 import { startHostRuntime } from "../../src/host/runtime.ts";
 import { pairingId, savedViews, type SavedViews } from "../../src/host/saved-view.ts";
 import {
+  passwordStoreFor,
   safeStorageBox,
   usesSecureStorage,
   type SafeStorageLike,
@@ -165,6 +171,7 @@ async function host(
   computerStore: ComputerStore = sealedComputerStore(kept.computer, sealed),
   joinWaitMs?: number,
   revokeWaitMs?: number,
+  keyring?: MachinesOptions["keyring"],
 ) {
   const computers = await withOtherComputer({
     local,
@@ -183,6 +190,7 @@ async function host(
     revokeWaitMs: 2_000,
     open: showingNoKey((socketPath, url) => hold(throughSocket(socketPath, url))),
     ...(joinWaitMs === undefined ? {} : { joinWaitMs }),
+    ...(keyring && { keyring }),
   });
   hosts.push(runtime);
   return runtime;
@@ -1666,4 +1674,182 @@ describe("#654: a person's own launch on Windows", () => {
     expect(existsSync(birchView)).toBe(true);
     expectNothingPlain(kept, [...tokens, QUESTION]);
   });
+});
+
+/**
+ * A stand-in for Electron's safeStorage on Linux, as Chromium answers there. With `keyring` on it
+ * seals under `v11` with a key of the profile's own and opens only what that key sealed, as AES
+ * does; with it off, the keyring away, it seals under `v10` with one fixed password and no error,
+ * and opens anything under `v10`. `asked` has each call but the backend's, in order.
+ */
+function linuxSafeStorage(backend = "gnome_libsecret") {
+  const key = randomBytes(32);
+  const fixed = Buffer.alloc(32, 0x2a);
+  const xor = (data: Uint8Array, by: Buffer) =>
+    Buffer.from(data.map((byte, at) => byte ^ by[at % 32]!));
+  const storage = {
+    backend,
+    keyring: true,
+    asked: [] as string[],
+    isAsyncEncryptionAvailable: async () => {
+      storage.asked.push("available");
+      return true;
+    },
+    encryptStringAsync: async (text: string) => {
+      storage.asked.push("encrypt");
+      const [tag, by] = storage.keyring ? ["v11", key] : ["v10", fixed];
+      return Buffer.concat([Buffer.from(tag), by.subarray(0, 4), xor(Buffer.from(text), by)]);
+    },
+    decryptStringAsync: async (data: Buffer) => {
+      storage.asked.push("decrypt");
+      const by = data.subarray(0, 3).toString() === "v10" ? fixed : storage.keyring ? key : null;
+      if (by === null || !data.subarray(3, 7).equals(by.subarray(0, 4)))
+        throw new Error("Decryption failed.");
+      return { result: xor(data.subarray(7), by).toString("utf8") };
+    },
+    getSelectedStorageBackend: () => storage.backend,
+  };
+  return storage;
+}
+
+/** The profile of a person's own launch on Linux, sealed by the box main makes for it. */
+function linuxProfile(storage: SafeStorageLike) {
+  const launch = resolveSetupLaunch({
+    packaged: true,
+    env: {},
+    switches: () => false,
+    switchValue: () => "",
+    context: { platform: "linux", home: null, uid: null },
+  });
+  expect(usesSecureStorage(launch, "linux", null)).toBe(true);
+  // Its own keyring, as Chromium picks it: nothing keeps it away.
+  expect(passwordStoreFor(launch, "linux")).toBe(null);
+  return { ...profile(), box: safeStorageBox(storage, "linux") };
+}
+
+/** Every file in the profile's folder, by its path there. */
+const filesOf = (kept: Profile) => {
+  const dir = dirname(kept.computer);
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+};
+
+describe("#6985: a person's own launch on Linux", () => {
+  it("#6985: with a keyring, two computers paired by code, their views and a machine reached over SSH outlast a quit, each sealed by the keyring, and a computer connects again on the session it had", async () => {
+    const local = await thisMac();
+    const storage = linuxSafeStorage();
+    const kept = linuxProfile(storage);
+    const { alder, birch, a, b, onAlder, onBirch } = await pairedTwo(local, kept);
+    const tokens = await keptTokens(kept);
+    expect(tokens).toHaveLength(2);
+    // Every file is the keyring's: its tag says so, and none holds a token or a chat in plain text.
+    expect(filesOf(kept).length).toBeGreaterThan(1);
+    for (const file of filesOf(kept))
+      expect(readFileSync(file).subarray(0, 3).toString()).toBe("v11");
+    expectNothingPlain(kept, [...tokens, QUESTION]);
+
+    // Both computers away: the app opens with both listed from their kept views, each its own.
+    for (const each of [alder, birch]) {
+      each.owner.stop();
+      await each.engine.close();
+    }
+    const again = await host(
+      local,
+      kept,
+      nowhere,
+      undefined,
+      kept.box,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      kept.box,
+    );
+    const [offA, offB] = await homesOf(again, [a, b]);
+    expect([offA, offB].map((home) => home!.connected)).toEqual([false, false]);
+    expect([sidebarOf(offA!).bots, sidebarOf(offB!).bots]).toEqual([["Alder"], ["Birch"]]);
+    expect(again.client.state.noKeyring).toBeUndefined();
+
+    // Alder back: it connects on the session it had, and Birch's is left as it was.
+    const alderBack = await computerWith("Alder", { home: alder.home, port: alder.engine.port });
+    await again.retryBotHome(a);
+    const [backA] = await until(again.client.store, (state) => {
+      const home = state.botHomes?.find((each) => each.id === a);
+      return home?.connected && home.bots.length > 0 && [home];
+    });
+    expect(backA!.bots.map((bot) => bot.name)).toEqual(["Alder"]);
+    expect(await alderBack.devices()).toEqual([onAlder]);
+    expect(grantsAt(birch.home).map(({ id }) => id)).toEqual([onBirch]);
+    await again.close();
+
+    // A machine reached over SSH, kept the same way, is there at the next launch's read.
+    const machine: KeptMachine = {
+      name: "studio",
+      device: { id: randomUUID(), token: randomBytes(32).toString("hex") },
+      current: false,
+    };
+    expect(await sealedMachineStore(kept.machine, kept.box).save(machine)).toBe(true);
+    expect(readFileSync(kept.machine).subarray(0, 3).toString()).toBe("v11");
+    const next = sealedMachineStore(kept.machine, safeStorageBox(storage, "linux"));
+    expect(listOf(await next.load()).map(({ device }) => device)).toEqual([machine.device]);
+    expectNothingPlain(kept, [...tokens, machine.device.token, QUESTION]);
+    // Chromium's fixed password sealed nothing.
+    expect(storage.asked).toContain("encrypt");
+    for (const file of filesOf(kept))
+      expect(readFileSync(file).subarray(0, 3).toString()).toBe("v11");
+  });
+
+  it.each([
+    ["basic_text", true],
+    ["gnome_libsecret", false],
+    ["kwallet6", false],
+  ] as const)(
+    "#6985: with no keyring (%s, keyring answering: %s), a computer paired by code lasts only until the app quits: nothing is written, Computers says so, and the next launch lists none",
+    async (backend, answers) => {
+      const local = await thisMac();
+      const storage = linuxSafeStorage(backend);
+      storage.keyring = answers;
+      const kept = linuxProfile(storage);
+      const alder = await computerWith("Alder");
+      const start = () =>
+        host(
+          local,
+          kept,
+          nowhere,
+          undefined,
+          kept.box,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          kept.box,
+        );
+      const first = await start();
+      // basic_text is no keyring from the start; a keyring backend is known to have none only
+      // once it was asked, which nothing does before there is something to keep.
+      expect(first.client.state.noKeyring).toBe(backend === "basic_text" ? true : undefined);
+      expect(await first.connect(await alder.link())).toEqual({ kind: "connected" });
+      const a = first.client.state.botHomeId!;
+      await chatIn(first, "Alder");
+      await until(first.client.store, (state) => state.noKeyring === true);
+      await first.close();
+      // Nothing written: no list, no view, no machine, sealed or not.
+      expect(filesOf(kept)).toEqual([]);
+      // basic_text asks safeStorage nothing; a keyring backend never seals with the fixed password.
+      if (backend === "basic_text") expect(storage.asked).toEqual([]);
+      else
+        expect(storage.asked.filter((call) => call !== "available" && call !== "encrypt")).toEqual(
+          [],
+        );
+
+      const again = await start();
+      await until(again.client.store, (state) => state.connection.status === "connected");
+      expect(homeIds(again)).not.toContain(a);
+      await again.close();
+      expect(filesOf(kept)).toEqual([]);
+      // Alder still lets that session in after the quit: nothing here keeps a record to end it.
+      expect(await alder.devices()).toHaveLength(1);
+    },
+  );
 });

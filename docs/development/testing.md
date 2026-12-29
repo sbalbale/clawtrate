@@ -26,6 +26,12 @@ Each `pnpm test` run has a temporary folder of its own, `ctu-<pid>-<random>` in 
 
 A test that can run only on Windows goes in a file named `<what>.windows.test.ts`, with its cases under `describe.runIf(process.platform === "win32")` so they skip on Linux and macOS. The `windows` job runs every such file whole and fails unless each of its cases runs and passes there, so a case that skips on Windows belongs in another file. [The Windows check](../../test/ci-windows-gate.test.ts) fails when a case that runs only on Windows is in a file that no step of the job runs.
 
+On Linux, `apps/desktop/test/linux-secure-storage.test.ts` checks Electron's secure storage on a session bus and a gnome-keyring that it starts for itself, so it never reaches yours. It runs only when `CLAWTRATE_LINUX_SAFE_STORAGE_TESTS=1` asks, under a display, with `dbus-bin`, `dbus-daemon`, `gnome-keyring` and `xvfb` installed and Electron fetched (`node -e "require('electron')"` in `apps/desktop`). Where the system keeps programs from making namespaces, as Ubuntu 24.04 does, Chromium's sandbox needs its helper, `chrome-sandbox` beside the Electron binary, owned by root with mode `4755`. Never turn the sandbox off.
+
+```bash
+CLAWTRATE_LINUX_SAFE_STORAGE_TESTS=1 xvfb-run -a pnpm exec vitest run apps/desktop/test/linux-secure-storage.test.ts
+```
+
 On a Mac, run `pnpm test apps/mobile/test/swift.test.ts` to check PDF forms, picture budgets, the Duo hinge and notification previews. These checks use the system frameworks without a Simulator. The Mac job and `pnpm check:changed` include them when their sources or fixtures change.
 
 ## What CI runs
@@ -43,6 +49,7 @@ A draft runs only the quick checks: format, lint, types and unit tests. Mark it 
 | `macos-package`             | An unsigned `pnpm package:mac`, then `pnpm check:packaged` on an app it builds itself.                                                                                             |
 | `windows`, `windows-probe`  | On Windows Server 2025, the Windows unit tests and `pnpm test:desktop-updates`, and the check of the first window's probe.                                                         |
 | `windows-package`           | An unsigned `pnpm package:win`, a silent install, the Start menu shortcut, `pnpm check:packaged` against the installed app, and a silent uninstall that must leave nothing behind. |
+| `linux`                     | On Ubuntu 24.04 under Xvfb, Electron's secure storage on a session bus and a gnome-keyring of the check's own.                                                                     |
 
 On a pull request the two Mac jobs are called `macos-pr` and `macos-package-pr`. They start once lint, types and unit tests have passed, and wait in line when three pull request jobs already hold a Mac.
 
