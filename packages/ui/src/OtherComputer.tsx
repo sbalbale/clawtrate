@@ -102,8 +102,9 @@ export const OTHER_WORDS = {
   thatComputer: "that computer",
   where: "Where do I get one?",
   openThere: "Clawtrate is open on that computer",
+  /** That computer's own row, whatever its system: This Mac, This PC, or This computer on Linux. */
   openThereLine:
-    "On the other computer: Settings › Computers › This Mac or This PC › Connect a phone or computer, then Copy code.",
+    "On the other computer: Settings › Computers › This Mac, This PC or This computer › Connect a phone or computer, then Copy code.",
   phones: "Phones and other computers",
   phone: "Connect a phone or computer",
   phoneLine: (name: string) => `Makes a setup code for ${name}.`,

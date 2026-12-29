@@ -11,8 +11,9 @@ export const WHERE_WORDS = {
   connectSsh: "Connect over SSH",
   otherWays: "Other ways",
   get: "Where to get the code",
+  /** That computer's own row, whatever its system: This Mac, This PC, or This computer on Linux. */
   getLine:
-    "On the other computer, open Clawtrate and go to Settings › Computers › This Mac or This PC › Connect a phone or computer. Press Make a code, then Copy code.",
+    "On the other computer, open Clawtrate and go to Settings › Computers › This Mac, This PC or This computer › Connect a phone or computer. Press Make a code, then Copy code.",
   getThere: "No Clawtrate there yet? Get it at clawtrate.dev.",
   overSsh: "Over SSH",
   overSshLine: "For a server, or a computer you already use with ssh.",

@@ -15,7 +15,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeProvider } from "../src/bridge.tsx";
 import { ConnectScreen } from "../src/ConnectScreen.tsx";
 import { atStart } from "../src/format.ts";
+import { OTHER_WORDS } from "../src/OtherComputer.tsx";
 import { machinesOf } from "../src/setup/MachinesSection.tsx";
+import { WHERE_WORDS } from "../src/WhereCode.tsx";
 
 /** Each system's browser, as its user agent starts. */
 const AGENTS = {
@@ -101,5 +103,18 @@ describe("the first screen, while this computer's engine starts", () => {
         otherComputer: { ...other, here: "this computer" },
       }),
     ).toBe("Starting Clawtrate on this computer…");
+  });
+});
+
+describe("where to get a setup code", () => {
+  it("#6985: names the other computer's own row on every system: This Mac, This PC or This computer", () => {
+    const rows = PLATFORMS.map(row);
+    expect(rows).toEqual(["This computer", "This Mac", "This PC"]);
+    const path =
+      "Settings › Computers › This Mac, This PC or This computer › Connect a phone or computer";
+    expect(OTHER_WORDS.openThereLine).toBe(`On the other computer: ${path}, then Copy code.`);
+    expect(WHERE_WORDS.getLine).toBe(
+      `On the other computer, open Clawtrate and go to ${path}. Press Make a code, then Copy code.`,
+    );
   });
 });

@@ -241,7 +241,7 @@ describe("Connect to another computer", () => {
     expect(open).toContain(">Connect over SSH</button>");
     expect(open).toContain("Clawtrate is open on that computer");
     expect(open).toContain(
-      "On the other computer: Settings › Computers › This Mac or This PC › Connect a phone or computer, then Copy code.",
+      "On the other computer: Settings › Computers › This Mac, This PC or This computer › Connect a phone or computer, then Copy code.",
     );
     expect(open.slice(0, ways)).not.toContain("clawtrate-engine");
     expect(open.slice(ways)).toContain("Other ways</summary>");
@@ -255,7 +255,7 @@ describe("Connect to another computer", () => {
     const parts = [
       "Add a computer</h2>",
       "Where to get the code",
-      "On the other computer, open Clawtrate and go to Settings › Computers › This Mac or This PC › Connect a phone or computer. Press Make a code, then Copy code.",
+      "On the other computer, open Clawtrate and go to Settings › Computers › This Mac, This PC or This computer › Connect a phone or computer. Press Make a code, then Copy code.",
       "No Clawtrate there yet? Get it at clawtrate.dev.",
       "Other ways</summary>",
       "Over SSH",
