@@ -986,7 +986,7 @@ describe("assembling the site", () => {
     writeFileSync(outputs, "earlier=1\n");
     expect(await main([source, output], { GITHUB_OUTPUT: outputs }, oneBeta, null)).toBe(0);
     expect(readFileSync(outputs, "utf8")).toBe(
-      `earlier=1\ntag=${tag}\npinned=\nengine=\nwindows=\n`,
+      `earlier=1\ntag=${tag}\npinned=\nengine=\nwindows=\nlinux=\n`,
     );
   });
 
@@ -1186,7 +1186,7 @@ describe("F-559: the two Beta feed folders", () => {
     expect(await main([source, output], { GITHUB_OUTPUT: outputs }, github(), PINNED)).toBe(0);
     // The deploy job rechecks both betas.
     expect(readFileSync(outputs, "utf8")).toBe(
-      `tag=v${NEWEST}\npinned=v${PINNED}\nengine=\nwindows=\n`,
+      `tag=v${NEWEST}\npinned=v${PINNED}\nengine=\nwindows=\nlinux=\n`,
     );
     expect(read(LEGACY_BETA_FOLDER, "feed.json")).toBe(files(PINNED, BETA_FEED_URL).feed);
     expect(read(LEGACY_BETA_FOLDER, "latest-mac.json")).toBe(files(PINNED).latest);
@@ -1238,7 +1238,9 @@ describe("F-559: the two Beta feed folders", () => {
     const outputs = join(root, "github-output");
     // No pin passed: the one beta-files.ts sets.
     expect(await main([source, output], { GITHUB_OUTPUT: outputs }, get)).toBe(0);
-    expect(readFileSync(outputs, "utf8")).toBe(`tag=v0.2.10\npinned=v${pin}\nengine=\nwindows=\n`);
+    expect(readFileSync(outputs, "utf8")).toBe(
+      `tag=v0.2.10\npinned=v${pin}\nengine=\nwindows=\nlinux=\n`,
+    );
     expect(read(LEGACY_BETA_FOLDER, "feed.json")).toBe(own(pin).feed);
     expect(read(LEGACY_BETA_FOLDER, "latest-mac.json")).toBe(own(pin).latest);
     // The new folder, the download page and the install script's latest-mac.json: 0.2.10.
@@ -1753,6 +1755,7 @@ describe("the engine's update feed", () => {
         tag: TAG,
         engine: TAG,
         windows: null,
+        linux: null,
       });
       expect(readFileSync(join(output, "updates/engine/feed.json")).equals(feed)).toBe(true);
       expect(readFileSync(join(output, "updates/engine/feed.json.sig")).equals(sig)).toBe(true);
