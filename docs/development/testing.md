@@ -69,9 +69,10 @@ The [two-engines workflow](../../.github/workflows/two-engines.yml) joins two en
 
 `pnpm test:desktop-updates` runs the desktop update flow on macOS, Windows and Linux. It builds a temporary Electron app with a loopback feed, launches it with a fresh profile, and checks the renderer through the real preload and main process. It runs independently of packaging.
 
-On Linux, Electron starts its sandbox through its helper, `chrome-sandbox` beside the `electron` program in `node_modules`, where the system keeps user namespaces from programs without a profile of their own, as Ubuntu 23.10 and later do. Make that helper root's and setuid once, as the `linux` job does, and run the tests on a virtual display, with a home and a bus of their own so nothing reaches your desktop's settings or keyring. Never turn the sandbox off instead.
+On Linux, Electron starts its sandbox through its helper, `chrome-sandbox` beside the `electron` program in `node_modules`, where the system keeps user namespaces from programs without a profile of their own, as Ubuntu 23.10 and later do. Make that helper root's and setuid once, as the `linux` job does. Never turn the sandbox off instead. On your own computer, run the tests on a virtual display with a home and a bus of their own, so nothing reaches your desktop's settings or keyring. The first command fetches Electron if it isn't there yet.
 
 ```bash
+(cd apps/desktop && node -e "require('electron')")
 helper="$(dirname "$(cd apps/desktop && node -p "require('electron')")")/chrome-sandbox"
 sudo chown root:root "$helper" && sudo chmod 4755 "$helper"
 home="$(mktemp -d)"
