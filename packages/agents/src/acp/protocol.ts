@@ -30,9 +30,14 @@ export class UnsupportedVersionError extends Error {
 const numbersOf = (version: string): number[] | undefined =>
   /^v?(\d+)\.(\d+)\.(\d+)/.exec(versionAlone(version))?.slice(1).map(Number);
 
-/** Whether a version is a pre-release, such as "1.5.30-rc.1": a word, not a build's number, after its three numbers. */
+/**
+ * Whether a version is a pre-release, such as "1.5.30-rc.1": one of the words a pre-release takes
+ * after its three numbers, not a build's number or a machine's name.
+ */
 const isPreRelease = (version: string): boolean =>
-  /^v?\d+\.\d+\.\d+-[a-z]/iu.test(versionAlone(version));
+  /^v?\d+\.\d+\.\d+-(?:alpha|beta|rc|pre|preview|dev|next|canary|nightly)(?![a-z])/iu.test(
+    versionAlone(version),
+  );
 
 /**
  * Whether `version` is `first` or newer; undefined when it cannot be read. A pre-release of

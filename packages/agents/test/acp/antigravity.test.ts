@@ -141,6 +141,8 @@ describe("Antigravity's own readings", () => {
     expect(isFrom("1.5.31-beta.2", "1.5.30")).toBe(true);
     // A build's number after a dash is no pre-release.
     expect(isFrom("1.5.30-4620199824064512", "1.5.30")).toBe(true);
+    // Nor is a machine's name.
+    expect(isFrom("1.5.30-linux-x64", "1.5.30")).toBe(true);
     expect(isFrom("1.5.30", "1.5.30")).toBe(true);
   });
 
