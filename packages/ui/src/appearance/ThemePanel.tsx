@@ -95,7 +95,12 @@ export function startingDraft(view: PanelView): PanelDraft {
     side: store.shownMode(),
     palettes: { light: from.light, dark: from.dark },
     changed: false,
-    ...(view.kind === "edit" && from.saved ? { version: store.savedVersion(from, false) } : {}),
+    ...(view.kind === "edit" && from.saved
+      ? {
+          version: store.savedVersion(from, false),
+          used: { light: store.get().light === from.id, dark: store.get().dark === from.id },
+        }
+      : {}),
   };
 }
 
@@ -107,7 +112,7 @@ function readRoom(titlebar: Element | null): Room {
   };
 }
 
-/** At a new zoom the Windows row can change height after the window resizes. */
+/** At a new zoom the Windows and Linux row can change height after the window resizes. */
 function useRoom(titlebar: Element | null): Room {
   const [room, setRoom] = useState(() => readRoom(titlebar));
   useEffect(() => {
@@ -253,15 +258,12 @@ function Editor({
     if (!conflict && revision !== undefined && revision !== store.themeRevision())
       return setError("The selection changed. I kept your latest theme.");
     // A copy of a gallery theme keeps the picture, look and weather of the theme the panel opened on.
-    const kept =
-      editing && !editing.saved
-        ? store.saveCopy(editing, { ...next, name: clean }, side)
-        : store.saveTheme(
-            conflict && editing
-              ? store.conflictCopy(editing, next, clean)
-              : { ...next, name: clean },
-            side,
-          );
+    const edit = { ...next, name: clean };
+    const kept = !editing
+      ? store.saveTheme(edit, side)
+      : editing.saved
+        ? store.saveEdit(editing, edit, side, conflict, first.used ?? { light: false, dark: false })
+        : store.saveCopy(editing, edit, side);
     if ("refused" in kept) return setError(kept.refused);
     themePanel.close();
     if (importing) {
@@ -311,9 +313,9 @@ function Editor({
     else themePanel.close();
   };
 
-  // On Windows the title row makes room for the pill beside the native caption buttons.
+  // On Windows and Linux the title row makes room for the pill beside the native caption buttons.
   const [titlebar] = useState(() =>
-    document.querySelector(':root[data-host="desktop"][data-platform="win32"] .app > .titlebar'),
+    document.querySelector(':root[data-host="desktop"][data-own-title-row] .app > .titlebar'),
   );
   const room = useRoom(titlebar);
   const sheet = room.width < ONE_PANE_BELOW;
@@ -401,7 +403,7 @@ function Editor({
       <section
         ref={panel}
         className="theme-panel"
-        // A minimized Windows editor leaves the row free to drag (open-over-window.ts).
+        // A minimized editor on Windows or Linux leaves the row free to drag (open-over-window.ts).
         role={titlebar && minimized ? undefined : "dialog"}
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-who`}
@@ -515,6 +517,7 @@ function Editor({
                 autoComplete="off"
                 placeholder="My theme"
                 value={name}
+                readOnly={busy}
                 onChange={(event) => {
                   setName(event.target.value);
                   setError("");
@@ -527,6 +530,7 @@ function Editor({
                   key={each}
                   type="button"
                   aria-pressed={each === side}
+                  disabled={busy}
                   onClick={() => setSide(each)}
                 >
                   <span className="ap-pearl" data-side={each} aria-hidden="true">
@@ -546,6 +550,7 @@ function Editor({
               </div>
             )}
             <ThemeColors
+              disabled={busy}
               mode={side}
               palette={palettes[side]}
               underlying={underlying[side]}
@@ -560,6 +565,8 @@ function Editor({
               filter={filter}
               setFilter={setFilter}
               onChange={(palette, base) => {
+                // A native color picker can still have a change on its way when Save starts.
+                if (pending.current) return;
                 if (base) setUnderlying((was) => ({ ...was, [side]: base }));
                 setError("");
                 setPalettes((was) => ({ ...was, [side]: palette }));

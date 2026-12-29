@@ -57,7 +57,7 @@ export type DesktopHostApi = {
    * passages and recordings not yet sent, or since when words stand in a field that keeps them
    * nowhere. A Mac's only: absent on other systems.
    */
-  setUnsent?(unsent: boolean | number): void;
+  setUnsent?(unsent: boolean | number, lost: readonly string[], entries: number): void;
   /** The page changed what it keeps in its storage, such as a draft: it goes to the disk soon. */
   storageWritten(atOnce: boolean): void;
   /** The second copy of its unsent messages (`draft-copy.ts` in packages/ui). */
@@ -67,16 +67,22 @@ export type DesktopHostApi = {
   onDraftCopyState: DraftCopyHost["onDraftCopyState"];
   /** The page's background, `#rrggbb`, for the window to show before the page draws. */
   setBackground(color: string): void;
-  /** On Windows, leave F10 with the focused computer view while it handles keys. */
+  /** On Windows and Linux, leave F10 with the focused computer view while it handles keys. */
   computerKeys(focused: boolean): void;
-  /** Open the window's menu at a point in the page's CSS px; on Windows only, where no menu bar shows. */
+  /**
+   * Open the window's menu at a point in the page's CSS px; on Windows and Linux only, where no
+   * menu bar shows.
+   */
   windowMenu(at: { x: number; y: number; keyboard: boolean }): void;
   /**
    * Hears each time F10, or Alt pressed and let go alone, asks for the window's menu; on Windows
-   * only. The window takes those keys before the page and every frame in it does.
+   * and Linux only. The window takes those keys before the page and every frame in it does.
    */
   onWindowMenuKey(listener: () => void): () => void;
-  /** Hears whether the window is in full screen, on each change and once the page loads; on Windows only. */
+  /**
+   * Hears whether the window is in full screen, on each change and once the page loads; on Windows
+   * and Linux only.
+   */
   onFullScreen(listener: (full: boolean) => void): () => void;
   /** Hears whether the system asks that colour never stands alone; on macOS only. */
   onDifferentiateColor(listener: (on: boolean) => void): () => void;
@@ -277,6 +283,11 @@ const api: DesktopHostApi = {
           ipcRenderer.removeListener("clawtrate:notifications:open", takeChosen);
       };
     },
+    onUnreached(listener) {
+      const unreached = (_event: IpcRendererEvent, homeId: string) => listener(homeId);
+      ipcRenderer.on("clawtrate:notifications:unreached", unreached);
+      return () => ipcRenderer.removeListener("clawtrate:notifications:unreached", unreached);
+    },
   },
   desktopUpdates: {
     get: () => ipcRenderer.invoke("clawtrate:update:get"),
@@ -419,7 +430,8 @@ const api: DesktopHostApi = {
   ...(process.platform === "darwin"
     ? {
         haptic: (kind: HapticKind) => ipcRenderer.send("clawtrate:haptic", kind),
-        setUnsent: (unsent: boolean | number) => ipcRenderer.send("clawtrate:unsent", unsent),
+        setUnsent: (unsent: boolean | number, lost: readonly string[], entries: number) =>
+          ipcRenderer.send("clawtrate:unsent", unsent, lost, entries),
         macPermissions: {
           read: () => ipcRenderer.invoke("clawtrate:mac-permissions:get"),
           open: (permission: MacPermission) =>

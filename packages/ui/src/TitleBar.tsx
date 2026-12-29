@@ -27,7 +27,7 @@ type Reading = ReturnType<typeof useDesktopUpdateSnapshot>;
 
 /**
  * The mark, the name and, only when the running copy is a Beta build, the Beta pill. Given the
- * host's window `menu` (Windows, which shows no menu bar), the brand opens it.
+ * host's window `menu` (Windows and Linux, which show no menu bar), the brand opens it.
  */
 export const Brand = memo(function Brand({
   reading,
@@ -105,6 +105,8 @@ function UpdatePanel({
   const state = s?.state;
   const capability = s && restartCapability(s);
   const action = useRef<HTMLButtonElement>(null);
+  /** A choice about the engine closed the panel, and the keyboard is on the button that opens it. */
+  const engineChose = useRef(false);
   const app = !engineOnly && s && (state?.kind === "offered" || state?.kind === "verified");
   const coming = s?.whatsNew?.coming ?? [];
   // Several releases can repeat the same tip. Keep the newest one and count changes only.
@@ -129,13 +131,18 @@ function UpdatePanel({
       role="dialog"
       aria-label={app ? undefined : updateName(result ? result.there : there)}
       aria-labelledby={app ? `${id}-title` : undefined}
-      tabIndex={app ? undefined : -1}
+      tabIndex={-1}
       data-testid="update-panel"
       style={{ positionAnchor: `--${id}` } as CSSProperties}
       onToggle={(event) => {
         const open = (event.nativeEvent as ToggleEvent).newState === "open";
         onShown(open);
-        if (open) (action.current ?? event.currentTarget).focus();
+        if (!open) return;
+        // Pressed again, the same key opens the panel. Once more, it must not start the app's own
+        // Download or Restart, so the panel itself has the keyboard (#6922).
+        const start = engineChose.current ? null : action.current;
+        engineChose.current = false;
+        (start ?? event.currentTarget).focus();
       }}
     >
       {app && (
@@ -202,7 +209,13 @@ function UpdatePanel({
           </div>
         </>
       )}
-      <EngineUpdate engine={reading.engine} quiet={!!app} visible={shown} result={result} />
+      <EngineUpdate
+        engine={reading.engine}
+        quiet={!!app}
+        visible={shown}
+        result={result}
+        onHide={() => (engineChose.current = true)}
+      />
     </div>
   );
 }
@@ -403,16 +416,16 @@ export function UpdateAnnouncer({ reading }: { reading: Reading }) {
   );
 }
 
-/** The host's window menu, where it shows no menu bar of its own (Windows). */
+/** The host's window menu, where it shows no menu bar of its own (Windows and Linux). */
 export type WindowMenu = {
   /** Opens it at a point in the page, under the brand; `keyboard` when a key asked. */
   open(at: { x: number; y: number; keyboard: boolean }): void;
 };
 
 /**
- * The window's menu on Windows, which shows no menu bar: the brand at the start of the title row,
- * or of the rail in one pane, opens it under itself. It looks as it does elsewhere; only its focus
- * ring shows it is a button.
+ * The window's menu on Windows and Linux, which show no menu bar: the brand at the start of the
+ * title row, or of the rail in one pane, opens it under itself. It looks as it does elsewhere; only
+ * its focus ring shows it is a button.
  * F10 and Alt pressed and let go on its own open the menu from anywhere, the brand shown or not.
  */
 function WindowMenuBrand({ menu, children }: { menu: WindowMenu; children: JSX.Element }) {
@@ -431,7 +444,7 @@ function WindowMenuBrand({ menu, children }: { menu: WindowMenu; children: JSX.E
           event.preventDefault();
       }}
       onKeyDown={(event) => {
-        // Windows owns Alt+Space. Chromium can still click the focused button on Space up,
+        // The system owns Alt+Space. Chromium can still click the focused button on Space up,
         // by which time Alt may already be up. Leave the keys alone and skip that click.
         if (event.key === " " && !event.repeat)
           altSpace.current =
@@ -464,8 +477,9 @@ export function StartupTitleBar() {
 }
 
 /**
- * The two-pane layout's title row. It drags the window everywhere but its buttons. On Windows its
- * brand opens the window's menu, and it stands over the connection screens too, `bare`, empty.
+ * The two-pane layout's title row. It drags the window everywhere but its buttons. On Windows and
+ * Linux its brand opens the window's menu, and it stands over the connection screens too, `bare`,
+ * empty.
  */
 export const TitleBar = memo(function TitleBar({
   reading,
@@ -481,7 +495,7 @@ export const TitleBar = memo(function TitleBar({
   onOpenUpdates: (row?: "update-changes") => void;
   /** Set while Settings covers the window. */
   inert?: boolean;
-  /** The host's window menu, where it shows no menu bar of its own (Windows). */
+  /** The host's window menu, where it shows no menu bar of its own (Windows and Linux). */
   windowMenu?: WindowMenu | undefined;
   setupPage: HTMLDialogElement | null;
   /** Without the brand and the update button: over a screen that isn't the app's frame. */

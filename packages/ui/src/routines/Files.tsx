@@ -30,6 +30,24 @@ const asFile = ({ id, name, type, size }: RoutineChatFile): RoutineFile => ({
   size,
 });
 
+/** The engine lists the newest first. Keep that order even when times and sizes round alike. */
+export function fileChoices(files: readonly RoutineChatFile[], now: number, more = 0) {
+  const zone = viewerZone();
+  const labels = files.map((file) =>
+    ROUTINE_FILES.one(file, when(file.at, now, zone), sizeWords(file.size)),
+  );
+  return files.map((file, index) => {
+    const label = labels[index]!;
+    return {
+      file,
+      label:
+        labels.indexOf(label) === labels.lastIndexOf(label)
+          ? label
+          : `${label} · ${index + 1} of ${files.length + more}, newest first`,
+    };
+  });
+}
+
 /**
  * What an instruction names in the chat `chat`, read once the person stops typing; the last answer
  * stays until the next. `settled`: the answer is for these words. Nothing is read with no `chat`.
@@ -169,13 +187,6 @@ export function Files({
   const replaces = useRef<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-    };
-  }, []);
   const { files, choose, held } = draftFiles(draft, found);
   const described = [held && "e-files-held", error && "e-files-error"].filter(Boolean).join(" ");
 
@@ -199,7 +210,7 @@ export function Files({
         attachmentId: held.id,
         stamp,
       });
-      if (!live.current) return;
+      // Also while the editor asks whether to discard, in this form's place: Keep editing has it.
       onDraft((each) => {
         // Moved to another bot meanwhile: the file is in this one's chat.
         if (each.botId !== draft.botId) return each;
@@ -212,12 +223,10 @@ export function Files({
         };
       });
     } catch (cause) {
-      if (live.current) setProblem(cause instanceof Error ? cause.message : String(cause));
+      setProblem(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      if (live.current) {
-        setAdding(null);
-        onAdding(false);
-      }
+      setAdding(null);
+      onAdding(false);
     }
   };
   const remove = (file: RoutineFile) =>
@@ -306,7 +315,7 @@ export function Files({
               aria-label={ROUTINE_FILES.which(name)}
             >
               <p>{ROUTINE_FILES.which(name)}</p>
-              {same.map((file) => (
+              {fileChoices(same, now, more).map(({ file, label }) => (
                 <button
                   key={file.id}
                   type="button"
@@ -316,7 +325,7 @@ export function Files({
                     onDraft((each) => ({ ...each, files: [...(each.files ?? []), asFile(file)] }))
                   }
                 >
-                  {ROUTINE_FILES.one(file, when(file.at, now, viewerZone()), sizeWords(file.size))}
+                  {label}
                 </button>
               ))}
               {more !== undefined && <p className="r-hint">{ROUTINE_FILES.older(more)}</p>}

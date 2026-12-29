@@ -889,7 +889,7 @@ textarea {
   position: fixed;
   z-index: 30;
   width: 232px;
-  /* A long list scrolls between the two margins, below the Windows title row. */
+  /* A long list scrolls between the two margins, below the Windows and Linux title row. */
   max-height: calc(100vh - var(--titlebar-height, 0px) - 16px);
   overflow-y: auto;
 }
@@ -2446,6 +2446,27 @@ button.thread-link:hover {
 /* With no levels to choose, the effort is a card of its own under the model. */
 .work-details .task-model-pair + .facts {
   margin-top: 10px;
+}
+
+/* A model of this chat's alone, and the press that gives it to its bot. */
+.task-model-only {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.task-model-only .b-hint {
+  margin: 0;
+}
+
+.task-model-only .button {
+  height: auto;
+  min-height: 28px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* new: label and value rows in one soft block. */
