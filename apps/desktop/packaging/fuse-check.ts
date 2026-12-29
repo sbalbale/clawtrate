@@ -59,7 +59,7 @@ async function executableFuseWire(binary: string, platform: string): Promise<Uin
         try {
           return wireAfterMarker(wire.subarray(0, wireBytes));
         } catch (error) {
-          throw new Error(`The ${kind} executable ${(error as Error).message}`);
+          throw new Error(`The ${kind} executable ${(error as Error).message}`, { cause: error });
         }
       }
       position += bytesRead;
