@@ -810,6 +810,15 @@ describe("#6986: what a start of pi is given", () => {
       "NUL",
     );
   });
+
+  it("#6986: a start pi can't be given says why, not that its version is unknown", async () => {
+    const fake = onFake();
+    const env = { ...fake.env, BROKEN: "a\0b" };
+    await expect(fake.adapter.openSession(fake.input({ env }))).rejects.toThrow(
+      "the environment variable BROKEN holds a NUL byte",
+    );
+    expect(fake.starts()).toEqual([]);
+  });
 });
 
 describe("#6986: pi on Windows, on made-up files", () => {

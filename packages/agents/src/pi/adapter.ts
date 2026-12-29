@@ -294,7 +294,7 @@ export class PiAdapter implements AgentAdapter {
   /**
    * The version of the pi that would start now, as `pi --version` says it: "" when that says
    * nothing, null when it didn't end in time, undefined for a scripted program, which has none.
-   * One that came is kept for the next look.
+   * One that came is kept for the next look. Throws when pi can't be started at all.
    */
   async #versionOf(
     program: PiProgram,
@@ -305,9 +305,10 @@ export class PiAdapter implements AgentAdapter {
   ): Promise<string | null | undefined> {
     const startProgram = this.#shortRuns();
     if (startProgram === undefined) return undefined;
+    // Outside the deadline: a start that can't be made says why, not that no version came.
+    const launch = piLaunch(program, ["--version"], input, host);
     return withDeadline(PI_NAME, { deadlineMs, signal }, async (within) => {
       const file = await fileOf(program);
-      const launch = piLaunch(program, ["--version"], input, host);
       const { code, stdout } = await runProgram(
         startProgram,
         { ...launch, stdin: "" },
@@ -461,7 +462,9 @@ export class PiAdapter implements AgentAdapter {
       const seen = { ...(version === undefined ? {} : { version }), signedIn: true };
       if (input.readModels?.(seen) === false) return { found: true, signedIn: true };
       const current = isRecord(state) && isRecord(state.model) ? state.model : undefined;
-      const own = current && `${text(current.provider)}/${text(current.id)}`;
+      const ownProvider = text(current?.provider);
+      const ownId = text(current?.id);
+      const own = ownProvider && ownId ? `${ownProvider}/${ownId}` : undefined;
       const read: AgentModel[] = [];
       for (const model of models.slice(0, MODELS_MAX)) {
         if (input.signal.aborted) return COULD_NOT_LOOK;
