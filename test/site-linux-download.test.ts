@@ -51,7 +51,7 @@ describe("the Linux download page", () => {
       "Use it on your iPhone. This needs Tailscale, signed in on the Linux computer and your iPhone. On the Linux computer's page in Settings → Computers, choose Make a code. Then tap Scan a setup code in Clawtrate on your iPhone.",
     );
     expect(text).not.toMatch(/Download for Linux|Check the package|Ubuntu|Debian/);
-    // The header's Download goes to the Mac page, as on the site's other pages, not back here.
+    // The header's Download goes to the Mac page, as on the home page and the guide, not back here.
     expect(page.match(/class="pill navget"/g)).toHaveLength(1);
     expect(page).toContain('<a href="../../download/mac/" class="pill navget">Download</a>');
     expect(page).not.toContain('href="../../download/linux/"');
