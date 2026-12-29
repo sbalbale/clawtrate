@@ -247,7 +247,8 @@ function checkData(entries: ReadEntry[], arch: DebArch, problems: string[]) {
       problems.push(`${shown} does not belong to root`);
     if (entry.mode & 0o7000)
       problems.push(`${shown} has mode ${modeOf(entry)}: setuid, setgid or sticky`);
-    if (entry.mode & 0o022)
+    // A link's own mode means nothing: what it leads to has the mode that counts.
+    if (entry.type !== "2" && entry.mode & 0o022)
       problems.push(`${shown} has mode ${modeOf(entry)}: others may change it`);
     if (
       entry.type === "2" &&

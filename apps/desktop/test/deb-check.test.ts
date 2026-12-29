@@ -244,7 +244,6 @@ describe("the Debian package check", () => {
       "it installs /etc/apparmor.d/, outside what it should",
       "it installs /etc/apparmor.d/clawtrate, outside what it should",
       "it installs /usr/bin/clawtrate, outside what it should",
-      "/usr/bin/clawtrate has mode 0777: others may change it",
       "it installs /usr/share/icons/hicolor/512x512/apps/other.png, outside what it should",
     ]);
     // A link in the app's folder stays inside it.
@@ -402,6 +401,27 @@ describe("the Debian package check", () => {
     expect(checkDeb(deb("amd64", { control: plain }), "amd64")).toEqual([
       "its postrm is not a program",
     ]);
+  });
+
+  it("#6985: Clawtrate's own after-remove removes what electron-builder's after-install made, by the names packaging gives", () => {
+    const script = readFileSync(join(APP, LINUX_AFTER_REMOVE), "utf8");
+    const program = `${LINUX.folder}/${LINUX.executable}`;
+    expect(script).toContain(`update-alternatives --remove ${LINUX.executable} ${program}`);
+    expect(script).toContain(
+      `if [ "$(readlink /usr/bin/${LINUX.executable})" = ${program} ]; then`,
+    );
+    expect(script).toContain(`rm -f /usr/bin/${LINUX.executable}`);
+    expect(script).toContain(`profile=/etc/apparmor.d/${LINUX.executable}`);
+    expect(script).toContain(
+      `rm -f /var/cache/apparmor/*/${LINUX.executable} /etc/apparmor.d/cache/${LINUX.executable}`,
+    );
+    // The after-install makes the link and the profile under these same names.
+    expect(afterInstall()).toContain(
+      `'/usr/bin/${LINUX.executable}' '${LINUX.executable}' '${program}'`,
+    );
+    expect(afterInstall()).toContain(
+      `APPARMOR_PROFILE_TARGET='/etc/apparmor.d/${LINUX.executable}'`,
+    );
   });
 
   it("#6985: the AppArmor profile is electron-builder's, which lets the app alone make user namespaces", () => {
