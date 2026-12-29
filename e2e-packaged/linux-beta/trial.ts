@@ -295,6 +295,11 @@ async function trial(): Promise<void> {
     browser: Browser;
     page: PlaywrightPage;
   }
+  /** An app this run started, with its page once it is open. */
+  type Started = Pick<Opened, "child"> & Partial<Opened>;
+
+  /** The app this run started and has not stopped yet, so that a case that throws still stops it. */
+  let running = null as Started | null;
 
   /** Starts the installed app with the trial's data folder and a debugging port, and opens its page. */
   async function open(): Promise<Opened> {
@@ -306,6 +311,7 @@ async function trial(): Promise<void> {
       detached: true,
     });
     if (child.pid === undefined) throw new Error("the app did not start");
+    running = { child };
     const port = await until("the debugging port", 60_000, () => {
       if (child.exitCode !== null) throw new Error(`the app exited with ${child.exitCode}`);
       try {
@@ -316,6 +322,7 @@ async function trial(): Promise<void> {
       }
     });
     const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+    running = { child, browser };
     const page = await until("the window's page", 60_000, () => {
       const pages = browser.contexts().flatMap((context) => context.pages());
       return pages.find((each) => !/^(devtools|data):/u.test(each.url())) ?? null;
@@ -327,12 +334,14 @@ async function trial(): Promise<void> {
         )
         .then((ok) => (ok ? true : null)),
     );
-    return { child, browser, page };
+    const opened = { child, browser, page };
+    running = opened;
+    return opened;
   }
 
   /** Stops the app this run started, by its process group, while its ID is still its own. */
-  async function close(opened: Opened) {
-    await opened.browser.close().catch(() => {});
+  async function close(opened: Started) {
+    await opened.browser?.close().catch(() => {});
     const signal = (which: NodeJS.Signals) => {
       if (stoppable(opened.child)) process.kill(-opened.child.pid!, which);
     };
@@ -346,6 +355,7 @@ async function trial(): Promise<void> {
         opened.child.exitCode !== null || opened.child.signalCode !== null ? true : null,
       );
     }
+    if (running === opened) running = null;
     await sleep(2000);
   }
 
@@ -459,19 +469,21 @@ async function trial(): Promise<void> {
       }),
     );
     check("the app runs on Beta", first.runningTrack === "nightly", first.runningTrack);
-    // A check the app started itself at launch may still be reading; only this check's reads count.
-    const settled = await until("the app's own check to end", 120_000, async () => {
+    // The app's own quiet check shows no Checking and may still be reading: a check waits for it,
+    // and it reads the same one file. If it changed the snapshot meanwhile, the check answers
+    // `stale` and changes nothing, so the trial asks again from the new snapshot. Only a check the
+    // app accepted answers, and its reply holds the state that check left.
+    const ask = async () => {
       const now = await snapshot(page);
-      return now.state.kind === "checking" ? null : now;
-    });
-    requests.length = 0;
-    await page.evaluate(
-      `${UPDATES}.check(${JSON.stringify(settled.selectedTrack)}, ${settled.revision})`,
-    );
-    const checked = await until("the check", 120_000, async () => {
-      const now = await snapshot(page);
-      return ["checking", "not-checked"].includes(now.state.kind) ? null : now;
-    });
+      requests.length = 0;
+      return (await page.evaluate(
+        `${UPDATES}.check(${JSON.stringify(now.selectedTrack)}, ${now.revision})`,
+      )) as { outcome: string; snapshot: UpdateSnapshot };
+    };
+    let reply = await ask();
+    for (let tries = 1; reply.outcome === "stale" && tries < 3; tries += 1) reply = await ask();
+    check("the app accepts the trial's check", reply.outcome === "accepted", reply.outcome);
+    const checked = reply.snapshot;
     const read = feedReadBy(requests);
     result.feedRead = read.read;
     check("the app read the feed and its signature from the one file", read.ok, read.read);
@@ -588,6 +600,7 @@ async function trial(): Promise<void> {
   } catch (error) {
     check("the case ran to its end", false, errorWords(error));
   } finally {
+    if (running) await close(running).catch(() => {});
     server?.close();
     result.requests = requests;
     result.outcome = failures.length === 0 ? "passed" : "failed";
