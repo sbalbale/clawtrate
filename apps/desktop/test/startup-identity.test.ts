@@ -1620,6 +1620,57 @@ it("#6091: on Windows somebody is at a chat only in a window that can be seen, o
   }
 });
 
+it("#6985: on Linux the chat on screen reaches the engine's session while somebody is at it: in a window that can be seen, on a computer the system says is in use", async () => {
+  const { powerMonitor } = await import("electron");
+  const state = vi.fn(() => "active" as ReturnType<typeof powerMonitor.getSystemIdleState>);
+  Object.assign(powerMonitor, { getSystemIdleTime: () => 0, getSystemIdleState: state });
+  onTestFinished(() => {
+    Reflect.deleteProperty(powerMonitor, "getSystemIdleTime");
+    Reflect.deleteProperty(powerMonitor, "getSystemIdleState");
+  });
+  const present = vi.fn<(chat: string | null) => void>();
+  recorded.session = { apply: async () => undefined, openTasks: () => new Set(), present };
+  const window = await startWith("linux", []);
+  Object.assign(window, { focused: true, visible: true, minimized: false });
+  const page = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+  const { origin } = (await recorded.handlers.get("clawtrate:hello")!(page)) as {
+    origin: string;
+  };
+  await recorded.handlers.get("clawtrate:command")!(
+    page,
+    { type: "openSession", key: "plan" },
+    origin,
+  );
+  const onScreen = recorded.handlers.get("clawtrate:chat-on-screen")!;
+  const told = () => present.mock.calls.splice(0).map(([chat]) => chat);
+
+  onScreen({ ...page, senderFrame: { ...page.senderFrame } }, "plan");
+  expect(told()).toEqual([]);
+  onScreen(page, "plan");
+  expect(told()).toEqual(["plan"]);
+  expect(state).toHaveBeenCalledWith(120);
+  // Minimized or hidden, the window may still be called focused.
+  window.minimized = true;
+  window.listeners.get("minimize")!();
+  expect(told()).toEqual([null]);
+  window.minimized = false;
+  onScreen(page, "plan");
+  expect(told()).toEqual(["plan"]);
+  window.visible = false;
+  window.listeners.get("hide")!();
+  expect(told()).toEqual([null]);
+  window.show();
+  onScreen(page, "plan");
+  expect(told()).toEqual(["plan"]);
+  // A system that can't tell has nobody at it.
+  state.mockReturnValue("unknown");
+  onScreen(page, "plan");
+  expect(told()).toEqual([null]);
+  // No chat on screen: nothing is looked at any more.
+  onScreen(page, null);
+  expect(told()).toEqual([]);
+});
+
 it("#5901: a start that takes long shows the small window until the app's own is up, and never quits for it", async () => {
   recorded.ranBefore = true;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -2879,6 +2930,132 @@ describe("quitting with bots on this Mac", () => {
   });
 });
 
+describe("#6985: quitting on Linux, where closing the window quits", () => {
+  const open = { botId: "a", key: "open", status: "running" } as Task;
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const LINUX = { buttons: ["Quit and stop", "Cancel"], defaultId: 1, cancelId: 1 };
+
+  /** Otto works in the window in sight, and the person closed it: the quit's question stands there. */
+  async function closed() {
+    recorded.tasks = { a: [open] };
+    const window = await startWith("linux", []);
+    window.show();
+    let end!: (response: number) => void;
+    recorded.sheet.mockImplementation(
+      (_window, { signal, cancelId }) =>
+        new Promise((resolve) => {
+          end = (response) => resolve({ response });
+          // Taken away by the app, it ends as cancelled.
+          signal?.addEventListener("abort", () => end(cancelId!));
+        }),
+    );
+    window.close();
+    // The close is held for the quit it asked for, which Electron begins with `before-quit`.
+    expect([window.closed, recorded.quits]).toEqual([false, 1]);
+    expect(quit()).toBe(true);
+    expect(recorded.sheet).toHaveBeenCalledExactlyOnceWith(
+      window,
+      expect.objectContaining({ message: "Otto is still working. Quit and stop it?", ...LINUX }),
+    );
+    return {
+      window,
+      async answer(response: number) {
+        end(response);
+        await turn();
+      },
+    };
+  }
+
+  it("#6985: closing the window while a bot works keeps it up and asks there, and Cancel leaves the window and the run as they were", async () => {
+    const { window, answer } = await closed();
+    await answer(1);
+    expect([window.closed, window.visible, recorded.quits]).toEqual([false, true, 1]);
+    expect(recorded.runtimeUse).not.toContain("engine.stop");
+    // The next close asks again.
+    window.close();
+    expect(quit()).toBe(true);
+    expect(recorded.sheet).toHaveBeenCalledTimes(2);
+    expect(recorded.ask).not.toHaveBeenCalled();
+  });
+
+  it("#6985: Quit and stop on that question quits, and the quit that follows asks nothing more", async () => {
+    const { window, answer } = await closed();
+    await answer(0);
+    await vi.waitFor(() => expect(recorded.quits).toBe(2));
+    expect(quit()).toBe(true);
+    await vi.waitFor(() => expect(recorded.runtimeUse).toContain("engine.stop"));
+    await vi.waitFor(() => expect(quit()).toBe(false));
+    window.close();
+    expect(window.closed).toBe(true);
+    expect(recorded.sheet).toHaveBeenCalledOnce();
+    expect(recorded.ask).not.toHaveBeenCalled();
+  });
+
+  it("#6985: with the window out of sight the question holds the process, and Quit and stop is asked once", async () => {
+    recorded.tasks = { a: [open] };
+    recorded.ask.mockReturnValue(0);
+    const window = await startWith("linux", []);
+    window.minimized = true;
+    window.close();
+    expect([window.closed, recorded.quits]).toEqual([false, 1]);
+    expect(quit()).toBe(true);
+    expect(recorded.ask).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "Otto is still working. Quit and stop it?", ...LINUX }),
+    );
+    await vi.waitFor(() => expect(recorded.runtimeUse).toContain("engine.stop"));
+    await vi.waitFor(() => expect(quit()).toBe(false));
+    window.close();
+    expect(window.closed).toBe(true);
+    expect(recorded.ask).toHaveBeenCalledOnce();
+    expect(recorded.sheet).not.toHaveBeenCalled();
+  });
+
+  it("#6985: a bot waiting for approval is asked about too, and with no bot at work the window closes at once", async () => {
+    const asking = { requestId: "r", kind: "approval", prompt: "p", createdAt: 1, live: true };
+    recorded.tasks = { a: [{ ...open, status: "waiting", asking } as Task] };
+    recorded.ask.mockReturnValue(1);
+    const window = await startWith("linux", []);
+    window.minimized = true;
+    window.close();
+    expect(quit()).toBe(true);
+    expect(recorded.ask).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "Otto is waiting for approval. Quit and stop it?" }),
+    );
+    expect(window.closed).toBe(false);
+    recorded.store!.update((state) => ({ ...state, tasksByBot: { a: [] } }));
+    window.close();
+    expect([window.closed, recorded.quits]).toEqual([true, 2]);
+  });
+
+  it("#6985: as Linux shuts down the engine starts no run, and the quit that follows asks nothing", async () => {
+    recorded.tasks = { a: [open] };
+    await startWith("linux", []);
+    const paused = () => recorded.runtimeUse.filter((use) => use.includes("pauseRuns"));
+    expect(paused()).toEqual([]);
+    emit("shutdown");
+    expect(paused()).toEqual(["engine.pauseRuns true"]);
+    expect(quit()).toBe(true);
+    await vi.waitFor(() => expect(recorded.runtimeUse).toContain("engine.stop"));
+    await vi.waitFor(() => expect(quit()).toBe(false));
+    expect(recorded.ask).not.toHaveBeenCalled();
+    expect(recorded.sheet).not.toHaveBeenCalled();
+  });
+
+  it("#6985: a shutdown takes the question off the window, and the quit goes ahead without an answer", async () => {
+    await closed();
+    const { signal } = recorded.sheet.mock.calls[0]![1];
+    expect(signal!.aborted).toBe(false);
+    emit("shutdown");
+    expect(signal!.aborted).toBe(true);
+    await vi.waitFor(() => expect(recorded.quits).toBe(2));
+    expect(quit()).toBe(true);
+    await vi.waitFor(() => expect(recorded.runtimeUse).toContain("engine.stop"));
+    expect(recorded.runtimeUse).toContain("engine.pauseRuns true");
+    expect(recorded.sheet).toHaveBeenCalledOnce();
+    expect(recorded.ask).not.toHaveBeenCalled();
+  });
+});
+
 describe("the notifications a quit leaves on a Mac", () => {
   it("#3938: the notification that opened the app and its own engine reach the notifications, which stop as a quit begins, before the computers go, and not when it is cancelled", async () => {
     const start = vi.spyOn(await import("../src/main/notifications.ts"), "startNotifications");
@@ -3237,8 +3414,9 @@ describe("#4760: the window the person closes on a Mac is put away", () => {
     expect(recorded.quits).toBe(0);
   });
 
+  // With a bot at work Linux asks first: "#6985: quitting on Linux".
   it.each(["win32", "linux"] as const)(
-    "#4760: on %s closing the window closes it, and the app quits",
+    "#4760: on %s closing the window with no bot at work closes it, and the app quits",
     async (os) => {
       const window = await startWith(os, []);
       window.close();

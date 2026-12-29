@@ -12,3 +12,17 @@ export function onSessionEnd(app: Pick<App, "on">, ending: () => void): void {
     window.on("session-end", ending);
   });
 }
+
+/**
+ * Calls `ending` as Linux begins to shut down or restart: logind says so before the signal that
+ * quits the app. Nothing here holds it up. Electron 45 asks logind to say it only for a `shutdown`
+ * listener added after powerMonitor's first listener of any kind, which it counts before that one
+ * is in place. So one that does nothing comes first.
+ */
+export function onShutdown(
+  power: { on(event: "shutdown", listener: () => void): unknown },
+  ending: () => void,
+): void {
+  power.on("shutdown", () => {});
+  power.on("shutdown", ending);
+}

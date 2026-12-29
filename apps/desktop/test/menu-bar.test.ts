@@ -7,6 +7,7 @@ import {
   menuBarOf,
   quitAsk,
   quitAsker,
+  quitButtons,
   worksWithoutWindow,
   type Background,
   type QuitDialog,
@@ -205,12 +206,17 @@ const WORKING = ["Keep working", "Quit and stop", "Cancel"];
 function quits(
   now: { own: Engine | null; background: Background },
   answers: number[],
-  { during = {}, up }: { during?: Record<number, () => void>; up?: () => void } = {},
+  {
+    during = {},
+    up,
+    platform = "darwin",
+  }: { during?: Record<number, () => void>; up?: () => void; platform?: string } = {},
 ) {
   const log: string[] = [];
   const shown: QuitDialog[] = [];
   let changed: (() => void) | undefined;
   const ask = quitAsker({
+    platform,
     now: () => now,
     show(dialog) {
       shown.push(dialog);
@@ -446,11 +452,12 @@ describe("quitting while bots also run in the background on this Mac", () => {
   });
 
   /** The app's quits with each question on the window: `answers` are the ones that still stand. */
-  function onWindow(now: { own: Engine | null; background: Background }) {
+  function onWindow(now: { own: Engine | null; background: Background }, platform = "darwin") {
     const log: string[] = [];
     const shown: string[] = [];
     const answers: ((answer: number) => void)[] = [];
     const ask = quitAsker({
+      platform,
       now: () => now,
       show({ message }) {
         shown.push(message);
@@ -548,6 +555,51 @@ describe("quitting while bots also run in the background on this Mac", () => {
   });
 });
 
+describe("#6985: quitting on Linux, where closing the window quits", () => {
+  const LINUX = ["Quit and stop", "Cancel"];
+  const working = () => ({ own: engine({ Otto: ["running"] }), background: null });
+
+  it("#6985: a quit that would stop a bot at work asks in the Mac's words, with no Keep working, and Return presses Cancel", () => {
+    const dialog = quitAsk(working().own, null, false, "linux")?.dialog;
+    expect(dialog).toEqual({ message: "Otto is still working. Quit and stop it?", buttons: LINUX });
+    expect(quitButtons(dialog!)).toEqual({ keep: -1, stop: 0, cancel: 1, byDefault: 1 });
+    expect(quitAsk(engine({ Otto: ["idle"] }), null, false, "linux")).toBeNull();
+    // A Mac offers Keep working first, and Return presses that.
+    expect(quitButtons(quitAsk(working().own, null)!.dialog)).toEqual({
+      keep: 0,
+      stop: 1,
+      cancel: 2,
+      byDefault: 0,
+    });
+  });
+
+  it("#6985: Quit and stop quits and Cancel stays, answered at once or on the window", async () => {
+    const now = working();
+    const atOnce = quits(now, [1, 0], { platform: "linux" });
+    expect([atOnce.ask(), atOnce.ask()]).toEqual(["cancel", "stop"]);
+    expect(atOnce.shown.map(({ buttons }) => buttons)).toEqual([LINUX, LINUX]);
+    // On the window the quit is held until the answer.
+    const log: string[] = [];
+    const answers: ((answer: number) => void)[] = [];
+    const ask = quitAsker({
+      platform: "linux",
+      now: () => now,
+      show: () => new Promise<number>((resolve) => answers.push(resolve)),
+      caughtUp: async () => {},
+      quit: () => void log.push(`quit: ${ask()}`),
+      stayed: (answer) => void log.push(answer),
+    });
+    expect(ask()).toBe("cancel");
+    answers.shift()!(1);
+    await decided();
+    expect(log).toEqual(["cancel"]);
+    expect(ask()).toBe("cancel");
+    answers.shift()!(0);
+    await decided();
+    expect(log).toEqual(["cancel", "quit: stop"]);
+  });
+});
+
 describe("the menu bar while bots also run in the background on this Mac", () => {
   const last = (
     ...of: Parameters<typeof menuBarOf> extends [string, ...infer Rest] ? Rest : never
@@ -630,8 +682,8 @@ describe("the main process's own part of a quit", () => {
     expect(confirm).toContain("endingSession) return;");
     expect(part("const askQuit", "\n});")).toContain("show: showQuit,");
     const show = part("function showQuit(", "\n}");
-    expect(show).toContain("if (quitting || endingSession) return 1;");
-    expect(show.indexOf("return 1;")).toBeLessThan(show.indexOf("dialog"));
+    expect(show).toContain("if (quitting || endingSession) return stop;");
+    expect(show.indexOf("return stop;")).toBeLessThan(show.indexOf("dialog"));
   });
 
   it("#5730: the move's small window closing doesn't quit a start that goes on, nor does one of Clawtrate's own come beside it", () => {

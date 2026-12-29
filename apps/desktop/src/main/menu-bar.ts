@@ -103,8 +103,29 @@ const answers = (background: NonNullable<Background>) =>
 const hasBots = (background: Background): boolean =>
   !!background?.joined && (!answers(background) || background.client.state.bots.length > 0);
 
-/** A quit's question as its dialog shows it: the default button first, the quit next, Cancel last. */
+const KEEP_WORKING = "Keep working";
+const QUIT_AND_STOP = "Quit and stop";
+
+/**
+ * A quit's question as its dialog shows it: Keep working first, where the app works on with its
+ * window closed (a Mac), then the quit, Cancel last.
+ */
 export type QuitDialog = { message: string; detail?: string; buttons: string[] };
+
+/**
+ * Where each answer is among a quit's buttons, -1 for one it hasn't, and the one Return presses:
+ * Keep working, else Cancel, so that Return never stops a bot.
+ */
+export function quitButtons({ buttons }: QuitDialog) {
+  const keep = buttons.indexOf(KEEP_WORKING);
+  const cancel = buttons.length - 1;
+  return {
+    keep,
+    stop: buttons.indexOf(QUIT_AND_STOP),
+    cancel,
+    byDefault: keep < 0 ? cancel : keep,
+  };
+}
 
 /** `stops`: the own bots it says the quit stops. `keeps`: its sentence of who keeps working, or "". */
 type QuitAsk = { dialog: QuitDialog; stops: string[]; keeps: string };
@@ -112,12 +133,18 @@ type QuitAsk = { dialog: QuitDialog; stops: string[]; keeps: string };
 /**
  * What a quit asks: only about the app's own bots it stops, every time. With background bots it
  * adds what becomes of them. A restart for an update (`update`) comes back by itself, so it doesn't.
+ * Only on a Mac does the app work on with its window closed: elsewhere it offers no Keep working.
  */
-export function quitAsk(own: Engine, background: Background, update = false): QuitAsk | null {
+export function quitAsk(
+  own: Engine,
+  background: Background,
+  update = false,
+  platform = "darwin",
+): QuitAsk | null {
   const stops = own ? stoppedBotIds(own) : [];
   const message = own && stopQuestion(own, stops);
   if (!message) return null;
-  const buttons = ["Keep working", "Quit and stop", "Cancel"];
+  const buttons = [...(platform === "darwin" ? [KEEP_WORKING] : []), QUIT_AND_STOP, "Cancel"];
   if (update || !background || !hasBots(background))
     return { dialog: { message, buttons }, stops, keeps: "" };
   const keeps = answers(background)
@@ -163,7 +190,10 @@ export async function caughtUp(
  * asked for meanwhile is the same one.
  */
 export function quitAsker(app: {
+  /** Where the app runs, as `quitAsk` takes it: a Mac unless said. */
+  platform?: string;
   now(): { own: Engine; background: Background };
+  /** Answers with the place of the button pressed among the dialog's. */
   show(dialog: QuitDialog, update: boolean): number | Promise<number>;
   caughtUp(): Promise<void>;
   /** The held quit goes ahead: it asks here once more, and is told `stop`. */
@@ -173,14 +203,16 @@ export function quitAsker(app: {
 }) {
   let asking = false;
   let agreed = false;
-  const named = (answer: number): "keep" | "stop" | "cancel" =>
-    answer === 0 ? "keep" : answer === 1 ? "stop" : "cancel";
+  const named = (dialog: QuitDialog, answer: number): "keep" | "stop" | "cancel" => {
+    const { keep, stop } = quitButtons(dialog);
+    return answer === keep ? "keep" : answer === stop ? "stop" : "cancel";
+  };
   const hold = async (said: QuitAsk, shown: number | Promise<number>) => {
-    let answer = named(await shown);
+    let answer = named(said.dialog, await shown);
     while (answer === "stop") {
       await app.caughtUp();
       const { own, background } = app.now();
-      const next = quitAsk(own, background);
+      const next = quitAsk(own, background, false, app.platform);
       if (
         next === null ||
         (next.stops.every((id) => said.stops.includes(id)) &&
@@ -188,7 +220,7 @@ export function quitAsker(app: {
       )
         break;
       said = next;
-      answer = named(await app.show(said.dialog, false));
+      answer = named(said.dialog, await app.show(said.dialog, false));
     }
     asking = false;
     if (answer !== "stop") return app.stayed(answer);
@@ -199,16 +231,19 @@ export function quitAsker(app: {
     if (agreed) return "stop";
     if (asking) return "cancel";
     const { own, background } = app.now();
-    const ask = quitAsk(own, background, update);
+    const ask = quitAsk(own, background, update, app.platform);
     if (ask === null) return undefined;
     asking = true;
     const shown = app.show(ask.dialog, update);
-    if (typeof shown !== "number" || (named(shown) === "stop" && ask.dialog.detail !== undefined)) {
+    if (
+      typeof shown !== "number" ||
+      (named(ask.dialog, shown) === "stop" && ask.dialog.detail !== undefined)
+    ) {
       void hold(ask, shown);
       return "cancel";
     }
     asking = false;
-    return named(shown);
+    return named(ask.dialog, shown);
   };
 }
 

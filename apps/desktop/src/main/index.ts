@@ -77,7 +77,7 @@ import {
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { AT_CHAT_MS, followAtChat } from "./at-chat.ts";
+import { followAtChat, systemInUse } from "./at-chat.ts";
 import { applyTaskBadge, dotBitmap, parseBadgeCount } from "./badge.ts";
 import { watchLowPower } from "./low-power.ts";
 import { dictateSwitch, macSpeech, type StartHelper } from "./dictate.ts";
@@ -110,7 +110,7 @@ import {
   type MoveHost,
 } from "./move-to-applications.ts";
 import { movingOptions, showMoving } from "./moving-window.ts";
-import { onSessionEnd } from "./session-end.ts";
+import { onSessionEnd, onShutdown } from "./session-end.ts";
 import { slowStart, startingOptions, type SlowStart } from "./starting-window.ts";
 import { updateSettings } from "./update/update-settings.ts";
 import { createUpdatePreferenceStore } from "./update/preferences.ts";
@@ -162,6 +162,7 @@ import {
   caughtUp,
   menuBarOf,
   quitAsker,
+  quitButtons,
   type QuitDialog,
   stoppedBotIds,
   worksWithoutWindow,
@@ -685,7 +686,19 @@ function createWindow(hostReady?: Promise<void>): BrowserWindow {
     followCaptionColors(win, initialRow!);
     followMenuKeys(win);
     followFullScreen(win);
-    // Windows can leave a window in front as it is minimized or hidden, with nobody at its chat.
+  } else if (process.platform === "linux") {
+    // Closing the window quits, as on Windows. One that would stop a bot at work is that quit, held
+    // with the window still up, so its question stands there and Cancel leaves it as it was (#6985).
+    win.on("close", (event) => {
+      if (quitting || endingSession || !started || !thisMac) return;
+      if (stoppedBotIds(thisMac.state).length === 0) return;
+      event.preventDefault();
+      app.quit();
+    });
+  }
+  if (process.platform !== "darwin") {
+    // Windows and Linux can leave a window in front as it is minimized or hidden, with nobody at its
+    // chat.
     win.on("minimize", () => atChat?.look());
     win.on("hide", () => atChat?.look());
   }
@@ -1440,6 +1453,14 @@ async function main(): Promise<void> {
       menuItem.quit();
     });
   }
+  // Linux says it shuts down or restarts before it quits the app: from then on nothing is asked, and
+  // no run starts that would only be cut off (#6985).
+  if (process.platform === "linux")
+    onShutdown(powerMonitor, () => {
+      endingSession = true;
+      goes.abort();
+      void engineProcess?.pauseRuns(true);
+    });
   if (computer) {
     powerMonitor.on("lock-screen", () => computer.lock(true));
     powerMonitor.on("unlock-screen", () => computer.lock(false));
@@ -2291,18 +2312,18 @@ async function startInterface(): Promise<void> {
     on: (channel, listen) => void ipcMain.on(channel, listen),
   });
   // The chat somebody is at here: its answers don't also go to their phones (#5276). Never from a
-  // Mac build that isn't told when a bot has the Mac. No bot or paired device has a Windows PC.
-  const windows = process.platform === "win32";
-  if (windows || (process.platform === "darwin" && macMode !== "local")) {
+  // Mac build that isn't told when a bot has the Mac. No bot or paired device has a Windows PC or a
+  // Linux computer.
+  const notMac = process.platform === "win32" || process.platform === "linux";
+  if (notMac || (process.platform === "darwin" && macMode !== "local")) {
     const following = followAtChat({
       app,
       power: powerMonitor,
       inFront: () =>
-        !saver && inFront() && !(windows && (window!.isMinimized() || !window!.isVisible())),
+        !saver && inFront() && !(notMac && (window!.isMinimized() || !window!.isVisible())),
       // Windows also says when it was locked before the app started, and that its screen saver is on.
-      ...(windows && {
-        inUse: () => powerMonitor.getSystemIdleState(AT_CHAT_MS / 1000) === "active",
-      }),
+      // Linux says when it is locked only there.
+      ...(notMac && { inUse: systemInUse(powerMonitor) }),
       driven: () => macDriven,
       tell: (chat) => {
         if (window && !window.isDestroyed()) sessions.get(window.webContents.id)?.present?.(chat);
@@ -2508,24 +2529,26 @@ function openWindow(): void {
  * the move to Applications, which wait for the answer where they stand.
  */
 function showQuit(question: QuitDialog, update: boolean): number | Promise<number> {
-  // This Mac began to shut down while the quit was held: it goes ahead, with nothing asked.
-  if (quitting || endingSession) return 1;
-  const options = { ...question, defaultId: 0, cancelId: 2 };
+  const { stop, cancel, byDefault } = quitButtons(question);
+  // This computer began to shut down while the quit was held: it goes ahead, with nothing asked.
+  if (quitting || endingSession) return stop;
+  const options = { ...question, defaultId: byDefault, cancelId: cancel };
   const open = window && !window.isDestroyed() && !putAway ? window : null;
   const over = open?.isVisible() && !open.isMinimized() ? open : null;
   if (update || !over) return dialog.showMessageBoxSync(options);
   // Quit from the Dock or the menu bar, another app may be in front of it.
   app.focus({ steal: true });
   over.focus();
-  const gone = new Promise<number>((resolve) => over.once("closed", () => resolve(2)));
+  const gone = new Promise<number>((resolve) => over.once("closed", () => resolve(cancel)));
   const answered = dialog
     .showMessageBox(over, { ...options, signal: goes.signal })
     .then(({ response }) => response);
-  // Taken away as this Mac shuts down, its answer is that Clawtrate goes.
-  return Promise.race([answered, gone]).then((answer) => (endingSession ? 1 : answer));
+  // Taken away as this computer shuts down, its answer is that Clawtrate goes.
+  return Promise.race([answered, gone]).then((answer) => (endingSession ? stop : answer));
 }
 
 const askQuit = quitAsker({
+  platform: process.platform,
   now: () => ({ own: thisMac?.state ?? null, background: inBackground() }),
   show: showQuit,
   caughtUp: () => {
@@ -2543,9 +2566,12 @@ const askQuit = quitAsker({
   },
 });
 
-/** `update`: Restart to Update asks, which comes back by itself. */
+/**
+ * `update`: Restart to Update asks, which comes back by itself. A Mac and Linux ask. Windows asks
+ * nothing yet: its installer's quit (`quitAfterLaunch`) comes here, after the restart's own question.
+ */
 function confirmQuit(update = false): "keep" | "stop" | "cancel" | undefined {
-  if (process.platform !== "darwin" || endingSession) return;
+  if ((process.platform !== "darwin" && process.platform !== "linux") || endingSession) return;
   const choice = askQuit(update);
   if (choice === "keep") window?.close();
   return choice;
