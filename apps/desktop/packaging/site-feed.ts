@@ -21,11 +21,13 @@
 // is the newest betas' own lists: the "- " lines under "What's new:" on each
 // release's page, as plain text, and the same lists go beside each feed as
 // whats-new.json, which the app reads inside a check (F-554); beside a pinned
-// legacy feed they stop at the pinned beta. With no published beta, a template
-// token left, another team pinned or a pin it can't serve, it fails, so the
-// workflow deploys nothing and the last deployment stays; it assembles in a
-// temporary folder and copies the result to <output> only once every check has
-// passed. The Site workflow runs it on every deploy, from main only;
+// legacy feed they stop at the pinned beta. No beta carries a Linux package
+// yet, so it fills the Linux download page (download/linux/index.html, a
+// template too) with none, and that page says so. With no published beta, a
+// template token left, another team pinned or a pin it can't serve, it fails,
+// so the workflow deploys nothing and the last deployment stays; it assembles
+// in a temporary folder and copies the result to <output> only once every check
+// has passed. The Site workflow runs it on every deploy, from main only;
 // docs/development/releases.md has the flow.
 
 import { createHash, createPublicKey, verify } from "node:crypto";
@@ -750,6 +752,15 @@ export const SITEMAP_FILE = "sitemap.xml";
 export const DOWNLOAD_PAGE = join("download", "mac", "index.html");
 /** The Windows download page, a template the assembly fills from the Windows beta it serves. */
 export const WINDOWS_DOWNLOAD_PAGE = join("download", "windows", "index.html");
+/** The Linux download page, a template the assembly fills, for now with no Linux build. */
+export const LINUX_DOWNLOAD_PAGE = join("download", "linux", "index.html");
+
+/** `text` without each part between `<!-- name -->` and `<!-- /name -->`, nor their lines. */
+const drop = (name: string, text: string) =>
+  text.replace(new RegExp(`[ \\t]*<!-- ${name} -->[\\s\\S]*?<!-- /${name} -->\\n?`, "g"), "");
+/** `text` with each part between `<!-- name -->` and `<!-- /name -->` kept, without the two. */
+const keep = (name: string, text: string) =>
+  text.replace(new RegExp(`[ \\t]*<!-- /?${name} -->\\n?`, "g"), "");
 
 /**
  * Fill the download page and install guide with the installer the Windows feed names. Each part
@@ -759,10 +770,6 @@ export const WINDOWS_DOWNLOAD_PAGE = join("download", "windows", "index.html");
  * Windows beta still deploys, with a page that says so.
  */
 export function fillWindowsPage(html: string, windows: WindowsBeta | null): string {
-  const drop = (name: string, text: string) =>
-    text.replace(new RegExp(`[ \\t]*<!-- ${name} -->[\\s\\S]*?<!-- /${name} -->\\n?`, "g"), "");
-  const keep = (name: string, text: string) =>
-    text.replace(new RegExp(`[ \\t]*<!-- /?${name} -->\\n?`, "g"), "");
   if (!windows) return keep("windows-none", drop("windows-installer", html));
   return keep("windows-installer", drop("windows-none", html))
     .replaceAll("__CLAWTRATE_WINDOWS_VERSION__", windows.tag.slice(1))
@@ -774,6 +781,47 @@ export function fillWindowsPage(html: string, windows: WindowsBeta | null): stri
     .replaceAll("__CLAWTRATE_WINDOWS_SHA256__", windows.sha256)
     .replaceAll("__CLAWTRATE_WINDOWS_SIZE__", String(Math.round(windows.size / 1e6)));
 }
+
+/** The processors a Linux package is made for, by Debian's names for them. */
+export const LINUX_ARCHITECTURES = ["amd64", "arm64"] as const;
+
+/** A beta's Linux packages, one `.deb` for each processor, as the download page offers them. */
+export interface LinuxBeta {
+  tag: string;
+  packages: Record<
+    (typeof LINUX_ARCHITECTURES)[number],
+    { name: string; url: string; size: number; sha256: string }
+  >;
+}
+
+/**
+ * Fill the Linux download page with a beta's packages, as `fillWindowsPage` fills the Windows one.
+ * Each part between `<!-- linux-package -->` and `<!-- /linux-package -->` names a package and
+ * stays only when there is one; each part between `<!-- linux-none -->` and `<!-- /linux-none -->`
+ * says there is no Linux build and what to use meanwhile, and stays only when there is none. No
+ * beta carries a Linux package yet, so the assembly passes null.
+ */
+export function fillLinuxPage(html: string, linux: LinuxBeta | null): string {
+  if (!linux) return keep("linux-none", drop("linux-package", html));
+  let page = keep("linux-package", drop("linux-none", html));
+  // A value goes in as text: escaped, and by a function, since in a replacement string "$&" is a
+  // pattern.
+  const fill = (token: string, value: string) => {
+    page = page.replaceAll(`__CLAWTRATE_LINUX_${token}__`, () => escapeHtml(value));
+  };
+  fill("VERSION", linux.tag.slice(1));
+  fill("RELEASE_PAGE", `https://github.com/${REPOSITORY}/releases/tag/${linux.tag}`);
+  for (const architecture of LINUX_ARCHITECTURES) {
+    const { name, url, size, sha256 } = linux.packages[architecture];
+    const key = architecture.toUpperCase();
+    fill(`${key}_DEB`, url);
+    fill(`${key}_FILE`, name);
+    fill(`${key}_SHA256`, sha256);
+    fill(`${key}_SIZE`, String(Math.round(size / 1e6)));
+  }
+  return page;
+}
+
 /** The install script, whose pinned team must be the beta's. */
 export const INSTALL_SCRIPT = "install.sh";
 /** What the install script holds until the owner pins the real team. */
@@ -833,12 +881,13 @@ export function sitemapXml(dir: string, lastmod: string, origin = SITE_ORIGIN): 
 
 /**
  * Copies the site source into `output`, adds the Beta feed, fills the Mac
- * download page from the same beta, and writes `sitemap.xml`. Refuses, so
- * nothing deploys, a missing source, a source with either feed folder, the
- * engine feed folder or a hand-written `sitemap.xml`, an output that is not
- * empty, no beta to fill the page from, a template token left anywhere, an
- * install script whose pinned team is the placeholder or not the beta's, and a
- * Windows beta GitHub gives no clear answer about.
+ * download page from the same beta, the Windows page from the Windows beta it
+ * serves and the Linux page with no Linux build, and writes `sitemap.xml`.
+ * Refuses, so nothing deploys, a missing source, a source with either feed
+ * folder, the engine feed folder or a hand-written `sitemap.xml`, an output that
+ * is not empty, no beta to fill the page from, a template token left anywhere,
+ * an install script whose pinned team is the placeholder or not the beta's, and
+ * a Windows beta GitHub gives no clear answer about.
  */
 export async function assembleSite(
   source: string,
@@ -899,6 +948,10 @@ export async function assembleSite(
       if (existsSync(file))
         writeFileSync(file, fillWindowsPage(readFileSync(file, "utf8"), windows));
     }
+    // No beta carries a Linux package yet, so the Linux page says there is none (#6985).
+    const linuxPage = join(work, LINUX_DOWNLOAD_PAGE);
+    if (existsSync(linuxPage))
+      writeFileSync(linuxPage, fillLinuxPage(readFileSync(linuxPage, "utf8"), null));
     writeFileSync(join(work, SITEMAP_FILE), sitemapXml(work, now.toISOString().slice(0, 10)));
     for (const file of filesUnder(work)) {
       const left = TEMPLATE_TOKEN.exec(readFileSync(join(work, file), "latin1"));
