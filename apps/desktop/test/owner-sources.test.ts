@@ -393,11 +393,14 @@ const ALLOWED: Record<string, string> = {
   "apps/desktop/src/engine/login-path.ts:NAMES": "static, the four names read from a login shell",
   "apps/desktop/src/engine/login-path.ts:DEBUG_TRAP_SHELLS": "static, five shell names",
   "apps/desktop/src/engine/mode.ts:REAL_KINDS": "static, the two agent kinds a run may name",
-  "apps/desktop/src/main/update/feed.ts:FILE_KEYS": "static, the three artifacts a feed names",
+  "apps/desktop/src/main/update/feed.ts:FILE_KEYS": "static, the five artifacts a feed names",
+  "apps/desktop/src/main/update/feed.ts:MAC_WINDOWS_KEYS":
+    "static, the two Mac zips and the Windows installer",
+  "apps/desktop/src/main/update/feed.ts:LINUX_KEYS": "static, the two Linux packages",
   "apps/desktop/src/main/update/windows-feed.ts:ROOT_FIELDS":
-    "static, the fields a Windows feed has",
+    "static, the fields a signed feed has",
   "apps/desktop/src/main/update/windows-feed.ts:FILE_FIELDS":
-    "static, the fields of a Windows feed's file",
+    "static, the fields of a signed feed's file",
   "apps/desktop/src/main/windows-install.ts:WINDOWS_INSTALLER_ARGUMENTS":
     "static, the three arguments the Windows installer is started with",
   "apps/desktop/src/main/computer-inbox.ts:computerInbox>seen":

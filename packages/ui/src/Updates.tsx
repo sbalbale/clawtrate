@@ -41,6 +41,7 @@ import {
   handoffLocked,
   restartCapability,
   refusalLine,
+  LINUX_INSTALL_STEPS,
   WINDOWS_INSTALL_STEPS,
   attemptLine,
   inspectionFailure,
@@ -85,6 +86,7 @@ const MERELY_UNAVAILABLE: readonly string[] = [
   "windows-install-pending-trial",
   "no-installer-path",
   "windows-folder-quote",
+  "linux-package",
 ];
 export function showUpdateFooter(s: DesktopUpdateSnapshot | null, pending = s?.pendingTrack) {
   if (!s || pending || !sourceFor(s)) return false;
@@ -120,10 +122,19 @@ function registrationFailed({ install }: DesktopUpdateSnapshot) {
   );
 }
 
-function windowsInstaller(s: DesktopUpdateSnapshot, pending: UpdateTrack | null) {
-  if (s.install.kind === "unavailable-in-this-build" && s.install.reason === "windows-all-users")
+/**
+ * The row that sends the person to the download page: a Windows copy installed for everyone, a
+ * Windows check that couldn't read how it's installed, and a Linux copy with an update offered.
+ */
+function installYourself(s: DesktopUpdateSnapshot, pending: UpdateTrack | null) {
+  const { install, state } = s;
+  if (install.kind === "unavailable-in-this-build" && install.reason === "windows-all-users")
     return "everyone";
-  return !pending && s.state.kind === "offered" && registrationFailed(s) ? "retry" : null;
+  if (pending || state.kind !== "offered") return null;
+  if (registrationFailed(s)) return "retry";
+  return install.kind === "unavailable-in-this-build" && install.reason === "linux-package"
+    ? "linux"
+    : null;
 }
 
 /**
@@ -135,7 +146,7 @@ export function shownUpdateAction(
   pending: UpdateTrack | null,
 ): UpdateAction | null {
   if (!s) return null;
-  if (windowsInstaller(s, pending) && s.state.kind !== "nothing-newer") return "Open download page";
+  if (installYourself(s, pending) && s.state.kind !== "nothing-newer") return "Open download page";
   const move = misplacedLines(s.install)?.button;
   if (move) return move;
   const { action } = updateRow(s, pending);
@@ -771,7 +782,7 @@ export function Updates({
   const downloading = !pending && state.kind === "downloading" && state.received < state.expected;
   const notice = preferenceLine(s);
   const capability = restartCapability(s);
-  const installer = windowsInstaller(s, pending);
+  const installer = installYourself(s, pending);
   const unavailable =
     installer === "retry"
       ? "Clawtrate couldn't check how it's installed on this PC, so it can't download the update yet."
@@ -949,12 +960,14 @@ export function Updates({
                   ? "Installed for everyone on this PC"
                   : "Install the update yourself"}
               </span>
-              <small className="sp-line">{WINDOWS_INSTALL_STEPS}</small>
+              <small className="sp-line">
+                {installer === "linux" ? LINUX_INSTALL_STEPS : WINDOWS_INSTALL_STEPS}
+              </small>
             </span>
             <a
               className="button"
               data-variant={state.kind === "nothing-newer" ? undefined : "primary"}
-              href="https://clawtrate.dev/download/windows/"
+              href={`https://clawtrate.dev/download/${installer === "linux" ? "linux" : "windows"}/`}
               target="_blank"
               rel="noreferrer noopener"
             >

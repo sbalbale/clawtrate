@@ -25,6 +25,7 @@ export function downloadBlocked(install: DesktopUpdateSnapshot["install"]) {
       install.reason === "windows-folder-quote" ||
       install.reason === "mac-translocated" ||
       install.reason === "mac-translocated-finder" ||
-      install.reason === "mac-in-applications")
+      install.reason === "mac-in-applications" ||
+      install.reason === "linux-package")
   );
 }

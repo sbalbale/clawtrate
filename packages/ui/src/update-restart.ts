@@ -16,6 +16,8 @@ const CANT_HERE = "Clawtrate can't update itself from where it is now.";
 const IN_APPLICATIONS = "Clawtrate is in Applications now.";
 export const WINDOWS_INSTALL_STEPS =
   "To update, download the new installer, quit Clawtrate, then run it.";
+export const LINUX_INSTALL_STEPS =
+  "To update, download the new package, quit Clawtrate, then install it.";
 const reasons: Record<Exclude<Reason, "no-verified-download">, string> = {
   "windows-install-pending-trial": "Restart to update on Windows is unavailable in this build.",
   "windows-all-users": WINDOWS_INSTALL_STEPS,
@@ -27,6 +29,7 @@ const reasons: Record<Exclude<Reason, "no-verified-download">, string> = {
   "mac-translocated": `${CANT_HERE} Move it to Applications.`,
   "mac-translocated-finder": `${CANT_HERE} Quit Clawtrate and drag it to Applications in Finder.`,
   "mac-in-applications": `${IN_APPLICATIONS} Quit and open it again to finish.`,
+  "linux-package": "On Linux, Clawtrate can't install updates itself.",
   "artifact-changed": "Couldn't verify the saved update again.",
   "mac-designated-requirement": "The update doesn't meet this app's macOS signing requirement.",
   "inspection-failed": "Couldn't finish checking the downloaded update.",
