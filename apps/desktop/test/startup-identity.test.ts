@@ -2946,20 +2946,31 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
   const turn = () => new Promise((resolve) => setImmediate(resolve));
   const LINUX = { buttons: ["Quit and stop", "Cancel"], defaultId: 1, cancelId: 1 };
 
+  /** The quit's question stays until `answer`, on the window or alone, its options last. */
+  function standing() {
+    const asked = { answer: (_response: number) => {} };
+    recorded.sheet.mockImplementation((...args: unknown[]) => {
+      const { signal, cancelId } = args.at(-1) as MessageBoxOptions;
+      return new Promise((resolve) => {
+        asked.answer = (response) => resolve({ response });
+        // Taken away by the app, it ends as cancelled.
+        signal?.addEventListener("abort", () => asked.answer(cancelId!));
+      });
+    });
+    return {
+      async answer(response: number) {
+        asked.answer(response);
+        await turn();
+      },
+    };
+  }
+
   /** Otto works in the window in sight, and the person closed it: the quit's question stands there. */
   async function closed() {
     recorded.tasks = { a: [open] };
     const window = await startWith("linux", []);
     window.show();
-    let end!: (response: number) => void;
-    recorded.sheet.mockImplementation(
-      (_window, { signal, cancelId }) =>
-        new Promise((resolve) => {
-          end = (response) => resolve({ response });
-          // Taken away by the app, it ends as cancelled.
-          signal?.addEventListener("abort", () => end(cancelId!));
-        }),
-    );
+    const { answer } = standing();
     window.close();
     // The close is held for the quit it asked for, a turn later, which Electron begins with
     // `before-quit`.
@@ -2971,13 +2982,22 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
       window,
       expect.objectContaining({ message: "Otto is still working. Quit and stop it?", ...LINUX }),
     );
-    return {
-      window,
-      async answer(response: number) {
-        end(response);
-        await turn();
-      },
-    };
+    return { window, answer };
+  }
+
+  /** Otto works with the window minimized, and the person closed it: the question stands alone. */
+  async function closedMinimized(tasks: Task[] = [open]) {
+    recorded.tasks = { a: tasks };
+    const window = await startWith("linux", []);
+    window.minimized = true;
+    const { answer } = standing();
+    window.close();
+    await turn();
+    expect([window.closed, recorded.quits]).toEqual([false, 1]);
+    expect(quit()).toBe(true);
+    expect(recorded.sheet).toHaveBeenCalledOnce();
+    expect(recorded.sheet.mock.calls[0]).toHaveLength(1);
+    return { window, answer, options: recorded.sheet.mock.calls[0]![0] as MessageBoxOptions };
   }
 
   it("#6985: closing the window while a bot works keeps it up and asks there, and Cancel leaves the window and the run as they were", async () => {
@@ -3006,38 +3026,82 @@ describe("#6985: quitting on Linux, where closing the window quits", () => {
     expect(recorded.ask).not.toHaveBeenCalled();
   });
 
-  it("#6985: with the window out of sight the question holds the process, and Quit and stop is asked once", async () => {
-    recorded.tasks = { a: [open] };
-    recorded.ask.mockReturnValue(0);
-    const window = await startWith("linux", []);
-    window.minimized = true;
+  it("#6985: a close while the question stands leaves the window and the question there to be answered", async () => {
+    const { window, answer } = await closed();
     window.close();
     await turn();
     expect([window.closed, recorded.quits]).toEqual([false, 1]);
-    expect(quit()).toBe(true);
-    expect(recorded.ask).toHaveBeenCalledExactlyOnceWith(
+    await answer(1);
+    expect([window.closed, window.visible]).toEqual([false, true]);
+    expect(recorded.sheet).toHaveBeenCalledOnce();
+    expect(recorded.runtimeUse).not.toContain("engine.stop");
+  });
+
+  it("#6985: with the window out of sight the question stands alone and holds nothing, and Quit and stop is asked once", async () => {
+    const { window, answer, options } = await closedMinimized();
+    expect(options).toEqual(
       expect.objectContaining({ message: "Otto is still working. Quit and stop it?", ...LINUX }),
     );
+    await answer(0);
+    await vi.waitFor(() => expect(recorded.quits).toBe(2));
+    expect(quit()).toBe(true);
     await vi.waitFor(() => expect(recorded.runtimeUse).toContain("engine.stop"));
     await vi.waitFor(() => expect(quit()).toBe(false));
     window.close();
     expect(window.closed).toBe(true);
-    expect(recorded.ask).toHaveBeenCalledOnce();
-    expect(recorded.sheet).not.toHaveBeenCalled();
+    expect(recorded.sheet).toHaveBeenCalledOnce();
+    expect(recorded.ask).not.toHaveBeenCalled();
+  });
+
+  it("#6985: a shutdown takes a question that stands alone away, and the quit goes ahead without an answer", async () => {
+    const { options } = await closedMinimized();
+    expect(options.signal!.aborted).toBe(false);
+    emit("shutdown");
+    expect(options.signal!.aborted).toBe(true);
+    await vi.waitFor(() => expect(recorded.quits).toBe(2));
+    expect(quit()).toBe(true);
+    await vi.waitFor(() => expect(recorded.runtimeUse).toContain("engine.stop"));
+    expect(recorded.sheet).toHaveBeenCalledOnce();
+  });
+
+  it("#6985: a quit cancelled with no window left opens one, so the app is never running out of sight", async () => {
+    const { window, answer } = await closedMinimized();
+    // Its page gone, the window goes, and the quit that follows meets the question still there.
+    window.destroy();
+    expect(recorded.quits).toBe(2);
+    expect(quit()).toBe(true);
+    expect(recorded.windows).toHaveLength(2);
+    const opened = recorded.windows[1]!;
+    await answer(1);
+    expect(opened.closed).toBe(false);
+    expect(recorded.windows).toHaveLength(2);
+    expect(recorded.runtimeUse).not.toContain("engine.stop");
+  });
+
+  it("#6985: a window whose page has gone closes, and Cancel on the question that follows opens a new one", async () => {
+    recorded.tasks = { a: [open] };
+    const window = await startWith("linux", []);
+    window.show();
+    const { answer } = standing();
+    window.webContents.crashed = true;
+    window.close();
+    expect([window.closed, recorded.quits]).toEqual([true, 1]);
+    expect(quit()).toBe(true);
+    expect(recorded.sheet).toHaveBeenCalledOnce();
+    expect(recorded.sheet.mock.calls[0]).toHaveLength(1);
+    await answer(1);
+    expect(recorded.windows).toHaveLength(2);
+    expect(recorded.windows[1]!.closed).toBe(false);
+    expect(recorded.runtimeUse).not.toContain("engine.stop");
   });
 
   it("#6985: a bot waiting for approval is asked about too, and with no bot at work the window closes at once", async () => {
     const asking = { requestId: "r", kind: "approval", prompt: "p", createdAt: 1, live: true };
-    recorded.tasks = { a: [{ ...open, status: "waiting", asking } as Task] };
-    recorded.ask.mockReturnValue(1);
-    const window = await startWith("linux", []);
-    window.minimized = true;
-    window.close();
-    await turn();
-    expect(quit()).toBe(true);
-    expect(recorded.ask).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ message: "Otto is waiting for approval. Quit and stop it?" }),
-    );
+    const { window, answer, options } = await closedMinimized([
+      { ...open, status: "waiting", asking } as Task,
+    ]);
+    expect(options.message).toBe("Otto is waiting for approval. Quit and stop it?");
+    await answer(1);
     expect(window.closed).toBe(false);
     recorded.store!.update((state) => ({ ...state, tasksByBot: { a: [] } }));
     window.close();

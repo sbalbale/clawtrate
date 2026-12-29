@@ -227,7 +227,7 @@ export function quitAsker(app: {
     agreed = true;
     app.quit();
   };
-  return (update = false): "keep" | "stop" | "cancel" | undefined => {
+  const asker = (update = false): "keep" | "stop" | "cancel" | undefined => {
     if (agreed) return "stop";
     if (asking) return "cancel";
     const { own, background } = app.now();
@@ -245,6 +245,8 @@ export function quitAsker(app: {
     asking = false;
     return named(ask.dialog, shown);
   };
+  /** Whether a question it asked still stands. */
+  return Object.assign(asker, { asking: () => asking });
 }
 
 /** The menu's last line: what a quit does. */

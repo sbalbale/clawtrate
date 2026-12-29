@@ -689,9 +689,12 @@ function createWindow(hostReady?: Promise<void>): BrowserWindow {
   } else if (process.platform === "linux") {
     // Closing the window quits, as on Windows. One that would stop a bot at work is that quit, held
     // with the window still up, so its question stands there and Cancel leaves it as it was (#6985).
+    // A page that has gone closes, and the quit that follows asks with no window.
     win.on("close", (event) => {
-      if (quitting || endingSession || !started || !thisMac) return;
+      if (quitting || endingSession || !started || !thisMac || win.webContents.isCrashed()) return;
       if (process.env.CLAWTRATE_SCREENSHOT) return;
+      // A question already on the window stays there to be answered.
+      if (askQuit.asking()) return event.preventDefault();
       if (stoppedBotIds(thisMac.state).length === 0) return;
       event.preventDefault();
       // Never within the window's own close, which the quit would close again.
@@ -2534,8 +2537,9 @@ function openWindow(): void {
 
 /**
  * Shows a quit's question on the window in sight, where the chat behind it goes on (#6308). With no
- * window there it holds this process, as macOS has it, and so it does for an update's restart and
- * the move to Applications, which wait for the answer where they stand.
+ * window there it holds this process on a Mac, as macOS has it, and so it does for an update's
+ * restart and the move to Applications, which wait for the answer where they stand. On Linux it
+ * stands alone then (#6985).
  */
 function showQuit(question: QuitDialog, update: boolean): number | Promise<number> {
   const { stop, cancel, byDefault } = quitButtons(question);
@@ -2544,7 +2548,13 @@ function showQuit(question: QuitDialog, update: boolean): number | Promise<numbe
   const options = { ...question, defaultId: byDefault, cancelId: cancel };
   const open = window && !window.isDestroyed() && !putAway ? window : null;
   const over = open?.isVisible() && !open.isMinimized() ? open : null;
-  if (update || !over) return dialog.showMessageBoxSync(options);
+  if (update || (!over && process.platform === "darwin")) return dialog.showMessageBoxSync(options);
+  // On Linux one with no window in sight stands alone, and goes as a shutdown or a signal to quit
+  // comes, which a question that held the process would keep waiting.
+  if (!over)
+    return dialog
+      .showMessageBox({ ...options, signal: goes.signal })
+      .then(({ response }) => (endingSession ? stop : response));
   // Quit from the Dock or the menu bar, another app may be in front of it.
   app.focus({ steal: true });
   over.focus();
@@ -2595,6 +2605,8 @@ function stayOpen(choice: "keep" | "cancel"): void {
   // Stop can request a quit after the last window has already closed. No close
   // event remains to show local work, and the temporary item has gone.
   if (window && !putAway) return;
+  // Linux has nothing else that keeps the app in sight: a window opens.
+  if (process.platform === "linux") return openWindow();
   if (choice === "keep") refreshMenuBar?.();
   if (!menuItem.present) void app.dock?.show();
 }
