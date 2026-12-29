@@ -96,13 +96,15 @@ export function safeStorageBox(safeStorage: SafeStorageLike, platform: string): 
     },
     async encrypt(text) {
       if (!keyring()) throw refused();
-      const sealed = await safeStorage.encryptStringAsync(text);
-      if (!byKeyring(sealed)) {
-        // The keyring stopped answering: Settings › Computers says so, as after an ask.
+      // The keyring stopped answering, by a seal without its tag or by no seal at all: Settings ›
+      // Computers says so, as after an ask, and the next ask tries the keyring again.
+      const gone = () => {
         sealing = false;
         answered(false);
-        throw refused();
-      }
+        return refused();
+      };
+      const sealed = await safeStorage.encryptStringAsync(text).catch(() => null);
+      if (sealed === null || !byKeyring(sealed)) throw gone();
       // Sealed under the keyring's key: the keyring answers, also after an ask that failed.
       sealing = true;
       answered(true);

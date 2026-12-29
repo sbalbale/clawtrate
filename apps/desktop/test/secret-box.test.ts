@@ -278,6 +278,25 @@ describe("the Keychain through safeStorage", () => {
     expect(storage.asked).toEqual([]);
   });
 
+  it("#6985: on Linux a seal that fails outright marks the keyring gone, as an untagged one does, so Computers says so at once", async () => {
+    const storage = linuxSafeStorage("gnome_libsecret");
+    const box = safeStorageBox(storage, "linux");
+    const told: boolean[] = [];
+    box.follow(() => told.push(box.noKeyring()));
+    expect(await askKeyringAtLaunch(box, "linux")).toBe(true);
+    expect(box.noKeyring()).toBe(false);
+    // The keyring goes away: Chromium's seal rejects instead of coming back.
+    storage.encryptStringAsync = async () => {
+      throw new Error("The keyring went away.");
+    };
+    await expect(box.encrypt("record")).rejects.toThrow("Only a keyring seals here.");
+    expect(box.noKeyring()).toBe(true);
+    expect(told).toEqual([true]);
+    // The next ask tries the keyring again, and finds none.
+    expect(await box.available()).toBe(false);
+    expect(told).toEqual([true]);
+  });
+
   it("#6985: development and automated Linux launches keep Chromium's key off the keyring with --password-store=basic, a person's own passes nothing", () => {
     expect(PASSWORD_STORE_SWITCH).toBe("password-store");
     const launch = (platform: NodeJS.Platform, packaged: boolean, env: NodeJS.ProcessEnv) =>
