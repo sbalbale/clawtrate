@@ -1800,6 +1800,68 @@ describe("#6985: a person's own launch on Linux", () => {
       expect(readFileSync(file).subarray(0, 3).toString()).toBe("v11");
   });
 
+  it.each(["untagged", "rejected"] as const)(
+    "#6985: a keyring that goes away during a save (its seal %s) ends as one away from the start: the computer is paired for this run, Computers says so, and the file is as it was",
+    async (how) => {
+      const local = await thisMac();
+      const storage = linuxSafeStorage();
+      const kept = linuxProfile(storage);
+      const alder = await computerWith("Alder");
+      const birch = await computerWith("Birch");
+      // No views kept here, so the pairing's own write is the first to meet the keyring gone.
+      const start = () =>
+        host(
+          local,
+          kept,
+          nowhere,
+          undefined,
+          kept.box,
+          savedViews(kept.views, null),
+          undefined,
+          undefined,
+          undefined,
+          kept.box,
+        );
+      const first = await start();
+      expect(await first.connect(await alder.link())).toEqual({ kind: "connected" });
+      const a = first.client.state.botHomeId!;
+      expect(first.client.state.noKeyring).toBeUndefined();
+      const listed = readFileSync(kept.computer);
+      expect(listed.subarray(0, 3).toString()).toBe("v11");
+
+      // The keyring goes away after it answered: Chromium seals under its fixed password, or
+      // rejects the seal outright.
+      const sealing = storage.encryptStringAsync;
+      if (how === "untagged") storage.keyring = false;
+      else
+        storage.encryptStringAsync = async () => {
+          storage.asked.push("encrypt");
+          throw new Error("The keyring went away.");
+        };
+      expect(await first.connect(await birch.link())).toEqual({ kind: "connected" });
+      const b = first.client.state.botHomeId!;
+      await until(first.client.store, (state) => state.noKeyring === true);
+      expect(homeIds(first)).toEqual(expect.arrayContaining([a, b]));
+      // Nothing sealed by the fixed password: the file is as it was.
+      expect(readFileSync(kept.computer).equals(listed)).toBe(true);
+      await first.close();
+      expect(readFileSync(kept.computer).equals(listed)).toBe(true);
+      // Birch still lets that session in: it was paired, not rolled back.
+      expect(await birch.devices()).toHaveLength(1);
+
+      // The keyring back at the next launch: Alder is kept, Birch lasted only for that run.
+      storage.keyring = true;
+      storage.encryptStringAsync = sealing;
+      const again = await start();
+      await until(again.client.store, (state) =>
+        state.botHomes?.some((home) => home.id === a && home.connected),
+      );
+      expect(homeIds(again)).not.toContain(b);
+      expect(again.client.state.noKeyring).toBeUndefined();
+      await again.close();
+    },
+  );
+
   it.each([
     ["basic_text", true],
     ["gnome_libsecret", false],
