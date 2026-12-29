@@ -103,8 +103,12 @@ export interface PiStarted {
 
 /** Words sent into a running turn, until pi takes them or the turn ends. */
 interface Steer {
-  /** pi said it queued them. */
+  /** pi holds them: it answered that it queued them, or its queue showed them. */
   queued: boolean;
+  /** pi's queue showed them. */
+  shown: boolean;
+  /** Says once that pi has the words. */
+  readonly written: () => void;
   readonly resolve: () => void;
   readonly reject: (error: Error) => void;
 }
@@ -473,7 +477,13 @@ export class PiSession implements AgentSession {
     const { message, images } = this.#prompt(input);
     this.#input.beforeActing?.();
     return new Promise<void>((resolve, reject) => {
-      const steer: Steer = { queued: false, resolve, reject };
+      let told = false;
+      const written = () => {
+        if (told) return;
+        told = true;
+        input.written?.();
+      };
+      const steer: Steer = { queued: false, shown: false, written, resolve, reject };
       turn.steers.push(steer);
       const drop = () => {
         const at = turn.steers.indexOf(steer);
@@ -493,7 +503,7 @@ export class PiSession implements AgentSession {
         const disposition = isRecord(data) ? data.disposition : undefined;
         if (disposition === "queued") {
           steer.queued = true;
-          return input.written?.();
+          return written();
         }
         // The run had settled as they went: they began a run of their own, which is stopped,
         // whether or not the turn's end came first. It is theirs alone: pi runs one run at a time
@@ -591,16 +601,29 @@ export class PiSession implements AgentSession {
     this.#emit({ ...this.#state, status: "closed" });
   }
 
-  /** Aborts the run as the session closes, and resolves once pi answers that abort. */
+  /**
+   * Aborts the run as the session closes, and resolves once pi answers that abort or ends. The
+   * process is ended `LEAVE_MS` after the close whether or not pi has answered by then.
+   */
   #abortBeforeLeaving(): Promise<void> {
     const { transport } = this.#process;
     const id = "clawtrate-close";
     const answered = new Promise<void>((resolve) => {
-      const off = transport.onFrame((frame) => {
-        if (!isRecord(frame) || frame.type !== "response" || frame.id !== id) return;
-        off();
+      let offs: (() => unknown)[] = [];
+      let ended = false;
+      const done = () => {
+        ended = true;
+        for (const off of offs) off();
         resolve();
-      });
+      };
+      offs = [
+        transport.onFrame((frame) => {
+          if (isRecord(frame) && frame.type === "response" && frame.id === id) done();
+        }),
+        transport.onExit(done),
+      ];
+      // pi had already ended: its exit was said at once, before there was anything to take off.
+      if (ended) for (const off of offs) off();
     });
     try {
       transport.send({ id: "clawtrate-close-queue", type: "clear_queue" });
@@ -648,14 +671,26 @@ export class PiSession implements AgentSession {
     return { outcome: "finished" };
   }
 
-  /** pi's queue of words sent into its run, whole: what left it was taken, in the order it came. */
+  /**
+   * pi's queue of words sent into its run, whole. pi says it after each change, one at a time, and
+   * before it answers the words that changed it: a longer queue holds the next words sent, and a
+   * shorter one took the first it held, in the order they came.
+   */
   #queueUpdate(turn: Turn, frame: Readonly<Record<string, unknown>>) {
     if (!Array.isArray(frame.steering)) return;
-    const queued = turn.steers.filter((steer) => steer.queued);
-    let taken = queued.length - frame.steering.length;
-    for (const steer of queued) {
-      if (taken <= 0) break;
-      taken -= 1;
+    const shown = turn.steers.filter((steer) => steer.shown);
+    let change = frame.steering.length - shown.length;
+    for (const steer of turn.steers) {
+      if (change <= 0) break;
+      if (steer.shown) continue;
+      change -= 1;
+      steer.shown = true;
+      steer.queued = true;
+      steer.written();
+    }
+    for (const steer of shown) {
+      if (change >= 0) break;
+      change += 1;
       turn.steers.splice(turn.steers.indexOf(steer), 1);
       steer.resolve();
     }

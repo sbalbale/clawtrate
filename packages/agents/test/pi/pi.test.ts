@@ -935,7 +935,10 @@ class ScriptedPi {
       },
     },
     stop: () => this.exit({ status: "cancelled" }),
-    leave: () => this.exit({ status: "success" }),
+    leave: (done) => {
+      this.left = done;
+      this.exit({ status: "success" });
+    },
   };
 
   /** Writes `frames` in one read. */
@@ -956,6 +959,9 @@ class ScriptedPi {
   count(type: string): number {
     return this.sent.filter((command) => command.type === type).length;
   }
+
+  /** What the session waited on as it let pi go. */
+  left: Promise<unknown> | undefined;
 
   exit(exit: ProgramExit): void {
     if (this.#exited) return;
@@ -1025,6 +1031,43 @@ describe("#6986: a pi session on a scripted pi", () => {
     await stopping;
     expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
     await expect(dropped).rejects.toThrow("pi's run ended before it took the words");
+  });
+
+  it("#6986: a close during a run that pi ends before answering its abort waits no longer", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    await session.close();
+    expect(pi.last("abort")).toMatchObject({ id: "clawtrate-close" });
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
+    let waited = true;
+    void pi.left?.then(() => {
+      waited = false;
+    });
+    await flush();
+    expect(pi.left).toBeDefined();
+    expect(waited).toBe(false);
+  });
+
+  it("#6986: words pi took are taken though it has not yet answered words sent after them", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    let firstTaken = false;
+    const first = session.steerTurn({ text: "one" }).then(() => {
+      firstTaken = true;
+    });
+    pi.write({ type: "queue_update", steering: ["one"], followUp: [] });
+    pi.answer(pi.last("prompt"), { disposition: "queued" });
+    await flush();
+    const second = session.steerTurn({ text: "two" });
+    pi.write({ type: "queue_update", steering: ["one", "two"], followUp: [] });
+    pi.write({ type: "queue_update", steering: ["two"], followUp: [] });
+    await first;
+    expect(firstTaken).toBe(true);
+    pi.answer(pi.last("prompt"), { disposition: "queued" });
+    pi.write({ type: "queue_update", steering: [], followUp: [] });
+    await second;
+    pi.write({ type: "agent_settled", aborted: false });
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
   });
 
   it("#6986: words that came as the run settled begin no run that is left running", async () => {
