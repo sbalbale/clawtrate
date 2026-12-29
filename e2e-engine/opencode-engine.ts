@@ -3,8 +3,8 @@
 // which no released build offers yet, with every known agent, through the development switch,
 // turned off again when it closes. Its agents are scripted: Claude Code and Codex are installed and
 // signed in; the agent under check is as the check sets it (not on the computer, there and signed
-// out, there with only its own free models, or there and signed in), with two models, one its own default; the other ACP agents are not
-// on the computer.
+// out, there with only its own free models, or there and signed in), with two models, one its own default; the other agents are not
+// on the computer. pi, which isn't an ACP agent, has an engine of its own for its checks (`pi-engine.ts`).
 // Its programs are files on the engine's PATH that nothing runs, and nothing is fetched, installed
 // or signed in here: Set up's installer is a stand-in, after which the agent is there, signed out,
 // OpenCode with only its own free models, and a sign-in of Kiro or GitHub Copilot waits until the check says it is done (`set`).
