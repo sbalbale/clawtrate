@@ -46,8 +46,9 @@ describe("the Linux download page", () => {
     expect(text).toContain(
       "Give your bot a job. When you make it, choose the Linux computer under Machine on the Runs on step.",
     );
+    // A computer added over SSH makes a phone's code only through Tailscale there.
     expect(text).toContain(
-      "Use it on your iPhone. On the Linux computer's page in Settings → Computers, choose Make a code. Then tap Scan a setup code in Clawtrate on your iPhone.",
+      "Use it on your iPhone. This needs Tailscale, signed in on the Linux computer and your iPhone. On the Linux computer's page in Settings → Computers, choose Make a code. Then tap Scan a setup code in Clawtrate on your iPhone.",
     );
     expect(text).not.toMatch(/Download for Linux|Check the package|Ubuntu|Debian/);
     // The header's Download goes to the Mac page, as on the site's other pages, not back here.

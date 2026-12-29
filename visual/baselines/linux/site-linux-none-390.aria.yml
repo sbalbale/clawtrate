@@ -17,6 +17,6 @@
         - /url: ../../integrations/#platforms
       - text: on the Linux computer. A bot there uses that computer's programs, files and sign-ins.
     - listitem: Give your bot a job. When you make it, choose the Linux computer under Machine on the Runs on step.
-    - listitem: Use it on your iPhone. On the Linux computer's page in Settings → Computers, choose Make a code. Then tap Scan a setup code in Clawtrate on your iPhone.
+    - listitem: Use it on your iPhone. This needs Tailscale, signed in on the Linux computer and your iPhone. On the Linux computer's page in Settings → Computers, choose Make a code. Then tap Scan a setup code in Clawtrate on your iPhone.
   - link "Read the guide":
     - /url: ../../docs/#other-machines
