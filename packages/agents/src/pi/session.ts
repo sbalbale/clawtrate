@@ -320,8 +320,14 @@ export class PiSession implements AgentSession {
       });
     const prompt = this.#prompt(forConversation(input, this.#resumed));
     // Words sent into the last turn are answered first, and a run they began too late is over.
-    await this.#lateWords();
+    const idle = await this.#lateWords();
     if (this.#turn !== turn) return;
+    // pi refuses a prompt while that run goes on, so it is ended with pi.
+    if (!idle) {
+      const message = `${PI_NAME} didn't stop a run it began by itself`;
+      this.#end(turn, { failure: { kind: "other", message } });
+      return void (await this.close());
+    }
     // What a stopped turn sent to be set is read back first, so the model pi says is its own.
     await this.#choosing;
     if (this.#turn !== turn) return;
@@ -363,15 +369,19 @@ export class PiSession implements AgentSession {
 
   /**
    * Resolves once pi has answered the words sent into the last turn, or `LATE_WORDS_WAIT_MS` has
-   * passed, and once any run they began after it ended is over, or `CANCEL_WAIT_MS` has.
+   * passed, and once any run they began after it ended is over, or `CANCEL_WAIT_MS` has. False
+   * when that run is still going then.
    */
-  async #lateWords(): Promise<void> {
+  async #lateWords(): Promise<boolean> {
     if (this.#unanswered.size > 0) {
       const answered = Promise.allSettled([...this.#unanswered]);
       await Promise.race([answered, this.#clock.sleep(LATE_WORDS_WAIT_MS)]);
     }
-    if (this.#stray !== undefined)
-      await Promise.race([this.#stray, this.#clock.sleep(CANCEL_WAIT_MS)]);
+    if (this.#stray === undefined) return true;
+    return Promise.race([
+      this.#stray.then(() => true),
+      this.#clock.sleep(CANCEL_WAIT_MS).then(() => false),
+    ]);
   }
 
   /**
@@ -761,9 +771,12 @@ export class PiSession implements AgentSession {
     if (this.#turn !== turn) return;
     turn.begin(false);
     this.#turn = null;
-    for (const event of turn.events.finish()) this.#emit(event);
-    for (const event of this.#open.settle(turn.id)) this.#emit(event);
     const finished = "outcome" in ending && ending.outcome === "finished";
+    // A run that finished closes what it was saying. Any other end leaves it to be settled as
+    // unfinished: a reply cut off by a stop, a failure or pi's end is not shown as whole.
+    const closed = turn.events.finish();
+    if (finished) for (const event of closed) this.#emit(event);
+    for (const event of this.#open.settle(turn.id)) this.#emit(event);
     // Words pi still holds are taken out, so no later run of its own gets them.
     const held = turn.steers.some((steer) => steer.queued);
     if (held && !finished && !turn.stopping && !this.#notReady)

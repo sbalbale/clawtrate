@@ -979,9 +979,10 @@ describe("#6986: a pi session on a scripted pi", () => {
       sessionId: "conv-1",
       messageCount: 0,
     });
+    const clock = new ManualClock();
     const adapter = new PiAdapter({
       start: () => pi.process,
-      clock: new ManualClock(),
+      clock,
       newId: () => "conv-1",
     });
     const session = await adapter.openSession({
@@ -991,7 +992,7 @@ describe("#6986: a pi session on a scripted pi", () => {
     });
     const heard = new Heard(session);
     await session.startTurn({ turnId: "t1", text: "hello", files: [] });
-    return { pi, session, heard };
+    return { pi, session, heard, clock };
   }
 
   it("#6986: a prompt's answer and its whole run read at once end the turn", async () => {
@@ -1031,6 +1032,33 @@ describe("#6986: a pi session on a scripted pi", () => {
     await stopping;
     expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
     await expect(dropped).rejects.toThrow("pi's run ended before it took the words");
+  });
+
+  it("#6986: a reply cut off by a stop is shown unfinished, and its thinking interrupted", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    pi.write(
+      { type: "agent_start" },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "Hmm" },
+      },
+      {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "The first half" },
+      },
+    );
+    const stopping = session.interruptTurn();
+    pi.answer(pi.last("abort"));
+    pi.write({ type: "agent_settled", aborted: true });
+    await stopping;
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
+    expect(of(heard, "message", "t1").at(-1)).toMatchObject({
+      text: "The first half",
+      streaming: false,
+      unfinished: true,
+    });
+    expect(heard.of("work_item").at(-1)).toMatchObject({ status: "interrupted" });
   });
 
   it("#6986: a close during a run that pi ends before answering its abort waits no longer", async () => {
@@ -1089,6 +1117,27 @@ describe("#6986: a pi session on a scripted pi", () => {
     await next;
     expect(pi.count("prompt")).toBe(3);
     expect(pi.last("prompt")).toMatchObject({ message: "again" });
+  });
+
+  it("#6986: a run begun by words that came too late that pi won't stop fails the next turn, and ends pi", async () => {
+    const { pi, session, heard, clock } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    const late = session.steerTurn({ text: "too late" });
+    const words = pi.last("prompt");
+    pi.write({ type: "agent_settled", aborted: false });
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
+    await expect(late).rejects.toBeInstanceOf(UnansweredError);
+    pi.answer(words, { disposition: "started" });
+    const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
+    await flush();
+    clock.pass(CANCEL_WAIT_MS);
+    await next;
+    expect(await heard.ended("t2")).toMatchObject({
+      outcome: "failed",
+      failure: { kind: "other", message: "pi didn't stop a run it began by itself" },
+    });
+    expect(pi.count("prompt")).toBe(2);
+    expect(heard.of("session").at(-1)).toMatchObject({ status: "closed" });
   });
 
   it("#6986: a turn stopped while pi was being set to its model leaves the next on the model it asks for", async () => {

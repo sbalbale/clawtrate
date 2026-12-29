@@ -33,7 +33,8 @@ export const PI_TOOLS_NOT_ADDED = "the engine's tool server could not be added";
  * registers the engine's tool server under the engine's name for this run, its tools declared to
  * the model as pi's own are (`direct`), each call given a day, as a person's answer can take that
  * long. The address and the key are taken out of pi's environment as it loads, before pi runs any
- * command, so none inherits them.
+ * command, so none inherits them. The environment pi started with still holds them, for this
+ * account to read (`/proc` on Linux), as Codex's does.
  */
 export const PI_TOOLS_EXTENSION = `// Clawtrate's tools for one run of pi. Written by Clawtrate for this run, and removed when it ends.
 export default function clawtrateTools(pi) {
