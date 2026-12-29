@@ -666,7 +666,7 @@ export class AcpAdapter implements AgentAdapter {
           ? await this.#signedInByLoad(program, input, host)
           : await signInSaid();
         if (agent.sessionModels !== undefined)
-          return await this.#lookInSession(program, input, host, signedIn, asked);
+          return await this.#lookInSession(program, input, host, signedIn, version);
         const listing = agent.modelList;
         /** Its models, listed once a look needs them. */
         let models: readonly AgentModel[] | undefined;
@@ -768,7 +768,7 @@ export class AcpAdapter implements AgentAdapter {
    * its own run said, else as a session it opens says, refused for want of a sign-in or not; then,
    * when `readModels` says so, the models that session lists, its current one marked as its own.
    * A session that could not open, or listed nothing usable, could not be looked at. `version`: the
-   * one this look just read, not read again.
+   * one this look goes by, read just now or kept of the same file, not read again.
    */
   async #lookInSession(
     program: string,

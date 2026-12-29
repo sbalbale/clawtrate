@@ -485,6 +485,14 @@ describe("Antigravity's stand-in program, run for real", () => {
     expect(status.onStderr).toBeTypeOf("function");
   });
 
+  it("#6989: a second look at the same program goes by the version it kept, and asks for it no more", async () => {
+    const { env, starts } = onFake();
+    const adapter = onProgram();
+    const first = await adapter.look(lookOf(env));
+    expect(await adapter.look(lookOf(env))).toEqual(first);
+    expect(starts()).toEqual(["--version", "login --status", "acp", "login --status", "acp"]);
+  });
+
   it("#6989: a look that keeps the list it has opens no session", async () => {
     const { env, starts } = onFake();
     const asked: unknown[] = [];
