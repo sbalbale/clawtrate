@@ -8,6 +8,7 @@ export const NATIVE_JOBS = {
   "macos-package": ["macos-package"],
   windows: ["windows", "windows-probe"],
   "windows-package": ["windows-package"],
+  linux: ["linux"],
   engine: ["engine-package (linux-x64)", "engine-package (linux-arm64)"],
 } as const;
 const shards = (id: string, length: number) => Array.from({ length }, (_, i) => `${id} (${i + 1})`);
