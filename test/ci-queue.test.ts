@@ -20,6 +20,7 @@ const engineJobs = [
   "macos-package",
   "windows",
   "windows-package",
+  "linux-launch",
   "engine",
   "older",
   "test",
@@ -73,6 +74,7 @@ it("#2761: main distinguishes full and filtered visual suites from single specs"
   expect(candidates(["e2e-packaged/console-close.spec.ts"])).toEqual([
     "macos-package",
     "windows-package",
+    "linux-launch",
     "repository",
     "lint",
   ]);

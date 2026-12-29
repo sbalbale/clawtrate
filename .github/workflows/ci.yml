@@ -67,6 +67,7 @@ jobs:
       engine: ${{ steps.plan.outputs.engine }}
       windows: ${{ steps.plan.outputs.windows }}
       windows-package: ${{ steps.plan.outputs.windows-package }}
+      linux-launch: ${{ steps.plan.outputs.linux-launch }}
       keychain: ${{ steps.plan.outputs.keychain }}
     steps:
       # A PR checks out its merge commit. Two levels include the base we
@@ -789,6 +790,47 @@ jobs:
           path: test-results/
           retention-days: 3
 
+  # The launch check on Linux, on the unpacked app `pnpm check:packaged` builds for it, with an X
+  # server and a session bus of the run's own. That app's chrome-sandbox is not root's, and the
+  # runner's AppArmor lets no program without a profile of its own make user namespaces, so
+  # Chromium would find no sandbox and stop: this runner, discarded afterwards, lets programs make
+  # them. The app never runs without its sandbox.
+  linux-launch:
+    needs: changes
+    if: needs.changes.outputs.linux-launch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - *pnpm
+      - *node
+      - *install
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
+      - name: An X server, and the tools that read its windows
+        run: |
+          if command -v xvfb-run && command -v xprop && command -v xwininfo; then exit 0; fi
+          # A slow package mirror can hold the job for minutes, as in install-browser.sh.
+          printf '%s\n' \
+            'Acquire::Retries "1";' \
+            'Acquire::http::Timeout "15";' \
+            'Acquire::https::Timeout "15";' \
+            | sudo tee /etc/apt/apt.conf.d/80-ci-fetch > /dev/null
+          timeout --kill-after=10 150 sudo apt-get update
+          timeout --kill-after=10 150 sudo apt-get install --yes --no-install-recommends xvfb x11-utils
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: dbus-run-session -- xvfb-run -a pnpm check:packaged
+        timeout-minutes: 20
+      # What a failed check saw: Playwright's error context for each failed test.
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-packaged-results
+          path: test-results/
+          retention-days: 3
+
   # The packaged Keychain check (docs/development/packaging.md), by hand only: it needs a default
   # login keychain no person uses, so the job makes one on a runner that is discarded afterwards.
   keychain:
@@ -849,6 +891,7 @@ jobs:
         windows,
         windows-probe,
         windows-package,
+        linux-launch,
         keychain,
       ]
     if: always()

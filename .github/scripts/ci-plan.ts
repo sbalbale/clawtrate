@@ -32,6 +32,7 @@ export const SWITCHES = {
   windows: "windows",
   "windows-probe": "windows",
   "windows-package": "windows-package",
+  "linux-launch": "linux-launch",
   keychain: "keychain",
 } as const;
 
@@ -157,6 +158,9 @@ export const MACOS_PACKAGE_PATHS = [
   "e2e-engine/handed.ts",
 ];
 
+// The Linux launch job runs the same launch check, on an app the check builds itself.
+export const LINUX_LAUNCH_PATHS = [...MACOS_PACKAGE_PATHS];
+
 const DESKTOP_TEST_PATHS = [
   "vitest.config.ts",
   "playwright.updates.config.ts",
@@ -236,6 +240,7 @@ export const WINDOWS_PATHS = [
   ...WINDOWS_SHARED,
   ...DESKTOP_TEST_PATHS,
   "e2e-packaged/global-setup.ts",
+  "e2e-packaged/linux.ts",
   "e2e-packaged/overlay-diagnostics.ts",
   // The machine and the app that stream-forward.windows.test.ts connects.
   "apps/desktop/test/machines/engine-box.ts",
@@ -599,6 +604,7 @@ const windowsInput = jobInputs(WINDOWS_PATHS);
 /** The windows job runs every test file with this name, whole. Adding one changes no list. */
 const inWindows = (path: string) => path.endsWith(".windows.test.ts") || windowsInput(path);
 const inWindowsPackage = jobInputs(WINDOWS_PACKAGE_PATHS);
+const inLinuxLaunch = jobInputs(LINUX_LAUNCH_PATHS);
 const inEngine = jobInputs(ENGINE_PATHS);
 const inOlderClients = jobInputs(OLDER_CLIENT_PATHS);
 const inMobile = anyOf(MOBILE_PATHS);
@@ -976,6 +982,7 @@ export function plan(run: Run): Decision {
   );
   set("windows", code.find(inWindows));
   set("windows-package", code.find(inWindowsPackage));
+  set("linux-launch", code.find(inLinuxLaunch));
   set("visual", code.find(needsVisual));
   return decided;
 }
