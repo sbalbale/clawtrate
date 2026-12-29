@@ -5,10 +5,11 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveSetupLaunch } from "../src/setup/sandbox.ts";
 import { mustSandbox, SANDBOX_MARKERS, SANDBOX_SWITCHES } from "../src/setup/world.ts";
 import {
+  askKeyringAtLaunch,
   keychainCheckName,
   KEYCHAIN_CHECK_SIGNALS,
   LINUX_KEYRINGS,
@@ -220,6 +221,40 @@ describe("the Keychain through safeStorage", () => {
       expect(await other.available(), platform).toBe(false);
       expect(other.noKeyring(), platform).toBe(false);
     }
+  });
+
+  it("#6985: on Linux the app asks the keyring as it starts, so Computers says before anything is added that nothing is kept, and a seal that comes back untagged says so too", async () => {
+    // No keyring answers: known at launch, before any computer is added.
+    const away = linuxSafeStorage("gnome_libsecret", false);
+    const box = safeStorageBox(away, "linux");
+    const told: boolean[] = [];
+    box.follow(() => told.push(box.noKeyring()));
+    expect(await askKeyringAtLaunch(box, "linux")).toBe(false);
+    expect(box.noKeyring()).toBe(true);
+    expect(told).toEqual([true]);
+
+    // A keyring that answered is asked once a run, since Chromium keeps one key for the run.
+    const answering = linuxSafeStorage("gnome_libsecret");
+    const kept = safeStorageBox(answering, "linux");
+    kept.follow(() => told.push(kept.noKeyring()));
+    expect(await askKeyringAtLaunch(kept, "linux")).toBe(true);
+    expect(await kept.available()).toBe(true);
+    expect(answering.asked).toEqual(["available", "encrypt"]);
+    // A seal that comes back under the fixed password: refused, and Computers says so at once.
+    Object.assign(answering, linuxSafeStorage("gnome_libsecret", false), {
+      asked: answering.asked,
+    });
+    await expect(kept.encrypt("record")).rejects.toThrow();
+    expect(kept.noKeyring()).toBe(true);
+    expect(told).toEqual([true, true]);
+    expect(await kept.available()).toBe(false);
+
+    // Elsewhere nothing is asked at launch.
+    const mac = fakeSafeStorage(true);
+    const asked = vi.spyOn(mac, "isAsyncEncryptionAvailable");
+    for (const platform of ["darwin", "win32"])
+      expect(askKeyringAtLaunch(safeStorageBox(mac, platform), platform), platform).toBe(null);
+    expect(asked).not.toHaveBeenCalled();
   });
 
   it("#6985: development and automated Linux launches keep Chromium's key off the keyring with --password-store=basic, a person's own passes nothing", () => {

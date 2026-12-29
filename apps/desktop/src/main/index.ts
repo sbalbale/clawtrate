@@ -206,6 +206,7 @@ import {
   type SaveResult,
 } from "./save.ts";
 import {
+  askKeyringAtLaunch,
   keychainCheckName,
   KEYCHAIN_CHECK_SIGNALS,
   KEYCHAIN_CHECK_SWITCH,
@@ -1169,6 +1170,8 @@ async function startOnEngine(): Promise<boolean> {
       )
     : null;
   secureBox = box;
+  // Settings › Computers says, before anything is added, whether a keyring keeps it (Linux).
+  if (box !== null) void askKeyringAtLaunch(box, process.platform);
   if (box !== null && KEYCHAIN_CHECK) console.log(KEYCHAIN_CHECK_SIGNALS.box);
   const machines = sealedMachineStore(join(app.getPath("userData"), "machine"), box);
   const computers = sealedComputerStore(

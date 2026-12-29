@@ -80,17 +80,29 @@ export function safeStorageBox(safeStorage: SafeStorageLike, platform: string): 
     if (noKeyring() !== was) for (const told of followers) told();
     return yes;
   };
+  /**
+   * A probe came back under the keyring's tag. Chromium settles on one key for the whole run, so a
+   * keyring that answered isn't asked again; one that didn't is, though it answers only after a
+   * restart.
+   */
+  let sealing = false;
   return {
-    available: async () =>
-      answered(
-        keyring() &&
-          (await safeStorage.isAsyncEncryptionAvailable().catch(() => false)) &&
-          byKeyring(await safeStorage.encryptStringAsync(PROBE).catch(() => Buffer.alloc(0))),
-      ),
+    async available() {
+      if (!keyring()) return answered(false);
+      sealing ||=
+        (await safeStorage.isAsyncEncryptionAvailable().catch(() => false)) &&
+        byKeyring(await safeStorage.encryptStringAsync(PROBE).catch(() => Buffer.alloc(0)));
+      return answered(sealing);
+    },
     async encrypt(text) {
       if (!keyring()) throw refused();
       const sealed = await safeStorage.encryptStringAsync(text);
-      if (!byKeyring(sealed)) throw refused();
+      if (!byKeyring(sealed)) {
+        // The keyring stopped answering: Settings › Computers says so, as after an ask.
+        sealing = false;
+        answered(false);
+        throw refused();
+      }
       return sealed;
     },
     async decrypt(data) {
@@ -103,6 +115,14 @@ export function safeStorageBox(safeStorage: SafeStorageLike, platform: string): 
       return () => void followers.delete(told);
     },
   };
+}
+
+/**
+ * On Linux, asks the keyring once as the app starts, so Settings › Computers says whether it keeps
+ * the computers added before any is. A locked keyring shows its prompt then. Null elsewhere.
+ */
+export function askKeyringAtLaunch(box: SecretBox, platform: string): Promise<boolean> | null {
+  return platform === "linux" ? box.available().catch(() => false) : null;
 }
 
 /** The switch a packaged launch check passes to give the app a Keychain name of its own. */
