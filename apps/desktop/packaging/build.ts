@@ -99,8 +99,10 @@ export async function packageDesktop(
     console.error("The Linux app is packaged on Linux.");
     process.exit(1);
   }
-  // On Linux only the launch check's unpacked app is built so far.
-  if (target === "linux" && process.argv[3] !== "--check") {
+  // On Linux only the launch check's unpacked app is built so far. Its arguments are
+  // checked before anything is read, so a wrong command says so even before a build.
+  const [, , , mode, output] = process.argv;
+  if (target === "linux" && (mode !== "--check" || !output || !isAbsolute(output))) {
     console.error("usage: node packaging/build.ts linux --check <absolute folder>");
     process.exit(2);
   }
