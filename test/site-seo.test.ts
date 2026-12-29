@@ -48,6 +48,7 @@ describe("clawtrate.dev technical SEO metadata", () => {
     ["docs/index.html", "https://clawtrate.dev/docs/"],
     ["download/mac/index.html", "https://clawtrate.dev/download/mac/"],
     ["download/windows/index.html", "https://clawtrate.dev/download/windows/"],
+    ["download/linux/index.html", "https://clawtrate.dev/download/linux/"],
   ] as const;
 
   it.each(PAGES)(
@@ -120,6 +121,7 @@ describe("clawtrate.dev technical SEO metadata", () => {
     expect(locs).toEqual([
       "https://clawtrate.dev/",
       "https://clawtrate.dev/docs/",
+      "https://clawtrate.dev/download/linux/",
       "https://clawtrate.dev/download/mac/",
       "https://clawtrate.dev/download/windows/",
       "https://clawtrate.dev/integrations/",
