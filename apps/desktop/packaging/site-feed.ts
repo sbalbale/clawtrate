@@ -795,14 +795,46 @@ export interface LinuxBeta {
 }
 
 /**
+ * The names a Linux package may have: letters, digits, dots, plus signs, hyphens and underscores,
+ * not starting with a hyphen, ending in `.deb`. The page puts a name unquoted into the lines a
+ * person copies into Terminal, so a space, a quote or `$` there could run something else.
+ */
+const LINUX_PACKAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._+-]*\.deb$/;
+
+/**
+ * Why a beta's Linux packages can't go on the page, or null when they can: each name must be plain
+ * (`LINUX_PACKAGE_NAME`), each address the release's own download of that name, each digest 64
+ * lowercase hex digits and each size a whole number of bytes.
+ */
+function linuxBetaProblem(linux: LinuxBeta): string | null {
+  if (!/^v/.test(linux.tag) || !parseVersion(linux.tag.slice(1)))
+    return `${JSON.stringify(linux.tag)} is not a beta's tag`;
+  for (const architecture of LINUX_ARCHITECTURES) {
+    const { name, url, size, sha256 } = linux.packages[architecture];
+    if (!LINUX_PACKAGE_NAME.test(name))
+      return `the ${architecture} package's name ${JSON.stringify(name)} is not plain`;
+    if (url !== `${releaseFolder(linux.tag)}${name}`)
+      return `the ${architecture} package is not at ${releaseFolder(linux.tag)}${name}`;
+    if (!/^[0-9a-f]{64}$/.test(sha256))
+      return `the ${architecture} package's SHA-256 is not 64 lowercase hex digits`;
+    if (!Number.isSafeInteger(size) || size <= 0)
+      return `the ${architecture} package's size is not a number of bytes`;
+  }
+  return null;
+}
+
+/**
  * Fill the Linux download page with a beta's packages, as `fillWindowsPage` fills the Windows one.
  * Each part between `<!-- linux-package -->` and `<!-- /linux-package -->` names a package and
  * stays only when there is one; each part between `<!-- linux-none -->` and `<!-- /linux-none -->`
- * says there is no Linux build and what to use meanwhile, and stays only when there is none. No
- * beta carries a Linux package yet, so the assembly passes null.
+ * says there is no Linux build and what to use meanwhile, and stays only when there is none. It
+ * refuses a beta `linuxBetaProblem` names a problem with. No beta carries a Linux package yet, so
+ * the assembly passes null.
  */
 export function fillLinuxPage(html: string, linux: LinuxBeta | null): string {
   if (!linux) return keep("linux-none", drop("linux-package", html));
+  const problem = linuxBetaProblem(linux);
+  if (problem) throw new Error(`The Linux page can't offer ${linux.tag}: ${problem}.`);
   let page = keep("linux-package", drop("linux-none", html));
   // A value goes in as text: escaped, and by a function, since in a replacement string "$&" is a
   // pattern.

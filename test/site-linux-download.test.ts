@@ -24,13 +24,6 @@ const words = (html: string) =>
     .replace(/<\/?(?:a|b|code)\b[^>]*>/g, "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ");
-/** `text` with the entities that stand for markup characters read back. */
-const decoded = (text: string) =>
-  text.replace(
-    /&(amp|lt|gt|quot|#39|#95);/g,
-    (_, entity: string) =>
-      ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", "#95": "_" })[entity]!,
-  );
 
 describe("the Linux download page", () => {
   it("#6985: with no Linux build, says so plainly and how to keep your bots on a Linux computer meanwhile", () => {
@@ -142,20 +135,69 @@ describe("the Linux download page", () => {
     expect(text).not.toContain("Bots on a Linux computer");
   });
 
-  it("#6985: a package's name or address goes in as written", () => {
-    const odd = {
-      ...BETA.packages.amd64,
-      name: `Clawtrate-$&-$1-<x-odd>"'__CLAWTRATE_X__.deb`,
-      url: "https://github.com/sidebandstudio/clawtrate/releases/download/v0.3.0/a.deb?b=1&c=2",
-    };
-    const page = fillLinuxPage(TEMPLATE, { ...BETA, packages: { ...BETA.packages, amd64: odd } });
-    // Markup in a value is text, and a token in one is not left to fill.
-    expect(page).not.toMatch(/<x-odd>|__CLAWTRATE_/);
-    expect(page).toContain(
-      'href="https://github.com/sidebandstudio/clawtrate/releases/download/v0.3.0/a.deb?b=1&amp;c=2"',
-    );
-    expect(decoded(words(page))).toContain(`sudo apt install ./${odd.name}`);
-    expect(decoded(words(page))).toContain(`gh attestation verify ${odd.name} --repo`);
+  it("#6985: refuses a package whose name isn't plain, so a copied command runs only what it says", () => {
+    const withAmd64 = (change: Partial<LinuxBeta["packages"]["amd64"]>): LinuxBeta => ({
+      ...BETA,
+      packages: { ...BETA.packages, amd64: { ...BETA.packages.amd64, ...change } },
+    });
+    const folder = "https://github.com/sidebandstudio/clawtrate/releases/download/v0.3.0/";
+    for (const name of [
+      "Clawtrate 0.3.0.deb",
+      "Clawtrate-$(id).deb",
+      "Clawtrate-`id`.deb",
+      "Clawtrate-0.3.0;id.deb",
+      "Clawtrate-'0.3.0'.deb",
+      'Clawtrate-"0.3.0".deb',
+      "Clawtrate-0.3.0|id.deb",
+      "Clawtrate-0.3.0&id.deb",
+      "Clawtrate-<x>.deb",
+      "Clawtrate-*.deb",
+      "Clawtrate-0.3.0.deb\nid",
+      "../Clawtrate-0.3.0.deb",
+      "-Clawtrate-0.3.0.deb",
+      "Clawtrate-0.3.0.AppImage",
+      "",
+    ]) {
+      const beta = withAmd64({ name, url: `${folder}${name}` });
+      expect(() => fillLinuxPage(TEMPLATE, beta), name).toThrow(
+        `The Linux page can't offer v0.3.0: the amd64 package's name ${JSON.stringify(name)} is not plain.`,
+      );
+    }
+    // Plain names pass: the release's own, and one with a plus sign or an underscore.
+    for (const name of ["Clawtrate-0.3.0-linux-amd64.deb", "clawtrate_0.3.0+1_amd64.deb"])
+      expect(fillLinuxPage(TEMPLATE, withAmd64({ name, url: `${folder}${name}` }))).toContain(
+        `./${name}</span>`,
+      );
+  });
+
+  it("#6985: refuses a package that isn't the release's own download, or whose digest, size or tag is off", () => {
+    const { name } = BETA.packages.amd64;
+    const withAmd64 = (change: Partial<LinuxBeta["packages"]["amd64"]>): LinuxBeta => ({
+      ...BETA,
+      packages: { ...BETA.packages, amd64: { ...BETA.packages.amd64, ...change } },
+    });
+    const refused = (beta: LinuxBeta, why: string) =>
+      expect(() => fillLinuxPage(TEMPLATE, beta), why).toThrow(why);
+    for (const url of [
+      `https://example.com/releases/download/v0.3.0/${name}`,
+      `https://github.com/someone/clawtrate/releases/download/v0.3.0/${name}`,
+      `https://github.com/sidebandstudio/clawtrate/releases/download/v0.2.9/${name}`,
+      `http://github.com/sidebandstudio/clawtrate/releases/download/v0.3.0/${name}`,
+      `https://github.com/sidebandstudio/clawtrate/releases/download/v0.3.0/other.deb`,
+      `https://github.com/sidebandstudio/clawtrate/releases/download/v0.3.0/${name}?x=1`,
+    ])
+      refused(
+        withAmd64({ url }),
+        `the amd64 package is not at https://github.com/sidebandstudio/clawtrate/releases/download/v0.3.0/${name}.`,
+      );
+    for (const sha256 of ["A".repeat(64), "a".repeat(63), `${"a".repeat(63)}g`])
+      refused(withAmd64({ sha256 }), "the amd64 package's SHA-256 is not 64 lowercase hex digits.");
+    for (const size of [0, -1, 1.5, Number.NaN])
+      refused(withAmd64({ size }), "the amd64 package's size is not a number of bytes.");
+    for (const tag of ["0.3.0", "v0.3.0 x", "v$(id)"])
+      expect(() => fillLinuxPage(TEMPLATE, { ...BETA, tag }), tag).toThrow(
+        `${JSON.stringify(tag)} is not a beta's tag.`,
+      );
   });
 });
 
