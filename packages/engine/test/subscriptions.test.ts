@@ -587,10 +587,11 @@ describe("subscriptions in the record", () => {
       "Default",
       "Default",
       "Default",
+      "Default",
       "Work",
     ]);
-    expect(shell.subscriptions[5]).toMatchObject({ home, limits: null, out: null });
-    const subscriptionId = shell.subscriptions[5]!.id;
+    expect(shell.subscriptions[6]).toMatchObject({ home, limits: null, out: null });
+    const subscriptionId = shell.subscriptions[6]!.id;
 
     const confirm = { kind: "subscription.home.confirm", payload: { subscriptionId } };
     let n = 0;

@@ -131,6 +131,7 @@ describe("usage limits on the engine", () => {
       { seenAt: null },
       { seenAt: null },
       { seenAt: null },
+      { seenAt: null },
     ]);
     expect(limits.updatedAt).toBeNull();
   });

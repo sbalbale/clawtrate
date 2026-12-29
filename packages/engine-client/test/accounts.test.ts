@@ -514,7 +514,7 @@ describe("accounts on the engine", () => {
       state.accounts.accounts.find((each) => each.id === added),
     );
     expect(account).toMatchObject({ provider: "codex", label: "Work", status: "ok" });
-    expect(me.client.state.accounts.accounts).toHaveLength(6);
+    expect(me.client.state.accounts.accounts).toHaveLength(7);
 
     // New bot's own Create: the account, its provider and the one model it offers.
     const { botId } = await me.apply({
