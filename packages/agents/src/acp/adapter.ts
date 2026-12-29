@@ -484,8 +484,8 @@ export class AcpAdapter implements AgentAdapter {
 
   /**
    * One question in a session of its own: the program started as `ask` holds it, with no tool
-   * server, no instructions and no question form, one prompt on the chosen model, then the
-   * conversation removed where the agent offers that and the program ended. A tool call or a
+   * server, no instructions and no question form, one prompt on the chosen model and effort, then
+   * the conversation removed where the agent offers that and the program ended. A tool call or a
    * request the agent begins fails the question and ends the program at once: nothing it said is
    * an answer. Errors name only the agent and what went wrong.
    */
@@ -506,6 +506,8 @@ export class AcpAdapter implements AgentAdapter {
         instructions: "",
         env: { ...input.env, ...ask.env, ...binding },
         ...(input.home === undefined ? {} : { home: input.home }),
+        // Set before the prompt and confirmed, as a turn's is; none leaves the program's own.
+        ...(input.effort === undefined ? {} : { effort: input.effort }),
       };
       const scripted = this.#options.start !== undefined;
       const program = scripted
@@ -897,7 +899,7 @@ function failureOf(failure: TurnFailure): AskOnceAnswer | undefined {
     case "auth_required":
       return { failure: { kind: "not_signed_in" } };
     case "model_refused":
-      return { failure: { kind: "model_refused" } };
+      return { failure: { kind: failure.effort ? "effort_refused" : "model_refused" } };
     case "other":
       return failure.requestLimit ? { failure: { kind: "program_limit" } } : undefined;
     default:
