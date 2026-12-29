@@ -528,7 +528,8 @@ jobs:
   # only what it depends on, and purges it. Then it is installed on the runner, where AppArmor
   # restricts unprivileged user namespaces as on Ubuntu 24.04 out of the box. There the app starts
   # on Xvfb with a home of its own, under its AppArmor profile, with every page in Chromium's
-  # sandbox. A purge must leave nothing behind.
+  # sandbox, and xdg-open hands it clawtrate: links through its menu entry, closed and open. A
+  # purge must leave nothing behind.
   linux-package-install:
     name: linux-package-install (${{ matrix.target }})
     needs: [changes, linux-package]
@@ -570,12 +571,15 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
           sudo apt-get update -qq
           # The desktop database, as a desktop has it, and the display the start check uses.
-          sudo apt-get install -y -qq --no-install-recommends desktop-file-utils xvfb xauth x11-utils dbus
+          sudo apt-get install -y -qq --no-install-recommends desktop-file-utils xvfb xauth x11-utils dbus \
+            xdg-utils python3
           deb=$(echo debs/clawtrate_*_"$TARGET".deb)
           sudo apt-get install -y -qq --no-install-recommends "./$deb"
           sudo apps/desktop/packaging/linux/installed-check.sh --apparmor
       - name: Start the app on Xvfb, with every page in Chromium's sandbox
         run: apps/desktop/packaging/linux/start-check.sh --apparmor
+      - name: Open clawtrate links through the menu entry, with the app closed and with it open
+        run: apps/desktop/packaging/linux/link-check.sh
       - name: Purge the package and check that nothing is left
         run: |
           sudo apt-get purge -y -qq clawtrate
