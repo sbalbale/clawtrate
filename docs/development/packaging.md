@@ -3,7 +3,7 @@
 ```bash
 pnpm package:mac      # on macOS: Clawtrate.app, a .dmg and a .zip for Apple silicon and Intel
 pnpm package:win      # on Windows: an NSIS installer for x64
-pnpm check:packaged   # builds and launches a disposable macOS app, or launches the packaged Windows app
+pnpm check:packaged   # builds and launches a disposable macOS or Linux app, or launches the packaged Windows app
 ```
 
 The output goes to `apps/desktop/dist`, which git ignores. Each command packages only on its own operating system. The icons come from `assets/brand/logo.png` through `pnpm brand:icons`; packaging refuses icons older than the logo. The owner publishes releases separately. Enabled macOS notarization submits the build to Apple.
@@ -31,6 +31,10 @@ pnpm package:win
 The release-candidate plan checks for Windows PE executable structure. Before upload, the Windows build job reads the PE header of `apps/desktop/dist/win-unpacked/Clawtrate.exe` and requires AMD64. The plan can carry that observation from the build record.
 
 `pnpm check:packaged` then starts `win-unpacked\Clawtrate.exe` with a temporary profile, roaming and local AppData folders, and a temporary data folder; with `CLAWTRATE_PACKAGED_APP` set to the folder the installer installed into, it starts that app instead, as CI does. Run it from a terminal in your own desktop session, since it opens the app's window. It also moves the pointer, clicks and presses Enter for a few seconds, so leave the mouse and keyboard alone while it runs. Playwright needs no browser download for it. On Windows it checks that the window is titled Clawtrate, that Windows' caption buttons sit over the end of the title row, which leaves room for them and gives them its colour, the page comes from the app's archive and connects to its own engine, the page has no Node and stays on its own content, the bridge and the content security policy, that the executable's fuses are the ones packaging sets, that the renderers run at untrusted integrity (the sandbox), that a count sent through `setBadge` puts an overlay on its taskbar button and zero clears it, that a second launch hands over to the running app, that a copy started from a hidden PowerShell console keeps running with its engine after that console closes and its engine's Codex opens no console window, that a launch logging to standard error stays in its console and one whose copy can't start carries on there, and that the app closes when asked and leaves nothing running. The first run can spend half a minute in the sandbox test while PowerShell compiles the small helper that reads the processes' integrity levels.
+
+## On Linux
+
+The only Linux build so far is the launch check's. `node packaging/build.ts linux --check <absolute folder>`, run in `apps/desktop` on Linux after `pnpm run build`, writes the unpacked app for this computer's architecture to `linux-unpacked` in that folder, or `linux-arm64-unpacked` on Arm, with the program `clawtrate`. `pnpm check:packaged` makes one itself in a temporary folder unless `CLAWTRATE_PACKAGED_APP` names one. [Testing](testing.md#the-desktop-checks-on-linux) says how to run it, and how to give the app a sandbox where Ubuntu restricts user namespaces.
 
 ## Signing and notarizing
 
