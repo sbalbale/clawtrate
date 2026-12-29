@@ -231,6 +231,23 @@ test.describe("Linux window menu", () => {
   });
 });
 
+// Where the system gives the row no height (env(titlebar-area-height) is left to say), Linux keeps
+// the caption buttons' 40 DIP at any zoom, and Windows keeps the 40 CSS px it always had.
+test.describe("Title row height the system leaves to say", () => {
+  const zoom = 1.25;
+  test.use(zoomed(DESKTOP, zoom));
+
+  test("#6985: with no height from the system, the Linux row keeps 40 DIP at 125% and the Windows row keeps 40 px", async ({
+    page,
+  }) => {
+    await openFixture(page, `${onLinux(CHAT, zoom)}&caption=system`);
+    await expect(bar(page)).toHaveCSS("height", `${CAPTION.height / zoom}px`);
+    await openFixture(page, `${CHAT}&host=windows&zoom=${zoom}&caption=system`);
+    await expect(page.locator("html")).toHaveAttribute("data-platform", "win32");
+    await expect(bar(page)).toHaveCSS("height", "40px");
+  });
+});
+
 // A desktop can put the caption buttons at the window's left: the row starts after them and keeps
 // no room at its right end.
 for (const size of [DESKTOP, PHONE])
