@@ -652,7 +652,11 @@ const READS_OWN_INSTRUCTIONS: readonly string[] = [
 const PROGRAM_LOADS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
   READS_OWN_INSTRUCTIONS.map((agent) => [
     agent,
-    agent === "claude" ? ["CLAUDE.md", "AGENTS.md"] : ["AGENTS.md"],
+    agent === "claude"
+      ? ["CLAUDE.md", "AGENTS.md"]
+      : agent === "antigravity"
+        ? ["AGENTS.md", "GEMINI.md"]
+        : ["AGENTS.md"],
   ]),
 );
 

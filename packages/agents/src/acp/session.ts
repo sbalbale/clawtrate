@@ -401,7 +401,7 @@ export class AcpSession implements AgentSession {
     const said = isRecord(init.agentInfo) ? text(init.agentInfo.name) : undefined;
     if (said === handshakeName) return;
     throw new Error(
-      `The \`${program}\` started for ${name} didn't answer as ${name}, so nothing was sent to it`,
+      `The \`${program}\` started for ${name} didn't answer as ${name}, so nothing more was sent to it`,
     );
   }
 

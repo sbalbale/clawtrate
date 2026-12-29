@@ -30,13 +30,21 @@ export class UnsupportedVersionError extends Error {
 const numbersOf = (version: string): number[] | undefined =>
   /^v?(\d+)\.(\d+)\.(\d+)/.exec(versionAlone(version))?.slice(1).map(Number);
 
-/** Whether `version` is `first` or newer; undefined when it cannot be read. */
+/** Whether a version is a pre-release, such as "1.5.30-rc.1": a word, not a build's number, after its three numbers. */
+const isPreRelease = (version: string): boolean =>
+  /^v?\d+\.\d+\.\d+-[a-z]/iu.test(versionAlone(version));
+
+/**
+ * Whether `version` is `first` or newer; undefined when it cannot be read. A pre-release of
+ * `first` comes before it.
+ */
 export function isFrom(version: string, first: string): boolean | undefined {
   const parts = numbersOf(version);
   if (parts === undefined) return undefined;
   const from = numbersOf(first)!;
   const differs = parts.findIndex((part, index) => part !== from[index]);
-  return differs === -1 || parts[differs]! > from[differs]!;
+  if (differs === -1) return !isPreRelease(version) || isPreRelease(first);
+  return parts[differs]! > from[differs]!;
 }
 
 /** The protocol's error codes this adapter tells apart. */

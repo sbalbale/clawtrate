@@ -21,6 +21,7 @@ import { ANTIGRAVITY, antigravityModels, antigravityVersion } from "../../src/ac
 import { COPILOT } from "../../src/acp/copilot.ts";
 import { KIRO } from "../../src/acp/kiro.ts";
 import { acpLaunch, findAcpProgram } from "../../src/acp/launch.ts";
+import { isFrom } from "../../src/acp/protocol.ts";
 import { OPENCODE } from "../../src/acp/opencode.ts";
 import type { AcpSession } from "../../src/acp/session.ts";
 import { spawnProgram } from "../../src/name.ts";
@@ -131,6 +132,16 @@ describe("Antigravity's own readings", () => {
       "\u001b[1m1.6.4\u001b[0m\n",
     ])
       expect(antigravityVersion(said), said).toBe("1.6.4");
+  });
+
+  it("#6989: a pre-release keeps its word, and comes before the release it leads to", () => {
+    expect(antigravityVersion("1.5.30-beta.2\n")).toBe("1.5.30-beta.2");
+    expect(antigravityVersion("agy 1.6.4-rc.1")).toBe("1.6.4-rc.1");
+    expect(isFrom("1.5.30-beta.2", "1.5.30")).toBe(false);
+    expect(isFrom("1.5.31-beta.2", "1.5.30")).toBe(true);
+    // A build's number after a dash is no pre-release.
+    expect(isFrom("1.5.30-4620199824064512", "1.5.30")).toBe(true);
+    expect(isFrom("1.5.30", "1.5.30")).toBe(true);
   });
 
   it("#6989: reads no version from an editor's launcher of the same name, or from anything else", () => {
@@ -408,7 +419,7 @@ describe("an Antigravity session", () => {
         start: () => acp.process,
       });
       await expect(adapter.openSession(BASE)).rejects.toThrow(
-        "The `agy` started for Antigravity didn't answer as Antigravity, so nothing was sent to it",
+        "The `agy` started for Antigravity didn't answer as Antigravity, so nothing more was sent to it",
       );
       expect(acp.sent.map((frame) => frame.method)).toEqual(["initialize"]);
     }
@@ -605,7 +616,7 @@ describe("Antigravity's stand-in program, run for real", () => {
   it("#6989: a program that says its version but answers as another is sent nothing more", async () => {
     const { env } = onFake({ FAKE_AGY_NAME: "Other ACP Server" });
     await expect(onProgram().openSession(sessionOf(env))).rejects.toThrow(
-      "The `agy` started for Antigravity didn't answer as Antigravity, so nothing was sent to it",
+      "The `agy` started for Antigravity didn't answer as Antigravity, so nothing more was sent to it",
     );
   });
 });

@@ -116,7 +116,7 @@ export const LOADED_BELOW: readonly string[] = ["AGENTS.md", "CLAUDE.md", "CLAUD
  * workflows from elsewhere, and the commands Codex's rules allow.
  */
 const LOADED_SETTINGS =
-  /^\.mcp\.json$|^[._][^/]+\/(?:.*\/)?(?:settings(?:\.local)?\.json|config\.toml|mcp\.json|mcp_config\.json|hooks\.json|plugins\.json|workflows\.json)$|^[._][^/]+\/(?:hooks|plugins)\/|^\.codex\/rules\/|^\.kiro\/settings\/|^\.github\/copilot\/|^\.gemini\/config\.json$/i;
+  /^\.mcp\.json$|^[._][^/]+\/(?:.*\/)?(?:settings(?:\.local)?\.json|config\.toml|mcp\.json|mcp_config\.json|hooks\.json|plugins\.json|workflows\.json)$|^[._][^/]+\/hooks\/|^[._]agents?\/plugins\/|^\.codex\/rules\/|^\.kiro\/settings\/|^\.github\/copilot\/|^\.gemini\/config\.json$/i;
 const LOADED_SKILL = /^[._][^/]+\/skills\/([^/]+)(?:\/|$)/;
 
 /**

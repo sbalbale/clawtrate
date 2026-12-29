@@ -7,7 +7,8 @@
 // - The name `agy` has been another program's: its installer clears older shell aliases of that
 //   name. So `agy --version` runs before anything else of it, in each look and before each start,
 //   and only a program that prints its version on one line alone runs; an editor's launcher prints
-//   its version, its commit and its machine on three. Then its handshake must name it "Antigravity
+//   its version, its commit and its machine on three. That line alone lets a look run `agy login
+//   --status`, which comes before any handshake. Then its handshake must name it "Antigravity
 //   ACP Server". UNVERIFIED: the line it prints.
 // - Started as `agy acp`, one process a session as the engine starts every ACP agent. Its
 //   `--process-per-session` would add a worker under that one for each session, which nothing here
@@ -45,11 +46,11 @@ const ESCAPE = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
  * not, and anything after a space.
  */
 const VERSION_LINE =
-  /^(?:google\s+)?(?:(?:agy|antigravity)(?:[\s-]+cli)?\s+)?(?:version:?\s+)?v?(\d{1,9}\.\d{1,9}\.\d{1,9})(?:[-+.][\w.-]*)?(?:\s.*)?$/iu;
+  /^(?:google\s+)?(?:(?:agy|antigravity)(?:[\s-]+cli)?\s+)?(?:version:?\s+)?v?(\d{1,9}\.\d{1,9}\.\d{1,9})([-+.][\w.-]*)?(?:\s.*)?$/iu;
 
 /**
- * `agy --version`, read: its version alone ("1.6.4") when it printed one line that holds a
- * version, and nothing else. Undefined for anything else, such as the three lines of an editor's
+ * `agy --version`, read: its version alone ("1.6.4", or "1.6.4-rc.1" for a pre-release) when it
+ * printed one line that holds a version, and nothing else. Undefined for anything else, such as the three lines of an editor's
  * launcher.
  */
 export function antigravityVersion(stdout: string): string | undefined {
@@ -58,7 +59,10 @@ export function antigravityVersion(stdout: string): string | undefined {
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((line) => line !== "");
-  return lines.length === 1 ? VERSION_LINE.exec(lines[0]!)?.[1] : undefined;
+  const match = lines.length === 1 ? VERSION_LINE.exec(lines[0]!) : null;
+  if (match === null) return undefined;
+  // A pre-release keeps its word, so it comes before its release (`isFrom`).
+  return match[1]! + (match[2]?.match(/^-[a-z][\w.-]*/iu)?.[0] ?? "");
 }
 
 /** The most models a look keeps from a session's list; a list past it is cut there. */
