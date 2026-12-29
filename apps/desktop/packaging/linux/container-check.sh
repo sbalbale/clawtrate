@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# In a plain Ubuntu or Debian container, as root: installs a Clawtrate Debian package with apt-get,
+# taking only what it depends on, checks what it installed (installed-check.sh), removes it with
+# `apt-get purge` and checks that nothing is left (removed-check.sh). With --start it also starts
+# the app as a user who is not root (start-check.sh) before the purge. In a container Chromium
+# sandboxes the app with its setuid helper, which needs the container started with
+# --cap-add SYS_ADMIN.
+#
+#   docker run --rm -v <folder of the .deb>:/debs:ro -v <this folder>:/checks:ro ubuntu:24.04 \
+#     /checks/container-check.sh /debs/clawtrate_<version>_<architecture>.deb [--start]
+set -euo pipefail
+
+here=$(dirname "$0")
+deb=$1
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+# Nothing recommended, which could bring a library the package forgot to depend on.
+apt-get install -y -qq --no-install-recommends "$deb" > /dev/null
+"$here/installed-check.sh"
+# Installed again, as an upgrade is: dpkg runs the old postrm for the upgrade, then the postinst.
+apt-get install -y -qq --no-install-recommends --reinstall "$deb" > /dev/null
+"$here/installed-check.sh"
+if [ "${2:-}" = --start ]; then
+  apt-get install -y -qq --no-install-recommends xvfb xauth x11-utils dbus > /dev/null
+  useradd --create-home clawtrate-check
+  runuser -u clawtrate-check -- "$here/start-check.sh"
+fi
+apt-get purge -y -qq clawtrate > /dev/null
+"$here/removed-check.sh"
