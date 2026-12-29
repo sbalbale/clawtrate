@@ -27,6 +27,7 @@ import {
 } from "@clawtrate/core";
 import { subscriptionGroups, subscriptionName } from "../bots/runs-on-words.ts";
 import { clock, ENGINE_AGENT_NAMES, PLAN_SERVICES } from "../bots/words.ts";
+import { daysAgo } from "../format.ts";
 
 /** A count in full: 1,640,000. */
 export const full = (n: number): string => n.toLocaleString("en-US");
@@ -63,8 +64,10 @@ export function asOf(at: number | null): string {
 /** When a limit resets: "today at 3:40 PM" or "tomorrow at 9:00 AM" within a day, else "Dec 19". */
 export function resetWhen(resetAt: number, now: number): string {
   const at = new Date(resetAt);
-  if (resetAt - now < 86_400_000)
-    return `${at.toDateString() === new Date(now).toDateString() ? "today" : "tomorrow"} at ${clock(resetAt)}`;
+  // Late on the night the clocks go forward, a reset within 24 hours can be the day after tomorrow.
+  const days = -daysAgo(resetAt, now);
+  if (resetAt - now < 86_400_000 && (days === 0 || days === 1))
+    return `${days === 0 ? "today" : "tomorrow"} at ${clock(resetAt)}`;
   return at.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
@@ -191,7 +194,7 @@ export const LIMITS_ERROR = "Couldn't read the providers' limits from the gatewa
 /** On the engine, the machine its limits are read from named. */
 export const limitsErrorOn = (on: string) => `Couldn't read the limits from ${on}.`;
 /** The engine's agents that never report their limits: one line names them all, with no bar. */
-export const NO_LIMITS: readonly string[] = ["opencode", "kiro", "copilot", "antigravity"];
+export const NO_LIMITS: readonly string[] = ["opencode", "kiro", "copilot", "pi", "antigravity"];
 
 /**
  * Of the agents that never report their limits, those installed on the engine's computer, each

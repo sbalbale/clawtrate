@@ -4,11 +4,14 @@
 // development switch, turned off again when it closes. Its agents are scripted: Claude
 // Code and Codex are installed and signed in; the agent under check is as the check sets it (not on
 // the computer, there and signed out, there with only its own free models, or there and signed in),
-// with two models, one its own default; the other ACP agents are not on the computer.
+// with two models, one its own default; the other agents are not on the computer. pi, which isn't
+// an ACP agent, has an engine of its own for its checks (`pi-engine.ts`).
 // Its programs are files on the engine's PATH that nothing runs, and nothing is fetched, installed
 // or signed in here: Set up's installer is a stand-in, after which the agent is there, signed out,
 // OpenCode with only its own free models, and a sign-in of Kiro or GitHub Copilot waits until the check says it is done (`set`).
-// Antigravity alone is the engine's own adapter, on a made-up `agy` (the agents package's
+// A check can instead give the agent under check a stand-in program (`StandIn`): then its program
+// on the PATH runs that, and the agent's own adapter looks at it and runs its turns.
+// Antigravity alone is always the engine's own adapter, on a made-up `agy` (the agents package's
 // `fake-antigravity.mjs`, run by Node): not there, signed out, signed in, or an editor's launcher
 // of the same name, as the check sets it, with each start of it logged (`starts`).
 // The app's host serves the built renderer on it, as the desktop app on this
@@ -34,6 +37,9 @@ import { createAccessToken, startWebHost } from "../apps/desktop/src/web-host/se
 import {
   AcpAdapter,
   ANTIGRAVITY,
+  COPILOT,
+  KIRO,
+  OPENCODE,
   ScriptedAgent,
   type AgentAdapter,
   type AgentLook,
@@ -93,6 +99,8 @@ const MODELS_OF: Record<AcpKind, AgentModel[]> = {
 const FAKE_AGY = fileURLToPath(
   new URL("../packages/agents/test/acp/fake-antigravity.mjs", import.meta.url),
 );
+/** Each one's own adapter, for a check that gives it a stand-in program. */
+const SPECS = { opencode: OPENCODE, kiro: KIRO, copilot: COPILOT, antigravity: ANTIGRAVITY };
 /** The page and short code of a sign-in that has them, made up. */
 export const DEVICE = { url: "https://device.example.test/made-up-page", code: "MADE-UPAA" };
 /**
@@ -101,12 +109,38 @@ export const DEVICE = { url: "https://device.example.test/made-up-page", code: "
  */
 export type OpenCodeState = "not-found" | "signed-out" | "only-free" | "ready" | "launcher";
 
+/**
+ * A program that stands in for the agent's own: a Node script of this repository's that speaks
+ * ACP as that program does, run with `env` set.
+ */
+export interface StandIn {
+  readonly script: string;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+/** A word as the shell reads it, whatever it holds. */
+const quoted = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
+
+/** A program that runs `standIn` with this Node, its variables set, given its own arguments. */
+const launcher = ({ script, env = {} }: StandIn) =>
+  [
+    "#!/bin/sh",
+    ...Object.entries(env).map(([name, value]) => `export ${name}=${quoted(value)}`),
+    `exec ${quoted(process.execPath)} ${quoted(script)} "$@"`,
+    "",
+  ].join("\n");
+
 export const startOpenCodeEngine = (state: OpenCodeState) => startAcpEngine("opencode", state);
 
+/**
+ * `standIn`: the agent under check runs on its own adapter, which looks at that program and runs
+ * its turns; `models` and the state then say nothing of it.
+ */
 export async function startAcpEngine(
   agent: AcpKind,
   state: OpenCodeState,
   models = MODELS_OF[agent],
+  standIn?: StandIn,
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), `${agent}-engine-`)));
   const path = join(dir, "path");
@@ -125,7 +159,8 @@ export async function startAcpEngine(
   const startsLog = join(dir, "agy-starts");
   const place = (program: string) => {
     if (program !== "agy") {
-      writeFileSync(join(path, program), "#!/bin/sh\nexit 3\n");
+      const own = standIn !== undefined && program === PROGRAMS[agent];
+      writeFileSync(join(path, program), own ? launcher(standIn) : "#!/bin/sh\nexit 3\n");
       chmodSync(join(path, program), 0o755);
       return;
     }
@@ -246,6 +281,12 @@ export async function startAcpEngine(
     },
   });
 
+  /** The agent under check on its own adapter, with a stand-in program; any other scripted. */
+  const ownOrScripted = (kind: string): AgentAdapter =>
+    standIn !== undefined && kind === agent
+      ? new AcpAdapter({ agent: SPECS[agent], version: "0.0.0-e2e" })
+      : adapterFor(kind);
+
   const stops: (() => Promise<unknown>)[] = [];
   const close = async () => {
     for (const each of stops) await each().catch(() => {});
@@ -261,7 +302,7 @@ export async function startAcpEngine(
       home: join(dir, "engine"),
       ownerSecret: SECRET,
       agents: new Map(
-        AGENTS.map((kind) => [kind, kind === "antigravity" ? antigravity() : adapterFor(kind)]),
+        AGENTS.map((kind) => [kind, kind === "antigravity" ? antigravity() : ownOrScripted(kind)]),
       ),
       env: { PATH: path },
       computer: { host: COMPUTER, os: "macOS 26.1", arch: "arm64" },

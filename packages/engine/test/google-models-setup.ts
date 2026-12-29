@@ -79,7 +79,7 @@ export async function setup(options: { path?: string } = {}) {
   });
   const adapter: AgentAdapter = agent;
   const agents = new Map(
-    ["opencode", "kiro", "copilot", "antigravity", "codex", "claude"].map((kind) => [
+    ["opencode", "kiro", "copilot", "pi", "antigravity", "codex", "claude"].map((kind) => [
       kind,
       adapter,
     ]),

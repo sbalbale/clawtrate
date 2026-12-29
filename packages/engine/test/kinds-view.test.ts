@@ -159,6 +159,7 @@ describe("the agent kinds a connection is sent", () => {
       "opencode",
       "kiro",
       "copilot",
+      "pi",
       "antigravity",
     ]);
     expect(await ask(every, "every")).toEqual(["codex", "opencode", "kiro"]);

@@ -142,7 +142,7 @@ const settled = (frame: Frame) => {
 describe("Antigravity, released", () => {
   it("#6989: is offered by a released build, with no switch turned on", () => {
     expect(KNOWN_AGENTS).toContain("antigravity");
-    expect([...AGENTS]).toEqual(["codex", "claude", "opencode", "kiro", "antigravity"]);
+    expect([...AGENTS]).toEqual(["codex", "claude", "opencode", "kiro", "pi", "antigravity"]);
     expect(isOffered("antigravity")).toBe(true);
   });
 
@@ -161,7 +161,7 @@ describe("Antigravity, released", () => {
     const { adapter } = antigravity({ found: true, signedIn: true, models: MODELS }, []);
     const { peer } = await engineWith(adapter);
     const shell = await shellWith(peer, settled);
-    expect(shell.offered).toEqual(["codex", "claude", "opencode", "kiro", "antigravity"]);
+    expect(shell.offered).toEqual(["codex", "claude", "opencode", "kiro", "pi", "antigravity"]);
     expect(rowOf(shell)).toMatchObject({ state: "ready", canAskFirst: false });
     expect(shell.subscriptions as ShellSubscription[]).toContainEqual(
       expect.objectContaining({ id: "antigravity", agent: "antigravity", isDefault: true }),

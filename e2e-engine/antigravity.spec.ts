@@ -63,8 +63,8 @@ test("#6989: not on the computer, Antigravity is folded under More agents with i
     // Folded in their fixed order, after the agents listed: last of the agents a released build
     // offers.
     const rows = first.locator("[data-agent]");
-    await expect(rows).toHaveCount(5);
-    await expect(rows.nth(4)).toHaveAttribute("data-agent", "antigravity");
+    await expect(rows).toHaveCount(6);
+    await expect(rows.nth(5)).toHaveAttribute("data-agent", "antigravity");
     const row = first.locator('[data-agent="antigravity"]');
     await expect(row).toHaveAttribute("data-state", "not-found");
     await expect(row.getByText("Antigravity", { exact: true })).toBeVisible();

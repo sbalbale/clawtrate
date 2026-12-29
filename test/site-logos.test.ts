@@ -93,6 +93,7 @@ it("#5871: each logo shown as a picture is its own file, and the agent programs'
     opencode: "opencode.svg",
     kiro: "kiro.svg",
     copilot: "github-copilot.svg",
+    pi: "pi.svg",
     antigravity: "antigravity.svg",
     "antigravity-white": "antigravity-white.svg",
   };
@@ -107,7 +108,18 @@ it("#5871: each logo shown as a picture is its own file, and the agent programs'
   expect(outlines(logo("opencode"))).toEqual(drawn("opencode"));
   expect(outlines(logo("kiro"))).toEqual(drawn("kiro"));
   expect(outlines(logo("github-copilot"))).toEqual(drawn("copilot"));
+  expect(outlines(logo("pi"))).toEqual(drawn("pi"));
   expect(outlines(logo("antigravity"))).toEqual(drawn("antigravity"));
+});
+
+it("#6986: pi stands on the website as its own file, its three blocks in the colors the app draws them, unchanged by any theme", () => {
+  const fills = (svg: string) => all(svg, /fill="([#\w]+)"/g);
+  const shapes = AGENT_LOGOS.pi.shapes.flatMap((shape) => (shape.type === "path" ? [shape] : []));
+  expect(fills(logo("pi"))).toEqual(shapes.map((shape) => shape.fill));
+  expect(logo("pi")).toMatch(/viewBox="0 0 560 560"/);
+  // Its colors are its own in both themes: no rule recolors it.
+  expect(rules.filter(({ selector }) => /\bpi-mark\b/.test(selector))).toEqual([]);
+  expect(all(pages, /(mark-img pi-mark")/g).length).toBeGreaterThan(0);
 });
 
 it("#6989: Antigravity stands on the website as Google's own near-black and white files, one for each theme, unchanged", () => {

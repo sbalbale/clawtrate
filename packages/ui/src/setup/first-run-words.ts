@@ -50,6 +50,13 @@ export const AGENT_FACTS: Readonly<
     needs: "Needs a GitHub account with Copilot, free or paid",
     account: "GitHub account",
   },
+  pi: {
+    name: "pi",
+    maker: "pi",
+    plan: "pi",
+    needs: "Needs an account or API key with a provider of models",
+    account: "provider account",
+  },
   antigravity: {
     name: "Antigravity",
     maker: "Google",
@@ -63,7 +70,13 @@ export const AGENT_FACTS: Readonly<
  * The agents a person installs and signs in to in a terminal of their own where the engine can't:
  * their row shows the command to run and Check again.
  */
-export const BY_HAND: readonly EngineAgentKind[] = ["opencode", "kiro", "copilot", "antigravity"];
+export const BY_HAND: readonly EngineAgentKind[] = [
+  "opencode",
+  "kiro",
+  "copilot",
+  "pi",
+  "antigravity",
+];
 
 /** Why there is no install yet, under its title. `during`: the last step its installer named. */
 export const INSTALL_ENDS: Partial<
@@ -136,6 +149,7 @@ export const FIRST_RUN_WORDS = {
   updateYourself: (name: string, version: string) =>
     `Clawtrate can't update this copy of ${name}. Update it to version ${version} the way you installed it, then press Check again.`,
   ready: "Ready",
+  needsPlan: "Needs a paid plan",
   setUp: "Set up",
   signIn: "Sign in",
   checkAgain: "Check again",
@@ -269,6 +283,13 @@ export const FIRST_RUN_WORDS = {
 export function toSetUp(agent: EngineAgentKind, where?: string): string {
   return `${AGENT_FACTS[agent].needs}.${where === undefined ? "" : ` ${FIRST_RUN_WORDS.notHere(where)}`}`;
 }
+
+/** An open row's step, with what `toSetUp` said before for the one that needs a paid plan. */
+export const stepLine = (agent: EngineAgentKind, n: number): string =>
+  `${FIRST_RUN_WORDS.step(n)}${agent === "claude" ? ` · ${AGENT_FACTS.claude.needs}` : ""}`;
+
+/** Under Claude Code's sign-in that waits or didn't finish, beside Codex's row: the way without one. */
+export const NO_PAID_PLAN = `No paid Claude plan? Codex ${AGENT_FACTS.codex.needs.replace("Works", "works")}.`;
 
 /** Before the code of a sign-in that has one: whose page it goes in. */
 export const DEVICE_START: Partial<Record<EngineAgentKind, string>> = {

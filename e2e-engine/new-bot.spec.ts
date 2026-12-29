@@ -17,6 +17,7 @@ const CODEX = /^Codex(,|$)/;
 const CLAUDE = /^Claude Code(,|$)/;
 const OPENCODE = /^OpenCode(,|$)/;
 const KIRO = /^Kiro(,|$)/;
+const PI = /^pi(,|$)/;
 const ANTIGRAVITY = /^Antigravity(,|$)/;
 
 /** The ready bots the run's engine kept; null while the engine still holds its record. */
@@ -50,9 +51,9 @@ test("New bot makes a bot on an account the engine lists, in its words, and the 
     const dialog = page.getByTestId("new-bot");
     await expect(dialog.getByRole("heading", { name: "Make your first bot" })).toBeVisible();
     const accounts = dialog.getByRole("radiogroup", { name: "Subscription" });
-    for (const name of [CODEX, CLAUDE, OPENCODE, KIRO, ANTIGRAVITY])
+    for (const name of [CODEX, CLAUDE, OPENCODE, KIRO, PI, ANTIGRAVITY])
       await expect(accounts.getByRole("radio", { name })).toBeVisible();
-    await expect(accounts.getByRole("radio")).toHaveCount(5);
+    await expect(accounts.getByRole("radio")).toHaveCount(6);
     await expect(dialog.getByText("Let the gateway choose")).toHaveCount(0);
     await accounts.getByRole("radio", { name: CLAUDE }).click();
     await dialog.getByRole("textbox", { name: "Name" }).fill("Ada");
@@ -73,9 +74,9 @@ test("New bot makes a bot on an account the engine lists, in its words, and the 
     await dialog.getByRole("textbox", { name: "What is it for?" }).fill("Helps.");
     await dialog.getByRole("button", { name: "Next" }).click();
     const choices = dialog.getByRole("radiogroup", { name: "Subscriptions" });
-    for (const name of [CODEX, CLAUDE, OPENCODE, KIRO, ANTIGRAVITY])
+    for (const name of [CODEX, CLAUDE, OPENCODE, KIRO, PI, ANTIGRAVITY])
       await expect(choices.getByRole("radio", { name })).toBeVisible();
-    await expect(choices.getByRole("radio")).toHaveCount(5);
+    await expect(choices.getByRole("radio")).toHaveCount(6);
     await choices.getByRole("radio", { name: CODEX }).click();
     await expect(dialog.getByTestId("model-plain")).toHaveText("Codex picks");
     await dialog.getByTestId("create").click();

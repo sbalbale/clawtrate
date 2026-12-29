@@ -473,6 +473,7 @@ describe("accounts on the engine", () => {
       ["claude:claude", "claude", "ok"],
       ["opencode:opencode", "opencode", "ok"],
       ["kiro:kiro", "kiro", "ok"],
+      ["pi:pi", "pi", "ok"],
       ["antigravity:antigravity", "antigravity", "ok"],
     ]);
     expect(accounts.models).toEqual([
@@ -488,6 +489,7 @@ describe("accounts on the engine", () => {
         name: "OpenCode picks",
       }),
       expect.objectContaining({ provider: "kiro", id: DEFAULT_MODEL, name: "Kiro picks" }),
+      expect.objectContaining({ provider: "pi", id: DEFAULT_MODEL, name: "pi picks" }),
       expect.objectContaining({
         provider: "antigravity",
         id: DEFAULT_MODEL,
