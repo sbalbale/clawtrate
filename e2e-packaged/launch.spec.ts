@@ -299,7 +299,7 @@ test("opens its window from the packaged app, connected to its own engine", asyn
   // On Windows, `computerKeys` keeps F10 with the controlled computer, `windowMenu` asks
   // for the menu at a point, `onWindowMenuKey` hears F10 or Alt
   // alone and `onFullScreen` hears the window enter and leave full screen.
-  // On a Mac and on Windows, `chatOnScreen` says which chat is on screen, by its id, or none, and
+  // On every system, `chatOnScreen` says which chat is on screen, by its id, or none, and
   // `setUnsent` says what the window holds that a quit would lose.
   // Only on a Mac, `haptic` asks for a tap on the trackpad, and `macPermissions` reads whether macOS
   // lets the app see and use the screen, and opens the page of each in System Settings. `draftCopy`, `draftsAre` and
@@ -308,7 +308,7 @@ test("opens its window from the packaged app, connected to its own engine", asyn
   // (#6863). Anything else here is a regression.
   expect(page_.host).toEqual([
     "attach",
-    ...(LINUX ? [] : ["chatOnScreen"]),
+    "chatOnScreen",
     "chooseFolder",
     "computerKeys",
     "copiedTheme",
@@ -349,7 +349,7 @@ test("opens its window from the packaged app, connected to its own engine", asyn
     "send",
     "setBackground",
     "setBadge",
-    ...(process.platform === "linux" ? [] : ["setUnsent"]),
+    "setUnsent",
     "showPicture",
     "storageWritten",
     "undoInPage",

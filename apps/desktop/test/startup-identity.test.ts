@@ -569,6 +569,12 @@ vi.mock("../src/engine/process.ts", async (importOriginal) => {
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 let dataDir: string;
+/** The listeners this test process had for the signals that quit Linux's app, before each test. */
+let signalListeners: Map<NodeJS.Signals, Function[]>;
+const QUIT_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+/** The listener the app added for `signal` in this test. */
+const appSignal = (signal: NodeJS.Signals) =>
+  process.listeners(signal).find((listener) => !signalListeners.get(signal)!.includes(listener));
 
 beforeEach(() => {
   recorded.calls.length = 0;
@@ -611,6 +617,7 @@ beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), "clawtrate-startup-"));
   vi.stubEnv("CLAWTRATE_DATA_DIR", dataDir);
   vi.stubEnv("CLAWTRATE_SCREENSHOT", "");
+  signalListeners = new Map(QUIT_SIGNALS.map((signal) => [signal, process.listeners(signal)]));
   vi.resetModules();
 });
 
@@ -618,6 +625,10 @@ afterEach(async () => {
   // A quit under way asks again a turn after what it waits for: that belongs to its own test.
   for (let turn = 0; turn < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
   Object.defineProperty(process, "platform", platform);
+  // A Linux start's own signal listeners go with its test.
+  for (const signal of QUIT_SIGNALS)
+    for (const listener of process.listeners(signal))
+      if (!signalListeners.get(signal)!.includes(listener)) process.off(signal, listener);
   vi.unstubAllEnvs();
   rmSync(dataDir, { recursive: true, force: true });
   for (const dir of recorded.userData.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -1826,6 +1837,57 @@ it("#6091: on Windows somebody is at a chat only in a window that can be seen, o
     state.mockReturnValue(other);
     expect(inUse!(), other).toBe(false);
   }
+});
+
+it("#6985: on Linux the chat on screen reaches the engine's session while somebody is at it: in a window that can be seen, on a computer the system says is in use", async () => {
+  const { powerMonitor } = await import("electron");
+  const state = vi.fn(() => "active" as ReturnType<typeof powerMonitor.getSystemIdleState>);
+  Object.assign(powerMonitor, { getSystemIdleTime: () => 0, getSystemIdleState: state });
+  onTestFinished(() => {
+    Reflect.deleteProperty(powerMonitor, "getSystemIdleTime");
+    Reflect.deleteProperty(powerMonitor, "getSystemIdleState");
+  });
+  const present = vi.fn<(chat: string | null) => void>();
+  recorded.session = { apply: async () => undefined, openTasks: () => new Set(), present };
+  const window = await startWith("linux", []);
+  Object.assign(window, { focused: true, visible: true, minimized: false });
+  const page = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+  const { origin } = (await recorded.handlers.get("clawtrate:hello")!(page)) as {
+    origin: string;
+  };
+  await recorded.handlers.get("clawtrate:command")!(
+    page,
+    { type: "openSession", key: "plan" },
+    origin,
+  );
+  const onScreen = recorded.handlers.get("clawtrate:chat-on-screen")!;
+  const told = () => present.mock.calls.splice(0).map(([chat]) => chat);
+
+  onScreen({ ...page, senderFrame: { ...page.senderFrame } }, "plan");
+  expect(told()).toEqual([]);
+  onScreen(page, "plan");
+  expect(told()).toEqual(["plan"]);
+  expect(state).toHaveBeenCalledWith(120);
+  // Minimized or hidden, the window may still be called focused.
+  window.minimized = true;
+  window.listeners.get("minimize")!();
+  expect(told()).toEqual([null]);
+  window.minimized = false;
+  onScreen(page, "plan");
+  expect(told()).toEqual(["plan"]);
+  window.visible = false;
+  window.listeners.get("hide")!();
+  expect(told()).toEqual([null]);
+  window.show();
+  onScreen(page, "plan");
+  expect(told()).toEqual(["plan"]);
+  // A system that can't tell has nobody at it.
+  state.mockReturnValue("unknown");
+  onScreen(page, "plan");
+  expect(told()).toEqual([null]);
+  // No chat on screen: nothing is looked at any more.
+  onScreen(page, null);
+  expect(told()).toEqual([]);
 });
 
 it("#8771: a start that takes long has one window, which shows the logo until its page has something", async () => {
@@ -3961,11 +4023,191 @@ describe("leaving Clawtrate on Windows", () => {
     expect(recorded.sheet).toHaveBeenCalledTimes(2);
     held.resolve();
   });
+});
 
-  it("#8609: on Linux closing the window with a bot at work still closes it, and the quit asks nothing", async () => {
-    recorded.tasks = { a: [open] };
+describe("leaving Clawtrate on Linux", () => {
+  const open = { botId: "a", key: "open", status: "running" } as Task;
+  const done = { ...open, status: "done" } as Task;
+  const asking = { requestId: "r", kind: "approval", prompt: "p", createdAt: 1, live: true };
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  type Edits = { pages: number; files: number };
+  /** What the page says would be lost: drafts by their keys, pages and files. */
+  const says = ({ webContents }: FakeWindow, lost: string[], edits?: Edits) =>
+    recorded.handlers.get("clawtrate:unsent")!(
+      { sender: webContents, senderFrame: webContents.mainFrame },
+      true,
+      lost,
+      0,
+      edits,
+    );
+  const pauses = () => recorded.runtimeUse.filter((use) => use.includes("pauseRuns"));
+  const stopped = () => recorded.runtimeUse.includes("engine.stop");
+  const question = (message: string, stop: string) =>
+    expect.objectContaining({
+      message,
+      ...{ buttons: [stop, "Cancel"], defaultId: 1, cancelId: 1, noLink: true },
+    });
+
+  /** Clawtrate on Linux with its window in sight; `answer` presses a button of its question. */
+  async function onLinux(tasks: Task[] = [done]) {
+    recorded.tasks = { a: tasks };
+    const answers: ((response: number) => void)[] = [];
+    recorded.sheet.mockImplementation(
+      (_window, { signal, cancelId }) =>
+        new Promise((resolve) => {
+          answers.push((response) => resolve({ response }));
+          // Taken away by the app, or by one that was away already, it ends as cancelled.
+          if (signal?.aborted) resolve({ response: cancelId! });
+          signal?.addEventListener("abort", () => resolve({ response: cancelId! }));
+        }),
+    );
     const window = await startWith("linux", []);
-    says(window, ["engine:none|agent:a:main"], { pages: 1, files: 1 });
+    window.show();
+    return {
+      window,
+      async answer(response: number) {
+        answers.at(-1)!(response);
+        await turn();
+      },
+    };
+  }
+
+  const CASES: [string, Task, [string[], Edits?] | null, string, string][] = [
+    ["a bot works", open, null, "Otto is still working. Quit and stop it?", "Quit and stop"],
+    [
+      "a bot waits for approval",
+      { ...open, status: "waiting", asking } as Task,
+      null,
+      "Otto is waiting for approval. Quit and stop it?",
+      "Quit and stop",
+    ],
+    [
+      "an attachment has no saved copy",
+      done,
+      [[], { pages: 0, files: 1 }],
+      "Quit and lose 1 unsent attachment?",
+      "Quit anyway",
+    ],
+    [
+      "a page has unsaved changes",
+      done,
+      [[], { pages: 1, files: 0 }],
+      "Quit and lose changes on 1 page?",
+      "Quit anyway",
+    ],
+    [
+      "a message is unsent or may not have arrived",
+      done,
+      [["engine:none|agent:a:main"]],
+      "Some of your words can't be kept. Quit and lose them?",
+      "Quit anyway",
+    ],
+  ];
+
+  describe.each(CASES)("while %s", (_, task, unsaved, message, stop) => {
+    it("#6985: closing the window asks on it with no Keep working, and Cancel, the default, leaves everything as it is", async () => {
+      const { window, answer } = await onLinux([task]);
+      if (unsaved) says(window, ...unsaved);
+      window.close();
+      expect(recorded.sheet).toHaveBeenCalledExactlyOnceWith(window, question(message, stop));
+      expect(JSON.stringify(recorded.sheet.mock.calls[0]![1])).not.toContain("Mac");
+      expect(window.closed).toBe(false);
+      await answer(1);
+      expect([window.closed, window.visible, recorded.quits, stopped()]).toEqual([
+        ...[false, true],
+        ...[0, false],
+      ]);
+      expect(recorded.ask).not.toHaveBeenCalled();
+    });
+
+    it("#6985: Quit from the menu asks on the window, and its yes quits, asked once", async () => {
+      const { window, answer } = await onLinux([task]);
+      if (unsaved) says(window, ...unsaved);
+      expect(quit()).toBe(true);
+      expect(recorded.sheet).toHaveBeenCalledExactlyOnceWith(window, question(message, stop));
+      await answer(0);
+      await vi.waitFor(() => expect(recorded.quits).toBe(1));
+      expect(quit()).toBe(true);
+      await vi.waitFor(() => expect(stopped()).toBe(true));
+      expect(recorded.sheet).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("#6985: with nothing to stop or lose, the window closes and the app quits without a question", async () => {
+    const { window } = await onLinux();
+    window.close();
+    expect([window.closed, recorded.quits]).toEqual([true, 1]);
+    quit();
+    await vi.waitFor(() => expect(stopped()).toBe(true));
+    expect(recorded.sheet).not.toHaveBeenCalled();
+    expect(recorded.ask).not.toHaveBeenCalled();
+  });
+
+  it("#6985: another run of the same bot behind the question is asked about too", async () => {
+    const { window, answer } = await onLinux([open]);
+    window.close();
+    recorded.store!.update((state) => ({
+      ...state,
+      tasksByBot: { a: [done, { ...open, key: "other", status: "waiting", asking } as Task] },
+    }));
+    await answer(0);
+    await vi.waitFor(() => expect(recorded.sheet).toHaveBeenCalledTimes(2));
+    expect(recorded.sheet).toHaveBeenLastCalledWith(
+      window,
+      question("Otto is waiting for approval. Quit and stop it?", "Quit and stop"),
+    );
+    expect(recorded.quits).toBe(0);
+    await answer(1);
+    expect([window.closed, recorded.quits, stopped()]).toEqual([false, 0, false]);
+  });
+
+  it("#6985: as Linux shuts down the engine starts no run, and the quit that follows asks nothing", async () => {
+    await onLinux([open]);
+    expect(pauses()).toEqual([]);
+    emit("shutdown");
+    expect(pauses()).toEqual(["engine.pauseRuns true"]);
+    expect(quit()).toBe(true);
+    await vi.waitFor(() => expect(stopped()).toBe(true));
+    await vi.waitFor(() => expect(quit()).toBe(false));
+    expect(recorded.ask).not.toHaveBeenCalled();
+    expect(recorded.sheet).not.toHaveBeenCalled();
+  });
+
+  it("#6985: a shutdown takes the question off the window, the runs stay paused, and the quit that follows asks nothing", async () => {
+    const { window } = await onLinux([open]);
+    window.close();
+    const { signal } = recorded.sheet.mock.calls[0]![1];
+    expect(signal!.aborted).toBe(false);
+    emit("shutdown");
+    expect(signal!.aborted).toBe(true);
+    await turn();
+    expect(pauses()).toEqual(["engine.pauseRuns true"]);
+    window.close();
+    expect(window.closed).toBe(true);
+    expect(quit()).toBe(true);
+    await vi.waitFor(() => expect(stopped()).toBe(true));
+    expect(recorded.sheet).toHaveBeenCalledOnce();
+    expect(recorded.ask).not.toHaveBeenCalled();
+  });
+
+  it.each(QUIT_SIGNALS)(
+    "#6985: a signal to quit, as a logout or kill sends, quits at once with a bot at work, and nothing is asked: %s",
+    async (signal) => {
+      await onLinux([open]);
+      appSignal(signal)!(signal);
+      expect(pauses()).toEqual(["engine.pauseRuns true"]);
+      expect(recorded.quits).toBe(1);
+      expect(quit()).toBe(true);
+      await vi.waitFor(() => expect(stopped()).toBe(true));
+      await vi.waitFor(() => expect(quit()).toBe(false));
+      expect(recorded.ask).not.toHaveBeenCalled();
+      expect(recorded.sheet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("#6985: a screenshot check nobody watches closes and quits with a bot at work, and nothing is asked", async () => {
+    const { window } = await onLinux([open]);
+    vi.stubEnv("CLAWTRATE_SCREENSHOT", join(dataDir, "shot.png"));
     window.close();
     expect(window.closed).toBe(true);
     quit();

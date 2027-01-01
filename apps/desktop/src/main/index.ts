@@ -71,7 +71,7 @@ import { link, open, readFile, rename, rm, stat, writeFile } from "node:fs/promi
 import { hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { AT_CHAT_MS, followAtChat } from "./at-chat.ts";
+import { followAtChat, systemInUse } from "./at-chat.ts";
 import { applyTaskBadge, dotBitmap, parseBadgeCount } from "./badge.ts";
 import { dockCount, type DockCount } from "./dock-count.ts";
 import { lostWords } from "./lost-words.ts";
@@ -107,7 +107,7 @@ import {
   type MoveHost,
 } from "./move-to-applications.ts";
 import { movingOptions, showMoving } from "./moving-window.ts";
-import { onSessionEnd } from "./session-end.ts";
+import { onQuitSignal, onSessionEnd, onShutdown } from "./session-end.ts";
 import { slowStart, startingOptions, type SlowStart } from "./starting-window.ts";
 import { FIRST_CONTENT, type Opening, openingWindow } from "./opening-window.ts";
 import { updateSettings } from "./update/update-settings.ts";
@@ -412,6 +412,11 @@ const callChecks = new AbortController();
 let endingSession = false;
 /** Takes a quit's question off the window: Clawtrate goes, whatever is answered. */
 const goes = new AbortController();
+/**
+ * Closing the window quits the app on Windows and on Linux, so a quit's question stands on the window
+ * and never holds this process (`showWindowsQuit`).
+ */
+const closeQuits = process.platform === "win32" || process.platform === "linux";
 let refreshMenuBar: (() => void) | undefined;
 /** The Dock's number while no window counts it (macOS alone: elsewhere it is on a window). */
 let dock: DockCount | undefined;
@@ -742,13 +747,14 @@ function createWindow(first?: { ready: Promise<void>; chats: boolean }): Browser
     followMenuKeys(win);
     followFullScreen(win);
   }
-  if (process.platform === "win32") {
+  if (closeQuits) {
     // Asked while the window is still up, as its page holds what isn't saved. Without a question it
     // closes, and the quit that follows asks nothing.
     win.on("close", (event) => {
       if (!quitting && confirmQuit() === "cancel") event.preventDefault();
     });
-    // Windows can leave a window in front as it is minimized or hidden, with nobody at its chat.
+    // Windows and Linux can leave a window in front as it is minimized or hidden, with nobody at its
+    // chat.
     win.on("minimize", () => atChat?.look());
     win.on("hide", () => atChat?.look());
   }
@@ -965,7 +971,7 @@ async function captureAndQuit(win: BrowserWindow, path: string): Promise<void> {
   app.quit();
 }
 
-/** The question on a window on Windows, to take away. */
+/** The question on a window on Windows or Linux, to take away. */
 let windowsQuestion: AbortController | undefined;
 /** Windows has asked whether its session may end, and hasn't said yet. */
 let sessionAsked = false;
@@ -1594,6 +1600,21 @@ async function main(): Promise<void> {
       goes.abort();
       computer?.close();
       menuItem.quit();
+    });
+  }
+  if (process.platform === "linux") {
+    // Linux says it shuts down or restarts before it quits the app, and a logout, `kill` or Ctrl+C in
+    // a terminal sends a signal to quit: nobody may be there to answer. From then on nothing is
+    // asked, a question on the window goes, and no run starts that would only be cut off (#6985).
+    const ending = () => {
+      endingSession = true;
+      goes.abort();
+      void engineProcess?.pauseRuns(true);
+    };
+    onShutdown(powerMonitor, ending);
+    onQuitSignal(process, () => {
+      ending();
+      app.quit();
     });
   }
   if (computer) {
@@ -2513,7 +2534,7 @@ async function startInterface(): Promise<void> {
   ipcMain.on(
     "clawtrate:unsent",
     (event, unsent: unknown, lost: unknown, entries: unknown, edits: unknown) => {
-      if (process.platform === "linux" || !fromAppPage(event) || !committedPage) return;
+      if (!fromAppPage(event) || !committedPage) return;
       const count = (n: unknown) =>
         typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
       committedPage.entries = count(entries);
@@ -2660,18 +2681,17 @@ async function startInterface(): Promise<void> {
     () => openSystemNotifications(process.platform, (url) => shell.openExternal(url)),
   );
   // The chat somebody is at here: its answers don't also go to their phones (#5276). Never from a
-  // Mac build that isn't told when a bot has the Mac. No bot or paired device has a Windows PC.
-  const windows = process.platform === "win32";
-  if (windows || (process.platform === "darwin" && macMode !== "local")) {
+  // Mac build that isn't told when a bot has the Mac. No bot or paired device has a Windows PC or a
+  // Linux computer.
+  if (closeQuits || (process.platform === "darwin" && macMode !== "local")) {
     const following = followAtChat({
       app,
       power: powerMonitor,
       inFront: () =>
-        !saver && inFront() && !(windows && (window!.isMinimized() || !window!.isVisible())),
+        !saver && inFront() && !(closeQuits && (window!.isMinimized() || !window!.isVisible())),
       // Windows also says when it was locked before the app started, and that its screen saver is on.
-      ...(windows && {
-        inUse: () => powerMonitor.getSystemIdleState(AT_CHAT_MS / 1000) === "active",
-      }),
+      // Linux says when it is locked only there (#6985).
+      ...(closeQuits && { inUse: systemInUse(powerMonitor) }),
       driven: () => macDriven,
       tell: (chat) => {
         if (chat !== null) notifications.atChat(chat);
@@ -2902,10 +2922,11 @@ function openWindow(): void {
 /**
  * Shows a quit's question on the window in sight, where the chat behind it goes on (#6308). With no
  * window there it holds this process, as macOS has it, and so it does for an update's restart and
- * the move to Applications, which wait for the answer where they stand.
+ * the move to Applications, which wait for the answer where they stand. Windows and Linux ask on
+ * the window (`showWindowsQuit`).
  */
 function showQuit(question: QuitDialog, update: boolean): number | Promise<number> {
-  if (process.platform === "win32") return showWindowsQuit(question);
+  if (closeQuits) return showWindowsQuit(question);
   // This Mac began to shut down while the quit was held: it goes ahead, with nothing asked.
   if (quitting || endingSession) return 1;
   const options = { ...question, defaultId: 0, cancelId: question.buttons.indexOf("Cancel") };
@@ -2963,10 +2984,11 @@ function confirmQuit(
 }
 
 /**
- * A quit's question on Windows (`showQuit`), which never holds this process, so that the end of the
- * session can take it away. It offers no Keep working, since closing the window quits there. Answers
- * with the place of the button among the question's own. Taken away or with its window gone, the
- * answer is Cancel, and so is one that fails (`quitAsker`).
+ * A quit's question on Windows and Linux (`showQuit`), which never holds this process, so that the
+ * end of the session can take it away. It offers no Keep working, since closing the window quits
+ * there. Cancel is the default, so Return stops nothing. Answers with the place of the button among
+ * the question's own. Taken away or with its window gone, the answer is Cancel, and so is one that
+ * fails (`quitAsker`).
  */
 async function showWindowsQuit({ buttons, ...question }: QuitDialog): Promise<number> {
   const cancel = buttons.indexOf("Cancel");
@@ -3018,20 +3040,20 @@ async function windowsHasRoom({ path }: { path: string }): Promise<boolean> {
 }
 
 /**
- * The window a quit on Windows is asked on, whatever its page is doing: a bot can be at work behind
- * a crashed page, or before the start is through. With none left, a quit asks nothing, since Cancel
- * would leave the app with no window.
+ * The window a quit on Windows or Linux is asked on, whatever its page is doing: a bot can be at work
+ * behind a crashed page, or before the start is through. With none left, a quit asks nothing, since
+ * Cancel would leave the app with no window.
  */
 const windowsOwner = () =>
-  process.platform === "win32" && !process.env.CLAWTRATE_SCREENSHOT
+  closeQuits && !process.env.CLAWTRATE_SCREENSHOT
     ? (window ?? (started ? undefined : BrowserWindow.getAllWindows()[0]))
     : undefined;
 
 /** A quit that was asked about, and isn't one. */
 function stayOpen(choice: "keep" | "cancel"): void {
   // It may have been an update's, which paused them. On Windows a restart under way lets go of its
-  // own pause, and the end of the session keeps its.
-  if (!restarting && !sessionAsked) void engineProcess?.pauseRuns(false);
+  // own pause, and the end of the session keeps its, as a Linux shutdown or signal to quit does.
+  if (!restarting && !sessionAsked && !endingSession) void engineProcess?.pauseRuns(false);
   // Stop can request a quit after the last window has already closed. No close
   // event remains to show local work, and the temporary item has gone.
   if (window && !putAway) return;

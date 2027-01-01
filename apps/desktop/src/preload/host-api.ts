@@ -50,7 +50,7 @@ export type DesktopHostApi = {
   /**
    * What a restart would lose, so a quit asks and no update installs by itself (`followUnsent`):
    * true for files, passages and recordings not yet sent, or since when words stand in a field that
-   * keeps them nowhere. On a Mac and on Windows.
+   * keeps them nowhere. On a Mac, Windows and Linux.
    */
   setUnsent?(
     unsent: boolean | number,
@@ -154,6 +154,6 @@ export type DesktopHostApi = {
   openTailscaleApp?(): Promise<boolean>;
   /** Trackpad feedback for a moment, by its kind alone. A Mac's only: absent on other systems. */
   haptic?(kind: HapticKind): void;
-  /** Which task's chat is on screen, for whether somebody is at it. On a Mac and on Windows. */
+  /** Which task's chat is on screen, for whether somebody is at it. On a Mac, Windows and Linux. */
   chatOnScreen?(key: string | null): void;
 };
