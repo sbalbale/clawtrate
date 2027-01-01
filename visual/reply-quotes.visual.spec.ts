@@ -368,12 +368,53 @@ for (const size of SIZES.filter((size) => size.name === "1440" || size.phone)) {
       await expect(draft(page)).toHaveCount(0);
     });
 
+    test("#7274: a long reply that comes while a comment is written leaves its box on screen with the keyboard, and the chat at its end", async ({
+      page,
+    }) => {
+      await open(page);
+      const chat = page.getByTestId("transcript");
+      const fromEnd = () =>
+        chat.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+      await select(page, "second");
+      await chat.evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
+      await expect.poll(fromEnd).toBeLessThan(1);
+      await quote(page).click();
+      await page.keyboard.type("Try ");
+      await page.evaluate((key) => {
+        const { clawtrateFixture: host } = window as unknown as { clawtrateFixture: Fixture };
+        host.setState((state) => {
+          const was = state.transcripts[key]!;
+          const text = Array.from({ length: 60 }, (_, n) => `Step ${n + 1} is slower.`).join(
+            "\n\n",
+          );
+          const reply: TranscriptItem = {
+            ...{ id: "long", messageId: "long", role: "assistant", timestamp: Date.now() },
+            ...{ model: null, blocks: [{ kind: "text", text, messageId: "long" }] },
+          };
+          return {
+            ...state,
+            transcripts: { ...state.transcripts, [key]: { ...was, items: [...was.items, reply] } },
+          };
+        });
+      }, TASK);
+      await expect(page.getByText("Step 60 is slower.")).toBeInViewport();
+      await expect.poll(fromEnd).toBeLessThan(1);
+      await expect(comment(page)).toBeInViewport({ ratio: 1 });
+      await expect(comment(page)).toBeFocused();
+      await page.keyboard.type("slower");
+      await expect(comment(page)).toHaveValue("Try slower");
+      await page.keyboard.press("Enter");
+      await expect(draft(page)).toContainText("Try slower");
+      // The draft makes the chat shorter, and its end is followed as that is laid out, before it is drawn.
+      await expect.poll(fromEnd).toBeLessThan(1);
+    });
+
     test("F-779: Escape in Find leaves the comment open", async ({ page }) => {
       await open(page);
       await select(page);
       await quote(page).click();
       await comment(page).fill("Keep this");
-      await comment(page).press("Control+f");
+      await comment(page).press("ControlOrMeta+f");
       const find = page.getByPlaceholder("Find in conversation");
       await expect(find).toBeFocused();
       await page.keyboard.press("Escape");

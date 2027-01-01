@@ -362,6 +362,19 @@ it("#7038: the box offers to show a retained answer after its question closes, u
   await on.end();
 });
 
+it("#8028: the message box keeps both ends of a private answer on send and refusal", async () => {
+  const on = await box(asked(true));
+  const words = ` ${KEY}  `;
+  await on.type(words);
+  await on.send();
+  expect(on.sent()).toMatchObject([{ type: "answerQuestion", answers: { answer: [words] } }]);
+  await on.refuse();
+  expect(on.value()).toBe(words);
+  expect(kept()).not.toContain(KEY);
+  await on.type("");
+  await on.end();
+});
+
 it("#7038: secret answers stay masked through corrections, refusal, a new question and Undo", async () => {
   const record = asked(true);
   const on = await box(record);
@@ -451,7 +464,7 @@ it("#4124: the answer to any other question is there after a restart, also once 
   await on.type("Coast path");
   expect(kept()).toContain("Coast path");
   await on.send();
-  expect(kept()).not.toContain("Coast path");
+  expect([draft(), sends()]).toEqual(["Coast path", ""]);
   await on.refuse();
   expect(kept()).toContain("Coast path");
   await on.end();
@@ -867,22 +880,21 @@ const onlyKept = (message: string) =>
   expect([...storage.values()].join("\n")).toBe(entryValue(message, null));
 
 it("#4124: a message that comes back while a secret is typed stays whole", async () => {
-  for (const engine of [true, false])
-    for (const [secret, message] of ALIKE) {
-      const record = applyEvents(asked(true), [queued(message)]);
-      const on = await box(record, {}, "", engine);
-      await on.type(secret);
-      await on.takeBack(message);
-      const text = engine ? `${message}\n\n${secret}` : `${secret}\n${message}`;
-      expect([on.value(), on.says()]).toEqual([text, OPEN]);
-      onlyKept(message);
-      for (const keys of KEYS) await on.send(keys);
-      expect(on.sent()).toEqual([]);
-      await on.clear();
-      expect([on.value(), on.says()]).toEqual([message, null]);
-      onlyKept(message);
-      await on.end();
-    }
+  // On the engine the two are never in the box together (#6500).
+  for (const [secret, message] of ALIKE) {
+    const record = applyEvents(asked(true), [queued(message)]);
+    const on = await box(record, {}, "", false);
+    await on.type(secret);
+    await on.takeBack(message);
+    expect([on.value(), on.says()]).toEqual([`${secret}\n${message}`, OPEN]);
+    onlyKept(message);
+    for (const keys of KEYS) await on.send(keys);
+    expect(on.sent()).toEqual([]);
+    await on.clear();
+    expect([on.value(), on.says()]).toEqual([message, null]);
+    onlyKept(message);
+    await on.end();
+  }
 });
 
 it("#4124: a message refused with no room to wait stays whole beside a secret, and is back with Clear", async () => {

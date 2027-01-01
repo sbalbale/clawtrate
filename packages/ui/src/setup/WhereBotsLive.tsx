@@ -11,6 +11,7 @@ import {
   MAX_SSH_NAME_CHARS,
 } from "@clawtrate/core";
 import { useEffect, useId, useState, type ReactNode } from "react";
+import { CopyFace, useCopied } from "../copied.tsx";
 import { composing } from "../held-keys.ts";
 import { useBridge, useClawtrateState } from "../bridge.tsx";
 import { botsInApp } from "../background-engine.ts";
@@ -25,6 +26,7 @@ import {
   isTailscaleHost,
   Line,
   OtherWays,
+  SshChoices,
   THIS_WINDOW,
   useEnterLink,
   useOpenOtherComputer,
@@ -459,18 +461,41 @@ export function RunSteps({
   );
 }
 
+function CopySshKey({ identity }: { identity: NonNullable<StopWords["sshKey"]> }) {
+  const { copied, copy } = useCopied();
+  const [failed, setFailed] = useState(false);
+  const press = async () => setFailed((await copy(identity.line)) !== "copied");
+  return (
+    <>
+      <Button primary onClick={() => void press()}>
+        <CopyFace copied={copied}>{identity.label}</CopyFace>
+      </Button>
+      {failed && (
+        <p role="alert" className="form-error">
+          {W.keyCopyFailed}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** Panel 5: what stopped the run, then the one thing to do. */
 export function RunStopped({
   words,
   titleId,
   onAgain,
+  onCheck,
+  onConnected,
 }: {
   words: StopWords;
   titleId: string;
   onAgain: () => void;
+  onCheck: (target: string) => void;
+  onConnected?: (() => void) | undefined;
 }) {
   const infoId = useId();
-  const { button } = words;
+  const { button, sshKey } = words;
+  const offersCode = words.checkSsh || words.byCode;
   const oneLine = !words.line && !words.code && !button;
   return (
     <ul className="fr-card">
@@ -496,13 +521,42 @@ export function RunStopped({
               </p>
             )}
             {words.code && <Code line={words.code} />}
+            {sshKey?.file && <p className="fr-line">{sshKey.file}</p>}
+            {sshKey && (
+              <>
+                <div className="fr-acts">
+                  <CopySshKey key={sshKey.line} identity={sshKey} />
+                  <Button onClick={onAgain}>{W.checkAgain}</Button>
+                </div>
+                <details className="b-disclosure other-ways">
+                  <summary>
+                    <ChevronIcon />
+                    {W.keyWhere}
+                  </summary>
+                  <div className="b-disclosure-body">
+                    <p>{sshKey.place}</p>
+                  </div>
+                </details>
+              </>
+            )}
             {button && (
               <div className="fr-acts">
-                <Button primary onClick={onAgain}>
-                  {W[button]}
-                </Button>
+                {offersCode && (
+                  <SshChoices
+                    target={words.checkSsh}
+                    primaryCode={!!words.byCode}
+                    onCheck={onCheck}
+                    onConnected={onConnected}
+                  />
+                )}
+                {!sshKey && (
+                  <Button primary={!words.byCode} onClick={onAgain}>
+                    {W[button]}
+                  </Button>
+                )}
               </div>
             )}
+            {button && offersCode && <p className="fr-line">{W.codeRequiresApp}</p>}
             {words.others && <OtherWays others={words.others} />}
           </div>
         </div>
@@ -705,6 +759,11 @@ export function WhereBotsLive({
                   words={words}
                   titleId="machine-run-title"
                   onAgain={() => add(shown.name)}
+                  onCheck={(name) => {
+                    clear();
+                    setView({ at: "add", name });
+                  }}
+                  onConnected={adding ? close : undefined}
                 />
               </>
             ) : (

@@ -130,6 +130,48 @@ function own(
 
 const NEXT_RUN = "It holds from your next run; this one keeps what it started with.";
 
+describe("the effort saved in a bot's settings", () => {
+  const refused = "The bot's model doesn't offer that effort.";
+
+  it("#7346: creating a bot or changing its model checks only an effort named in the command", () => {
+    const s = own();
+    const make = { name: "Wren", agent: "claude", job: "Keeps notes." };
+    expect(s.commit("bot.create", { ...make, effort: "max" }).receipt.error).toBe(refused);
+    expect(s.commit("bot.create", make).receipt.error).toBeNull();
+    const update = (change: object) =>
+      s.commit("bot.update", { botId: "pip", ...change }).receipt.error;
+    expect(update({ effort: "max" })).toBe(refused);
+    expect(update({ model: "sonnet", effort: "max" })).toBeNull();
+    expect(update({ model: "opus", effort: "max" })).toBe(refused);
+    expect(update({ model: "opus" })).toBeNull();
+    expect(s.pip()).toMatchObject({ model: "opus", effort: "max" });
+    expect(update({ model: "haiku", effort: "low" })).toBe(refused);
+    expect(update({ model: "haiku", effort: null })).toBeNull();
+    expect(update({ model: "typed", effort: "high" })).toBeNull();
+  });
+
+  it("#7346: an old effort allows unrelated edits and can be replaced by the level shown", () => {
+    const s = own({ effort: "max" });
+    const update = (change: object) =>
+      s.commit("bot.update", { botId: "pip", ...change }).receipt.error;
+    expect(update({ fast: true })).toBeNull();
+    expect(update({ effort: "medium", effortWas: "max" })).toBeNull();
+    expect(s.pip()).toMatchObject({ fast: true, effort: "medium" });
+    expect(update({ effort: "low", effortWas: "max" })).not.toBeNull();
+    expect(s.pip().effort).toBe("medium");
+  });
+
+  it("#7346: only the computer where the bot runs can rule out a new effort", () => {
+    const s = own({}, true);
+    const choose = (effort: string) =>
+      s.commit("bot.update", { botId: "pip", effort }).receipt.error;
+    expect(choose("max")).toBeNull();
+    s.record.modelsThere = () => [model("opus", { efforts: ["low", "max"] })];
+    expect(choose("high")).toBe(refused);
+    expect(choose("low")).toBeNull();
+  });
+});
+
 describe("a bot's own effort", () => {
   it("#3873: set_effort raises and lowers the bot's own effort with the write the effort menu makes, says it in a line, and reads it back", async () => {
     const s = own();
@@ -328,8 +370,7 @@ describe("a bot's own fast mode", () => {
 
   it("#3873: set_fast_mode never turns fast mode on, and says when it is off already", async () => {
     const onlyPerson = {
-      refused:
-        "Only the person can turn fast mode on, with its switch in your settings. Nothing was changed.",
+      refused: "Only the person can turn fast mode on. Nothing was changed.",
     };
     const off = own();
     expect(await off.run(setFastMode, { on: true })).toEqual(onlyPerson);
@@ -503,8 +544,7 @@ describe("Undo of a bot's own effort and fast mode", () => {
     const runs = (fast: boolean) => [model("opus", { isDefault: true, fast })];
     const on = "Fast mode is already on. Nothing was changed.";
     const refused = {
-      refused:
-        "Only the person can turn fast mode on, with its switch in your settings. Nothing was changed.",
+      refused: "Only the person can turn fast mode on. Nothing was changed.",
     };
     // This computer's list says the opposite of each: opus runs fast here, and sonnet doesn't.
     const can = away([model("sonnet", { isDefault: true, fast: true })], {

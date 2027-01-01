@@ -161,9 +161,7 @@ async function turnIs(page: Page, held: TaskRecord) {
   );
 }
 
-const REFUSED =
-  "Otto makes new bots only from its main chat. To get there, choose Otto in the sidebar, " +
-  "above its tasks, or Otto's row on Home on the iPhone, then ask there.";
+const REFUSED = "Otto makes new bots only from its main chat.";
 
 /** A command Otto asks to run, exactly as it would run it. */
 const EXACT = {
@@ -629,8 +627,7 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
         await info.click();
         await expect(card.getByRole("note")).toHaveText(
           "Clawtrate runs without opening a window. Allow for this run ends when Otto is done. " +
-            "Allow for this task and Always allow last until you turn them off in " +
-            "Settings › Computer use.",
+            "Allow for this task and Always allow last until you turn them off.",
         );
         await picture(card, `mac-${where}-install-info-dark-${size.name}.png`);
         await page.keyboard.press("Escape");
@@ -733,6 +730,7 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
           command.type === "resolveApproval" ? new Promise(() => {}) : invoke(command);
       });
       const allow = transcript(page).getByRole("button", { name: "Allow for this task" });
+      await expect(allow).toBeEnabled();
       await allow.focus();
       await page.keyboard.press("Enter");
       await expect(allow).toBeDisabled();
@@ -840,6 +838,10 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
           ),
         )
         .toMatchObject({ approvalId: "turn-1:reinstall", decision: "deny" });
+      // The fixture resolves Stop after sending it. Let it finish before reusing the request id.
+      await expect(
+        transcript(page).getByText("Computer use stopped.", { exact: true }),
+      ).toBeVisible();
       // #3617: a Manager, whose no the engine takes and whose yes it doesn't.
       await pairedMac(page);
       await show({
@@ -948,7 +950,9 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
             },
           }));
         });
-        await card.locator(".request-actions button").first().press("Enter");
+        const decision = card.locator(".request-actions button").first();
+        await expect(decision).toBeEnabled();
+        await decision.press("Enter");
         await expect
           .poll(() =>
             page.evaluate(() =>
@@ -1348,6 +1352,85 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
         );
       }
     });
+
+    test("#8736: the running app row says the engine is still checking the app", async ({
+      page,
+    }) => {
+      const held = record(false);
+      held.messages = [message({ id: "asked", role: "person", text: "Make a workout tracker." })];
+      held.items = [
+        {
+          ...held.items[0]!,
+          kind: "tool_call",
+          title: "clawtrate: make_app",
+          engineTool: "make_app",
+          detail: null,
+          status: "running",
+        },
+      ];
+      await onTurn(page, held, "hide");
+      await page.evaluate(
+        ({ task, turnId, startedAt }) => {
+          const { clawtrateFixture: fixture } = window as unknown as { clawtrateFixture: Fixture };
+          fixture.setState((state) => ({
+            ...state,
+            tasksByBot: {
+              ...state.tasksByBot,
+              otto: state.tasksByBot.otto!.map((each) =>
+                each.key === task
+                  ? { ...each, running: { turnId, startedAt }, checkingApp: true as const }
+                  : each,
+              ),
+            },
+          }));
+        },
+        { task: TASK, turnId: held.turns[0]!.id, startedAt: held.turns[0]!.startedAt! },
+      );
+      const line = statusLine(page);
+      await expect(line.getByTestId("status-phrase")).toHaveText("Still checking the app");
+      await expect(page.getByRole("button", { name: "Stop Otto" })).toBeVisible();
+      await picture(line, `app-checking-dark-${size.name}.png`);
+    });
+
+    for (const [tool, detail] of [
+      ["make_app", "The app isn't published yet."],
+      ["revise_app", "The update isn't published yet, so the old version stays."],
+    ] as const) {
+      test(`#8736: an unpublished ${tool} says what stayed and asks the bot to try again in one press`, async ({
+        page,
+      }) => {
+        const held = refused(detail);
+        held.items = [
+          { ...held.items[0]!, id: "check", title: `clawtrate: ${tool}`, engineTool: tool },
+        ];
+        held.messages = [
+          {
+            ...held.messages[0]!,
+            text: tool === "make_app" ? "Make a workout tracker." : "Add a chart.",
+          },
+          { ...held.messages[1]!, text: "I couldn't finish the check." },
+        ];
+        await onTurn(page, held, tool === "make_app" ? "hide" : "show");
+        const row = transcript(page).locator(".app-retry");
+        await expect(row.locator("summary")).toContainText(detail);
+        const button = row.getByRole("button", { name: "Try again" });
+        await expect(button).toBeEnabled();
+        await picture(row, `app-unpublished-${tool}-dark-${size.name}.png`);
+        await button.click();
+        await expect
+          .poll(() =>
+            page.evaluate(() => {
+              const { clawtrateFixture: fixture } = window as unknown as {
+                clawtrateFixture: Fixture;
+              };
+              return fixture.sent.filter((command) => command.type === "sendMessage");
+            }),
+          )
+          .toMatchObject([
+            { key: TASK, text: "Try publishing the app again", mode: "queue", attachmentIds: [] },
+          ]);
+      });
+    }
 
     test("F-726: a make_bot call refused outside Otto's main chat offers to open it, and opens it", async ({
       page,
