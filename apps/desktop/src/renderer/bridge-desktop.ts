@@ -1,6 +1,7 @@
 import {
   applyStatePatch,
   bridgeError,
+  CONNECTION_CHANGED,
   type BridgeCommand,
   type BridgeResultFor,
   type ClawtrateBridge,
@@ -10,9 +11,8 @@ import {
   macPermissionsOf,
   thermalStateOf,
 } from "@clawtrate/core";
-import { isNotAvailable } from "../../../../packages/ui/src/not-available.ts";
 import { plainRefusal } from "../../../../packages/ui/src/refusal-words.ts";
-import type { DesktopHostApi } from "../preload/index.ts";
+import type { DesktopHostApi } from "../preload/host-api.ts";
 
 declare global {
   interface Window {
@@ -28,6 +28,21 @@ function answered(value: unknown): unknown {
   throw bridgeError(error, taskId, linkState, unanswered, taskMade, kind, files, weekLimit);
 }
 
+/** What Electron puts before the words of an error the main process throws, and the error's own name. */
+const OVER_IPC = /^Error invoking remote method '[^']*': (?:(\w+)(?: \[\w+\])?(?:: |$))?/;
+
+/** Asks the main process; a refusal is thrown again in its own words and under its own name (#7251). */
+const plainly =
+  <Asked extends unknown[], Told>(ask: (...asked: Asked) => Promise<Told>) =>
+  (...asked: Asked): Promise<Told> =>
+    ask(...asked).catch((error: unknown) => {
+      const before = error instanceof Error ? OVER_IPC.exec(error.message) : null;
+      if (before === null) throw error;
+      const told = new Error((error as Error).message.slice(before[0].length));
+      if (before[1] !== undefined) told.name = before[1];
+      throw told;
+    });
+
 /** How long a refused open or close waits for the window to hear of a new connection. */
 const CATCH_UP_MS = 5_000;
 
@@ -35,22 +50,22 @@ const CATCH_UP_MS = 5_000;
 const originOf = ({ botHomeId, connection }: ClawtrateState) =>
   JSON.stringify([botHomeId, connection.gatewayId, connection.target, connection.hello]);
 
+/** The engine a window's connection is to: as it said, or else the one its kept view is of. */
+const engineOf = ({ connection }: ClawtrateState) =>
+  connection.gatewayId ?? connection.saved?.engineId ?? null;
+
 /** Whether `now` is `was` on a later connection: the same bot home, and no other engine there. */
-const sameEngine = (was: ClawtrateState, now: ClawtrateState) =>
-  was.botHomeId === now.botHomeId &&
-  (!was.connection.gatewayId ||
-    !now.connection.gatewayId ||
-    was.connection.gatewayId === now.connection.gatewayId);
+const sameEngine = (was: ClawtrateState, now: ClawtrateState) => {
+  const [before, after] = [engineOf(was), engineOf(now)];
+  return was.botHomeId === now.botHomeId && (before === null || after === null || before === after);
+};
 
 /**
- * Opens and closes a task for this window. The main process has a new connection a moment before
- * the window hears of it, and refuses what the window still asks on the one before. So refused, the
- * open or close goes again once the window has heard, once for each new connection, while it is the
- * window's last word on that task. Without it a chat shown would never be read.
+ * The main process has a new connection a moment before the window hears of it, and refuses what the
+ * window still asks on the one before. `again` asks so refused once more when the window has heard,
+ * once for each new connection to the same engine, while `still`.
  */
-function taskHolds(api: DesktopHostApi, state: () => ClawtrateState) {
-  type Hold = Extract<BridgeCommand, { type: "openSession" | "closeSession" }>;
-  const last = new Map<string, Hold>();
+function askedAgain(state: () => ClawtrateState) {
   const looks = new Set<() => void>();
   /** Once the window's connection is another than `was`, or no news of one came. */
   const heard = (was: ClawtrateState) =>
@@ -68,28 +83,45 @@ function taskHolds(api: DesktopHostApi, state: () => ClawtrateState) {
       look();
     });
   return {
-    async send(command: Hold): Promise<unknown> {
-      last.set(command.key, command);
-      try {
-        for (;;) {
-          const was = state();
-          try {
-            return await api.send(command);
-          } catch (error) {
-            if (!isNotAvailable(error)) throw error;
-            await heard(was);
-            const now = state();
-            const moved = originOf(now) !== originOf(was) && sameEngine(was, now);
-            if (!moved || last.get(command.key) !== command) throw error;
-          }
+    async again<Told>(ask: () => Promise<Told>, still: () => boolean = () => true): Promise<Told> {
+      for (;;) {
+        const was = state();
+        try {
+          return await ask();
+        } catch (error) {
+          if (!(error instanceof Error && error.message === CONNECTION_CHANGED)) throw error;
+          await heard(was);
+          const now = state();
+          const moved = originOf(now) !== originOf(was) && sameEngine(was, now);
+          if (!moved || !still()) throw error;
         }
-      } finally {
-        if (last.get(command.key) === command) last.delete(command.key);
       }
     },
     /** The window has heard of a change. */
     look() {
       for (const each of [...looks]) each();
+    },
+  };
+}
+
+/**
+ * Opens and closes a task for this window, again on a new connection while it is the window's last
+ * word on that task. Without it a chat shown would never be read.
+ */
+function taskHolds(api: DesktopHostApi, again: ReturnType<typeof askedAgain>["again"]) {
+  type Hold = Extract<BridgeCommand, { type: "openSession" | "closeSession" }>;
+  const last = new Map<string, Hold>();
+  return {
+    async send(command: Hold): Promise<unknown> {
+      last.set(command.key, command);
+      try {
+        return await again(
+          () => api.send(command),
+          () => last.get(command.key) === command,
+        );
+      } finally {
+        if (last.get(command.key) === command) last.delete(command.key);
+      }
     },
   };
 }
@@ -186,11 +218,26 @@ function taskPrefetch(
 
 /** Bridge over Electron IPC, through the API the preload script exposes. */
 export async function createDesktopBridge(
-  api: DesktopHostApi,
+  host: DesktopHostApi,
   page?: EventTarget,
 ): Promise<ClawtrateBridge> {
+  const api: DesktopHostApi = {
+    ...host,
+    send: plainly(host.send),
+    attach: plainly(host.attach),
+    save: plainly(host.save),
+    saveAppExport: plainly(host.saveAppExport),
+    saveHanded: plainly(host.saveHanded),
+    saveWorkFile: plainly(host.saveWorkFile),
+    saveHandedFiles: plainly(host.saveHandedFiles),
+    openPicture: plainly(host.openPicture),
+    pasteSetupLink: plainly(host.pasteSetupLink),
+    chooseFolder: plainly(host.chooseFolder),
+    gatewayWelcomeSeen: plainly(host.gatewayWelcomeSeen),
+  };
   let state: ClawtrateState | null = null;
-  const holds = taskHolds(api, () => state!);
+  const { again, look } = askedAgain(() => state!);
+  const holds = taskHolds(api, again);
   const tasks = taskPrefetch(api, () => state!, holds);
   const ask = (command: BridgeCommand) =>
     tasks.send(command).then(answered, (error: unknown) => {
@@ -212,7 +259,7 @@ export async function createDesktopBridge(
     )
       tasks.switchMachine();
     state = next;
-    holds.look();
+    look();
     for (const listener of listeners) listener(state);
   };
   // Subscribe before calling `hello()` so no `state-patch` sent right after `hello` can be missed.
@@ -242,18 +289,35 @@ export async function createDesktopBridge(
       await ask(command);
     },
     invoke: (command) => ask(command) as Promise<BridgeResultFor<typeof command>>,
-    attach: (file) => api.attach(file),
+    // Refused for the connection alone, the file would stay on the message as one that can't go.
+    // It goes again only while it is wanted, and to the very engine it was added for.
+    attach: (file, wanted) => {
+      const added = engineOf(state!);
+      const still = () => added !== null && engineOf(state!) === added && (wanted?.() ?? true);
+      return again(() => api.attach(file), still);
+    },
     save: (file) => api.save(file),
     saveAppExport: (file) => api.saveAppExport(file),
     saveHanded: (file) => api.saveHanded(file),
     saveWorkFile: (file) => api.saveWorkFile(file),
     saveHandedFiles: (files) => api.saveHandedFiles(files),
     openPicture: (file) => api.openPicture(file),
+    showPicture: (id) => api.showPicture(id),
     pasteSetupLink: () => api.pasteSetupLink(),
+    ...(api.localWork && { localWork: plainly(api.localWork) }),
+    ...(api.joinWork && { joinWork: plainly(api.joinWork) }),
     chooseFolder: () => api.chooseFolder(),
     gatewayWelcomeSeen: () => api.gatewayWelcomeSeen(),
+    onConnectDevice: (listener) =>
+      api.onConnectDevice((origin) => {
+        if (origin === originOf(state!)) listener();
+      }),
     onChatLink: (listener) => api.onChatLink(listener),
     notifications: api.notifications,
+    ...(api.openTailscaleApp && { openTailscaleApp: api.openTailscaleApp }),
+    ...(api.openTailscaleCertificates && {
+      openTailscaleCertificates: api.openTailscaleCertificates,
+    }),
     ...(api.speech ? { speech: api.speech } : {}),
     ...(api.call ? { callSpeech: api.call.speech, voice: api.call.voice } : {}),
     ...(api.haptic ? { haptic: api.haptic } : {}),

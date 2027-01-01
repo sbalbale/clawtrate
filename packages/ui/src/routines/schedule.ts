@@ -2,6 +2,7 @@
 // wall time across the gap, while the gateway skips it. Both run a repeated time once.
 
 import {
+  CLOCK_HOURS,
   validTimeZone,
   type Bot,
   type MissedRun,
@@ -104,7 +105,12 @@ export function zonedTime(
 }
 
 export const clock = (ms: number, tz: string) =>
-  new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(ms);
+  new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour: "numeric",
+    minute: "2-digit",
+    ...CLOCK_HOURS,
+  }).format(ms);
 
 /** Calendar days in the schedule's zone, including days the clocks change. */
 function daysBetween(at: Parts, today: Parts): number {
@@ -140,12 +146,22 @@ function missedDay(at: number, clockZone: string, now: number, zone: string | nu
   }).format(at);
 }
 
+/** "Tue to Thu", by the local times of the first and the last; dates once a weekday could be another. */
+function missedDays(since: number, at: number, now: number, zone: string | null): string {
+  const back = zone === null ? null : daysBetween(partsIn(since, "UTC"), partsIn(now, zone));
+  const format = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    ...(back !== null && back > -7 ? { weekday: "short" } : { month: "short", day: "numeric" }),
+  });
+  return `${format.format(since)} to ${format.format(at)}`;
+}
+
 /**
- * `away`: the computer as a sentence names it, with `awayWords`: it stands after the colon.
+ * `away`: why nothing ran (`awayLine`), after the colon.
  * `usedUp`: for a run its bot's plan was used up for, that plan, its reset, and whether it is still.
  */
 export function missedRunWords(
-  { name, dueAt, timeZone, wallAt }: MissedRun,
+  { name, dueAt, timeZone, wallAt, sinceWallAt, days = 1 }: MissedRun,
   now: number,
   away: string,
   usedUp?: { plan: string; until: string; still: boolean },
@@ -155,7 +171,11 @@ export function missedRunWords(
   const clockZone = wallAt == null ? zone : "UTC";
   const at = wallAt ?? dueAt;
   if (clockZone === null || at == null || !Number.isFinite(new Date(at).getTime())) return null;
+  if (sinceWallAt !== undefined && wallAt !== null && days > 1)
+    return `“${name}” didn't run ${missedDays(sinceWallAt, wallAt, now, zone)} (${days} days): ${away}.`;
   const day = missedDay(at, clockZone, now, zone);
+  // More than one that day: no one time was missed.
+  if (sinceWallAt !== undefined) return `“${name}” didn't run ${day}: ${away}.`;
   const elsewhere = zone && awayZone(zone);
   const why = usedUp
     ? `${usedUp.plan} ${usedUp.still ? "is" : "was"} used up until ${usedUp.until}.`
@@ -220,10 +240,10 @@ export function scheduleWords(schedule: RoutineSchedule): { text: string; writte
       const tz = routineZone(schedule)!;
       const ms = Date.parse(schedule.at!);
       if (Number.isNaN(ms)) return { text: `Once, at ${schedule.at}`, written: true };
-      return { text: capital(onceWords(ms, tz)), written: false };
+      return { text: capital(onceWords(ms, tz, CLOCK_HOURS)), written: false };
     }
     case "cron": {
-      const words = cronWords(schedule.expr!);
+      const words = cronWords(schedule.expr!, CLOCK_HOURS);
       if (words !== null) return { text: capital(words), written: false };
       return { text: schedule.expr!, written: true };
     }
@@ -373,17 +393,33 @@ export const ENGINE_RUN = {
   stopped: "Stopped",
 } as const;
 
+/** Why nothing ran, where the screen doesn't name the computer. */
+const MISSED_WORDS = {
+  asleep: "the computer was asleep",
+  closed: "Clawtrate was closed",
+} as const;
+
 /** "Succeeded · 2.6 s · 600 tokens", "Failed: …", and so on (automation.md section 6). */
 export function runOutcome(
   run: RoutineRun,
   engine = false,
   /** What it waits for before it begins, as a sentence says it (`awayWait`). */
   wait?: string,
+  /** Why nothing ran, for a missed one (`awayLine`). */
+  away?: string,
+  /** Why it failed in a person's words (`runFailure`), null where only its details say it. */
+  reason?: string | null,
 ): { text: string; mark: "failed" | "stopped" | null } {
   // The engine's own sentence: it couldn't confirm how the run ended, so it isn't said to have failed.
   if (run.cutOff && run.error) return { text: run.error, mark: "stopped" };
+  if (run.status === "error" && reason !== undefined)
+    return { text: reason === null ? "Failed" : `Failed: ${reason}`, mark: "failed" };
   if (run.status === "error")
     return { text: `Failed: ${(run.error ?? "no reason given").split("\n")[0]}`, mark: "failed" };
+  if (run.skip === "missed") {
+    const why = away ?? (run.missed ? MISSED_WORDS[run.missed] : "the computer was away");
+    return { text: `Didn't run: ${why}`, mark: "stopped" };
+  }
   if (run.status === "skipped") {
     const why = run.error?.split("\n")[0];
     // The engine's own sentence, which goes on after the colon here.

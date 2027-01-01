@@ -39,12 +39,16 @@ import Animated, {
 } from "react-native-reanimated";
 import {
   besideShown,
+  blockReadsRightToLeft,
   carriesCredential,
   columnWidths,
+  createStreamingMarkdown,
   inlineText,
+  itemMarker,
   LINK_WORDS,
   parseMarkdown,
   questionInlines,
+  shownBeside,
   spokenText,
   type Block,
   type Inline,
@@ -64,7 +68,7 @@ import { FONTS, S, TOUCH, useTheme } from "../theme/index.ts";
 import { useInFront, useReduceMotion } from "./motion.ts";
 import { SelectableText } from "./SelectableText.tsx";
 import { ThreadLine } from "./ThreadLink.tsx";
-import { Txt } from "./ui.tsx";
+import { RIGHT_TO_LEFT, Txt } from "./ui.tsx";
 
 /**
  * The content of a sideways scroller in a bot's bubble that can be held (a table, a code block):
@@ -193,9 +197,8 @@ function Inlines({ nodes }: { nodes: Inline[] }) {
   const size = useContext(InlineSize);
   if (preview) {
     // Markdown can join or decode characters before drawing them.
-    const text = inlineText(nodes);
-    const safe = redact(text);
-    if (safe !== text) return <>{safe}</>;
+    const safe = redact(inlineText(nodes, redact));
+    if (safe !== inlineText(nodes)) return <>{safe}</>;
   }
   return (
     <>
@@ -214,6 +217,8 @@ function Inlines({ nodes }: { nodes: Inline[] }) {
             return <Fragment key={index}>{"\n"}</Fragment>;
           case "thread":
             return <Fragment key={index}>{redact(node.title)}</Fragment>;
+          case "beside":
+            return <Fragment key={index}>{shownBeside(node.text, redact)}</Fragment>;
           case "file":
             return preview ? (
               <Inlines key={index} nodes={node.children} />
@@ -325,7 +330,16 @@ function StreamingCaret({ onScreen }: { onScreen: boolean }) {
   );
 }
 
-function Blocks({ blocks, caret }: { blocks: Block[]; caret?: ReactNode }) {
+function Blocks({
+  blocks,
+  caret,
+  rightToLeft = false,
+}: {
+  blocks: Block[];
+  caret?: ReactNode;
+  /** The block these stand in is, so they are. */
+  rightToLeft?: boolean;
+}) {
   const { c } = useTheme();
   const { fontScale, width } = useWindowDimensions();
   const held = useHeldText();
@@ -341,6 +355,8 @@ function Blocks({ blocks, caret }: { blocks: Block[]; caret?: ReactNode }) {
       {blocks.map((block, index) => {
         const tail = index === blocks.length - 1 && caret;
         const busy = tail ? streamingText : undefined;
+        const turned = rightToLeft || blockReadsRightToLeft(block);
+        const direction = turned && RIGHT_TO_LEFT;
         switch (block.t) {
           case "p":
           case "h":
@@ -349,11 +365,13 @@ function Blocks({ blocks, caret }: { blocks: Block[]; caret?: ReactNode }) {
                 key={index}
                 nodes={block.children}
                 plain={preview}
+                rightToLeft={turned}
                 spoken={held}
                 tail={tail}
                 renderText={(nodes, tail) => (
                   <Txt
                     size={TOUCH.bodyText}
+                    style={direction}
                     {...(block.t === "h" ? { weight: "strong", accessibilityRole: "header" } : {})}
                     {...spoken(nodes)}
                     {...held}
@@ -367,14 +385,18 @@ function Blocks({ blocks, caret }: { blocks: Block[]; caret?: ReactNode }) {
             );
           case "list":
             return (
-              <View key={index} style={{ gap: S["space-1"] }}>
+              <View key={index} style={[{ gap: S["space-1"] }, turned && { direction: "rtl" }]}>
                 {block.items.map((item, i) => (
                   <View key={i} style={{ flexDirection: "row", gap: S["space-2"] }}>
                     <Txt size={TOUCH.bodyText} color="text-muted" style={{ minWidth: 14 }}>
-                      {block.ordered ? `${block.start + i}.` : "•"}
+                      {itemMarker(block, i).trimEnd()}
                     </Txt>
                     <View style={{ flex: 1 }}>
-                      <Blocks blocks={item} caret={i === block.items.length - 1 && tail} />
+                      <Blocks
+                        blocks={item}
+                        caret={i === block.items.length - 1 && tail}
+                        rightToLeft={turned}
+                      />
                     </View>
                   </View>
                 ))}
@@ -384,7 +406,12 @@ function Blocks({ blocks, caret }: { blocks: Block[]; caret?: ReactNode }) {
             return (
               <SidewaysScroll
                 key={index}
-                style={{ flexGrow: 0, backgroundColor: c.bg, borderRadius: S["radius-sm"] }}
+                style={{
+                  flexGrow: 0,
+                  backgroundColor: c.bg,
+                  borderRadius: S["radius-sm"],
+                  direction: "ltr",
+                }}
               >
                 {/* The caret is beside the text, not in it, so Copy takes the code alone. */}
                 <HeldContent
@@ -407,13 +434,16 @@ function Blocks({ blocks, caret }: { blocks: Block[]; caret?: ReactNode }) {
             return (
               <View
                 key={index}
-                style={{
-                  borderLeftWidth: 2,
-                  borderLeftColor: c["border-strong"],
-                  paddingLeft: S["space-3"],
-                }}
+                style={[
+                  {
+                    borderStartWidth: 2,
+                    borderStartColor: c["border-strong"],
+                    paddingStart: S["space-3"],
+                  },
+                  turned && { direction: "rtl" },
+                ]}
               >
-                <Blocks blocks={block.children} caret={tail} />
+                <Blocks blocks={block.children} caret={tail} rightToLeft={turned} />
               </View>
             );
           case "rule":
@@ -425,7 +455,11 @@ function Blocks({ blocks, caret }: { blocks: Block[]; caret?: ReactNode }) {
             return (
               // A horizontal scroller keeps the base style's flexGrow, which lets it grow
               // down the bubble; it is as tall as its rows.
-              <SidewaysScroll key={index} testID="md-table" style={{ flexGrow: 0 }}>
+              <SidewaysScroll
+                key={index}
+                testID="md-table"
+                style={{ flexGrow: 0, ...(turned && { direction: "rtl" }) }}
+              >
                 <HeldContent>
                   {[block.header, ...block.rows].map((row, r) => (
                     <View
@@ -442,18 +476,20 @@ function Blocks({ blocks, caret }: { blocks: Block[]; caret?: ReactNode }) {
                           style={{
                             width: widths[k],
                             paddingVertical: 6,
-                            paddingRight: S["space-4"],
+                            paddingEnd: S["space-4"],
                           }}
                         >
                           {/* In the last cell, so the table is as tall streaming as complete. */}
                           <ThreadLine
                             nodes={cell}
                             plain={preview}
+                            rightToLeft={turned}
                             spoken={held}
                             tail={r === block.rows.length && k === row.length - 1 && tail}
                             renderText={(nodes, tail) => (
                               <Txt
                                 size={S["text-base"]}
+                                style={direction}
                                 weight={r === 0 ? "medium" : "regular"}
                                 {...spoken(nodes)}
                                 {...held}
@@ -665,10 +701,14 @@ export function Markdown({
   /** Called when the person picks Quote on a native text selection inside this reply. */
   onSelectQuote?: ((passage: Passage) => void) | null;
 }) {
+  const stream = useMemo(() => (streaming ? createStreamingMarkdown() : null), [streaming]);
   const blocks = useMemo(
-    () => (selectable && !streaming && !filePreview ? [] : parseMarkdown(text, mark)),
+    () => {
+      if (stream && !mark) return stream(text);
+      return selectable && !streaming && !filePreview ? [] : parseMarkdown(text, mark);
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- by its place, not its object
-    [text, mark?.start, mark?.end, selectable, streaming, filePreview],
+    [text, mark?.start, mark?.end, selectable, streaming, filePreview, stream],
   );
   if (selectable && !streaming && !filePreview) {
     return (

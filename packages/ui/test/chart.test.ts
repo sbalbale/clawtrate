@@ -51,6 +51,24 @@ const LOG = [
 const head = LOG[0]!;
 const body = LOG.slice(1);
 
+it("#9013: a column with decimal commas is charted by its amounts, its cells said as written", () => {
+  const rows = [
+    ["Mai", "1.234,5"],
+    ["Juni", "950"],
+    ["Juli", "2.000"],
+    ["August", "n/a"],
+  ];
+  const kinds = columnKinds(rows, 2);
+  expect(kinds).toEqual(["text", "number"]);
+  const choice = firstChoice(kinds)!;
+  const data = chartData(["Monat", "Umsatz"], rows, kinds, choice);
+  expect(data.rows.map((row) => row.values[0])).toEqual([1234.5, 950, 2000, null]);
+  expect(data.rows[0]!.cells).toEqual(["1.234,5"]);
+  // Filtered to a row that alone would read as two.
+  const one = chartData(["Monat", "Umsatz"], rows.slice(2, 3), kinds, choice, rows);
+  expect(one.rows[0]!.values).toEqual([2000]);
+});
+
 describe("#1370 F-640: what a table's columns hold, and the first choices", () => {
   it("F-640: numbers, dates, text and empty columns are told apart; a gap word or an empty cell is a gap", () => {
     expect(columnKinds(body, 5)).toEqual(["text", "text", "number", "number", "text"]);
@@ -72,6 +90,22 @@ describe("#1370 F-640: what a table's columns hold, and the first choices", () =
     expect(numberOf("1e999")).toBeNull();
     expect(dateOf("2026-05-14")).toBe(Date.UTC(2026, 4, 14));
     expect(dateOf("14/05/2026")).toBeNull();
+  });
+
+  it("#8915: a column of money is charted, a loss below zero, and two currencies in one column aren't", () => {
+    const months = [
+      ["May", "$1,234.50", "1"],
+      ["June", "$(300.00)", "2"],
+      ["July", "$-", "3"],
+    ];
+    const kinds = columnKinds(months, 3);
+    expect(kinds).toEqual(["text", "number", "number"]);
+    const choice = firstChoice(kinds)!;
+    expect(choice.values).toEqual([1]);
+    const data = chartData(["Month", "Profit", "Rank"], months, kinds, choice);
+    expect(data.rows.map((row) => row.values[0])).toEqual([1234.5, -300, 0]);
+    expect(data.rows.map((row) => row.cells[0])).toEqual(["$1,234.50", "$(300.00)", "$-"]);
+    expect(columnKinds([["$5"], ["€4"]], 1)).toEqual(["text"]);
   });
 
   it("F-640: the first choices: bars by the first text or date column, of the first column of numbers; a line along dates; none with no numbers", () => {

@@ -48,6 +48,7 @@ import {
   type DeviceRequest,
   type DeviceRequestsState,
 } from "./device-approval.ts";
+import type { UpdateRoom } from "./desktop-updates.ts";
 import { MAX_UPDATED_RUNS, type UpdatedRun } from "./update-notice.ts";
 import { MAX_FOUND, type FoundAccount, type FoundAccounts } from "./found-accounts.ts";
 import {
@@ -111,7 +112,6 @@ import {
   type BriefRead,
   MAX_ROUTINE_RUN_TEXT_CHARS,
   type Routine,
-  type RoutineFile,
   type RoutineSchedule,
   type RoutinesState,
 } from "./routines.ts";
@@ -552,6 +552,7 @@ export const MAX_STEER_ALIAS_COUNT = 16;
 export const MAX_QUEUE_ALIAS_COUNT = 16;
 /** Bots listed, and tasks listed across bots. */
 export const MAX_BOTS = 32;
+export const MAX_WIDGETS_CHARS = 4 * 1024 * 1024;
 /** Google accounts the owner's Settings lists. */
 export const MAX_GOOGLE_ACCOUNTS = 32;
 /** Slack and Discord links Settings lists, everyone's together. */
@@ -763,6 +764,9 @@ export const RUN: Bound = flagged<Run>()({
   stopErrorAt: NUMBER,
   stopUnconfirmed: FLAG,
   sentAgain: FLAG,
+  notGiven: FLAG,
+  sendsAgain: NUMBER,
+  failedOn: ID,
   lastSeq: NUMBER,
   ending: runEnding,
   outcomeKnown: FLAG,
@@ -1103,7 +1107,12 @@ const sentAttachment = object<SentAttachment>()({
   sizeBytes: NUMBER,
   fileId: FILE_ID,
 });
-const sentLink = object<SentThreadLink>()({ key: ID, title: NAME, state: ENUM });
+// Only the engine supplies these links. Each key names a task, as it does in a brief.
+const sentLink = object<SentThreadLink>()({
+  key: id(MAX_BRIEF_ID_CHARS),
+  title: NAME,
+  state: ENUM,
+});
 // Each id with its two quotes, as bounds count JSON characters.
 const skillNoteSkill = object<SkillNoteSkill>()({
   name: id(MAX_SKILL_NAME_CHARS + 2),
@@ -1155,8 +1164,18 @@ const changesSaid = {
   since: NUMBER,
   at: NUMBER,
 };
+/** Which run a bot changed something of itself in (`MadeInRun`). */
+const madeInRun = { turnId: ID, setup: FLAG };
 // The engine cuts a line's name to 100 characters and its path to 200.
 const engineLine = union<EngineLine, "kind">("kind")({
+  "branched-from": object<Extract<EngineLine, { kind: "branched-from" }>>()({
+    kind: ENUM,
+    taskId: ID,
+    messageId: ID,
+    title: NAME,
+    state: ENUM,
+    earlier: FLAG,
+  }),
   "fresh-start": object<Extract<EngineLine, { kind: "fresh-start" }>>()({
     kind: ENUM,
     product: ENUM,
@@ -1178,6 +1197,11 @@ const engineLine = union<EngineLine, "kind">("kind")({
     agent: ENUM,
   }),
   "folder-tools-off": object<Extract<EngineLine, { kind: "folder-tools-off" }>>()({ kind: ENUM }),
+  "google-access": object<Extract<EngineLine, { kind: "google-access" }>>()({
+    kind: ENUM,
+    botId: ID,
+    botSequence: NUMBER,
+  }),
   "folder-asks-each": object<Extract<EngineLine, { kind: "folder-asks-each" }>>()({ kind: ENUM }),
   "folder-settings-off": object<Extract<EngineLine, { kind: "folder-settings-off" }>>()({
     kind: ENUM,
@@ -1212,6 +1236,7 @@ const engineLine = union<EngineLine, "kind">("kind")({
   "routine-changed": object<Extract<EngineLine, { kind: "routine-changed" }>>()({
     kind: ENUM,
     checkInId: ID,
+    changeId: ID,
     messageId: ID,
     name: NAME,
     change: ENUM,
@@ -1231,6 +1256,7 @@ const engineLine = union<EngineLine, "kind">("kind")({
   }),
   "skill-learned": object<Extract<EngineLine, { kind: "skill-learned" }>>()({
     kind: ENUM,
+    ...madeInRun,
     botId: ID,
     changeId: ID,
     name: NAME,
@@ -1321,6 +1347,7 @@ const engineLine = union<EngineLine, "kind">("kind")({
   }),
   "mac-view-only": object<Extract<EngineLine, { kind: "mac-view-only" }>>()({
     kind: ENUM,
+    ...madeInRun,
     botId: ID,
     changeId: ID,
     undone: FLAG,
@@ -1347,6 +1374,7 @@ const engineLine = union<EngineLine, "kind">("kind")({
   // for its quotes and six JSON characters each keeps them whole, whatever they are.
   "bot-setting-changed": object<Extract<EngineLine, { kind: "bot-setting-changed" }>>()({
     kind: ENUM,
+    ...madeInRun,
     botId: ID,
     changeId: ID,
     setting: ENUM,
@@ -1357,6 +1385,7 @@ const engineLine = union<EngineLine, "kind">("kind")({
   // Its levels are efforts, as a move's line keeps them.
   "run-setting-changed": object<Extract<EngineLine, { kind: "run-setting-changed" }>>()({
     kind: ENUM,
+    ...madeInRun,
     botId: ID,
     changeId: ID,
     setting: ENUM,
@@ -1509,10 +1538,14 @@ const missedRun = object<MissedRun>()({
   dueAt: NUMBER,
   timeZone: NAME,
   wallAt: NUMBER,
+  sinceWallAt: NUMBER,
+  days: NUMBER,
+  why: ENUM,
   plan: object<NonNullable<MissedRun["plan"]>>()({ id: BRIEF_ID, name: NAME, until: NUMBER }),
 });
 const limitLowered = object<LimitLowered>()({
   kind: ENUM,
+  ...madeInRun,
   botId: ID,
   changeId: BRIEF_ID,
   from: NUMBER,
@@ -1563,6 +1596,7 @@ const item = flagged<TranscriptItem>()({
   from: person,
   writerUnknown: FLAG,
   broughtOver: FLAG,
+  notAtReset: FLAG,
   cantChange: FLAG,
   directInstruction: FLAG,
   engineLine,
@@ -1574,7 +1608,9 @@ const item = flagged<TranscriptItem>()({
   unfinishedIn: BRIEF_ID,
   settingChange: object<NonNullable<TranscriptItem["settingChange"]>>()({
     changeId: ID,
+    rulesBotId: ID,
     setting: ENUM,
+    installAgent: ENUM,
     undone: FLAG,
     replaced: FLAG,
     yours: FLAG,
@@ -1585,6 +1621,7 @@ const item = flagged<TranscriptItem>()({
   heardUpTo: NUMBER,
   progress: FLAG,
   answerToSave: FLAG,
+  branchable: FLAG,
   routineBrief,
   // Its ids are the engine's own, as a proposed brief's are.
   handedTo: object<HandedTo>()({
@@ -1681,6 +1718,8 @@ export const TRANSCRIPT: Bound = flagged<Transcript>()({
   hasMore: FLAG,
   startsInRun: FLAG,
   earlierLimit: FLAG,
+  readsBack: FLAG,
+  gapBefore: ID,
   listedAs: object<ListedRow>()(listedRow),
   live: object<NonNullable<Transcript["live"]>>()({ runId: ID, text: text(MAX_RUN_TEXT_CHARS) }),
   linkedRuns: map(MAX_LINKED_RUNS, MAX_ID_CHARS, linkedRun),
@@ -1739,20 +1778,28 @@ const connection = object<ConnectionState>()({
   replyQuotes: FLAG,
   quoteTags: FLAG,
   savedAnswers: NUMBER,
+  profileRev: NUMBER,
   signInAttempts: FLAG,
   pushKinds: FLAG,
   pushOffUntil: FLAG,
   pushBotCode: FLAG,
+  pushWidgets: FLAG,
+  pushActivities: FLAG,
   apps: FLAG,
   appsStay: FLAG,
+  widgets: FLAG,
+  pageEdits: FLAG,
   engineStartId: ID,
   botTeams: FLAG,
   botTeamProposals: FLAG,
   botTeamOpen: FLAG,
+  botTeamPause: FLAG,
   routineRestore: FLAG,
   sendsAtReset: FLAG,
+  sendsRunAgain: FLAG,
   routineGuards: FLAG,
   routineFiles: FLAG,
+  teamRoutines: FLAG,
   routineSkip: FLAG,
   checksBots: FLAG,
   macComputer: FLAG,
@@ -1760,6 +1807,7 @@ const connection = object<ConnectionState>()({
   macTaskAccess: FLAG,
   virtualScreen: FLAG,
   googleAccounts: FLAG,
+  wordsRemoved: NUMBER,
   phoneCodes: FLAG,
   calls: FLAG,
   briefs: FLAG,
@@ -1769,12 +1817,16 @@ const connection = object<ConnectionState>()({
   unknownAccounts: FLAG,
   pageRevisions: FLAG,
   botEdits: FLAG,
+  importFileTarget: FLAG,
   askFirst: json(2_048),
   queueSends: FLAG,
   sendsAsRun: FLAG,
+  copySource: FLAG,
   retryTargets: FLAG,
+  skillSamples: FLAG,
   waitsAsSent: FLAG,
   handTo: FLAG,
+  branchTask: FLAG,
   library: FLAG,
   libraryOwn: FLAG,
   canAnswer: FLAG,
@@ -1794,6 +1846,7 @@ const connection = object<ConnectionState>()({
   paired: FLAG,
   engine: FLAG,
   bundledEngine: FLAG,
+  diskFull: FLAG,
   computer: NAME,
   otherComputer: object<OtherComputer>()({
     name: NAME,
@@ -1866,6 +1919,7 @@ const connection = object<ConnectionState>()({
   }),
   ownersDevice: FLAG,
   cantSetTurnLimit: FLAG,
+  checksTurnLimit: FLAG,
   cantRunComputer: FLAG,
   ownersAlone: FLAG,
   onlyReads: FLAG,
@@ -1890,6 +1944,8 @@ const connection = object<ConnectionState>()({
     state: ENUM,
     version: NAME,
     why: ENUM,
+    reason: text(MAX_MESSAGE_LINE_CHARS),
+    retries: FLAG,
     sharing: FLAG,
     service: FLAG,
     launcher: FLAG,
@@ -1927,6 +1983,7 @@ const bot = flagged<Bot>()({
   isDefault: FLAG,
   ownerless: FLAG,
   createdAt: NUMBER,
+  botSequence: NUMBER,
   renameId: ID,
   permissions: ENUM,
   routinesOn: NUMBER,
@@ -1936,6 +1993,7 @@ const bot = flagged<Bot>()({
   usesProfile: FLAG,
   commandsRev: NUMBER,
   instructionsRev: NUMBER,
+  filesRev: NUMBER,
   rules: json(MAX_BOT_RULES_CHARS),
   // At most 64 names, as its rules.
   askFirst: json(MAX_BOT_RULES_CHARS),
@@ -2132,6 +2190,7 @@ const task = flagged<Task>()({
   updatedAt: NUMBER,
   lastInteractionAt: NUMBER,
   runStartedAt: NUMBER,
+  running: object<NonNullable<Task["running"]>>()({ turnId: ID, startedAt: NUMBER }),
   status: ENUM,
   unread: FLAG,
   isMain: FLAG,
@@ -2150,6 +2209,7 @@ const task = flagged<Task>()({
     byOwner: FLAG,
     setting: ENUM,
     live: FLAG,
+    endsWithRun: FLAG,
     stopAsking: FLAG,
     inWords: FLAG,
     title: text(MAX_ASKING_CALL_CHARS),
@@ -2172,6 +2232,7 @@ const task = flagged<Task>()({
   ),
   unreadMarker: NUMBER,
   readThrough: NUMBER,
+  suggestionsAfter: ID,
   replyInProgress: FLAG,
   context: object<TaskContext>()({ used: NUMBER, window: NUMBER, fresh: FLAG }),
   effort: NAME,
@@ -2186,6 +2247,7 @@ const task = flagged<Task>()({
   filesRev: NUMBER,
   noMessages: FLAG,
   cutOff: FLAG,
+  endedAs: ENUM,
   waitsForReset: FLAG,
   notTriedAgain: object<NonNullable<Task["notTriedAgain"]>>()({
     turnId: ID,
@@ -2194,7 +2256,17 @@ const task = flagged<Task>()({
   }),
   lastRun: object<NonNullable<Task["lastRun"]>>()({ id: ID, status: ENUM, asks: FLAG }),
   waitsFor: ID,
+  sendsApart: FLAG,
+  runningOn: id(MAX_BRIEF_ID_CHARS),
   activityAt: NUMBER,
+  askedFromChat: ID,
+  teamPreviewBy: object<NonNullable<Task["teamPreviewBy"]>>()({
+    botId: ID,
+    messageId: ID,
+    from: person,
+    routine: FLAG,
+  }),
+  teamHeld: FLAG,
   teamChat: object<TeamChat>()({
     teamId: ID,
     route: ENUM,
@@ -2211,6 +2283,8 @@ const task = flagged<Task>()({
   routineRun: object<TaskRoutineRun>()({ id: ID, endedAt: NUMBER, failed: FLAG, brief: FLAG }),
   personAtMac: FLAG,
   loadsTools: FLAG,
+  checkingApp: FLAG,
+  limitIn: NUMBER,
   usesMac: FLAG,
   sawMac: FLAG,
   macNeeds: ENUM,
@@ -2333,6 +2407,7 @@ const listedModel = {
   supportsFast: FLAG,
   today: NAME,
   note: NAME,
+  price: ENUM,
   noGoogle: FLAG,
 };
 // Only an agent's own pick names the model it starts on, and that row's id is `DEFAULT_MODEL`: no
@@ -2370,6 +2445,7 @@ const account = object<GatewayAccount>()({
   startsHere: FLAG,
   homeChanged: FLAG,
   out: object<NonNullable<GatewayAccount["out"]>>()({ until: NUMBER, skips: FLAG }),
+  fullUntil: NUMBER,
   ownSignIn: ENUM,
   ownSignedOutBecause: ENUM,
   neverSignedIn: FLAG,
@@ -2377,6 +2453,7 @@ const account = object<GatewayAccount>()({
   programNeeds: ENUM,
   asksNotYet: FLAG,
   programUntried: NUMBER,
+  launcherRefused: FLAG,
   ownSigningIn: FLAG,
   ownLastSignIn: ENUM,
   ownLastSignInId: ID,
@@ -2572,7 +2649,8 @@ const routineSchedule = object<RoutineSchedule>()({
   at: NAME,
   name: NAME,
 });
-const routine = object<Routine>()({
+// As the host's state holds one: with its files' ids, never `files`.
+const routine = object<Omit<Routine, "files">>()({
   change: ID,
   id: ID,
   botId: ID,
@@ -2615,19 +2693,9 @@ const routine = object<Routine>()({
   purpose: ENUM,
   reads: list(BRIEF_READS.length, object<BriefRead>()({ kind: ENUM })),
   deliver: object<BriefDelivery>()({ chat: FLAG, phone: FLAG }),
-  files: list(
-    MAX_ROUTINE_FILES,
-    object<RoutineFile>()({
-      // Both file ids are engine UUIDs. The source id lets a lost save reply be matched.
-      id: id(38),
-      from: id(38),
-      // At most 255 UTF-8 bytes, all double quotes in the longest JSON encoding.
-      name: text(255 * 2 + 2),
-      type: text("application/vnd.clawtrate.page".length + 2),
-      size: scalar(8), // At most 32 MiB per file.
-      lost: scalar(4), // Only true, or absent.
-    }),
-  ),
+  // Engine UUIDs. The files' names are read with the routine (`RoutineWhole`).
+  fileIds: list(MAX_ROUTINE_FILES, id(38)),
+  lostFiles: scalar(4),
   cantReword: FLAG,
   whose: object<NonNullable<Routine["whose"]>>()({ name: NAME, owner: FLAG }),
   runningAt: NUMBER,
@@ -2658,6 +2726,9 @@ export const HELP: Bound = object<HelpState>()({
     HELP_CHECK_IDS.length,
     object<HelpCheck>()({
       id: ENUM,
+      agent: ENUM,
+      version: NAME,
+      failureKind: ENUM,
       unexplained: FLAG,
       outcome: ENUM,
       line: text(MAX_HELP_LINE_CHARS),
@@ -2778,6 +2849,7 @@ export const STATE: Bound = flagged<ClawtrateState>()({
       installSlow: FLAG,
       installUnfinished: FLAG,
       signedOutBecause: ENUM,
+      launcherRefused: FLAG,
       version: text(100),
       programNeeds: ENUM,
       programUntried: NUMBER,
@@ -2789,6 +2861,8 @@ export const STATE: Bound = flagged<ClawtrateState>()({
       updateCommand: text(512),
       homebrewAhead: FLAG,
       updateTo: text(100),
+      updateFrom: text(100),
+      sameCopy: FLAG,
       signingIn: FLAG,
       lastSignIn: ENUM,
       lastSignInId: ID,
@@ -2817,8 +2891,10 @@ export const STATE: Bound = flagged<ClawtrateState>()({
         agents: list(8, ENUM),
         limited: FLAG,
       }),
+      moveLink: object<NonNullable<WorkMachine["moveLink"]>>()({ id: ID, bots: NUMBER }),
       bringing: FLAG,
       sendsFiles: FLAG,
+      canDuplicate: FLAG,
       twoConnected: FLAG,
       models: list(MAX_MACHINE_MODELS, catalogModel, { pool: "machineModels" }),
     }),
@@ -2826,8 +2902,11 @@ export const STATE: Bound = flagged<ClawtrateState>()({
   ),
   botsElsewhere: FLAG,
   cantMakeBots: FLAG,
+  runsHeld: FLAG,
   reviewsStarts: FLAG,
+  projectFolders: FLAG,
   connections: object<ConnectionsState>()({
+    readsAsk: FLAG,
     reviewed: NUMBER,
     accounts: list(
       MAX_GOOGLE_ACCOUNTS,
@@ -2848,6 +2927,7 @@ export const STATE: Bound = flagged<ClawtrateState>()({
             renew: list(3, ENUM),
             send: ENUM,
             stored: FLAG,
+            paused: FLAG,
           }),
         ),
         revokePending: FLAG,
@@ -2942,11 +3022,13 @@ export const STATE: Bound = flagged<ClawtrateState>()({
           role: text(BOT_TEAM_ROLE_MAX_CHARS * 6 + 2),
           removed: NAME,
           unreachable: ENUM,
+          paused: FLAG,
         }),
       ),
     }),
   ),
   removedAppsWithoutBot: FLAG,
+  widgets: json(MAX_WIDGETS_CHARS),
   apps: list(
     MAX_APPS,
     object<AppSummary>()({
@@ -2965,6 +3047,7 @@ export const STATE: Bound = flagged<ClawtrateState>()({
       updatedAt: NUMBER,
     }),
   ),
+  lastEndedImportId: ID,
   engineImport: object<EngineImport>()({
     id: ID,
     product: ENUM,
@@ -2973,6 +3056,7 @@ export const STATE: Bound = flagged<ClawtrateState>()({
     messages: object<EngineImport["messages"]>()({ done: NUMBER }),
   }),
   people: NUMBER,
+  hasTeam: FLAG,
   joining: object<Joining>()({
     letIn: FLAG,
     requests: list(
@@ -3011,6 +3095,11 @@ export const STATE: Bound = flagged<ClawtrateState>()({
       installed: FLAG,
       kind: ENUM,
     }),
+  }),
+  engineCopied: object<NonNullable<ClawtrateState["engineCopied"]>>()({
+    state: ENUM,
+    from: ID,
+    phones: FLAG,
   }),
   engineWork: object<EngineWork>()({
     joined: FLAG,
@@ -3074,6 +3163,7 @@ export const STATE: Bound = flagged<ClawtrateState>()({
       cutOff: FLAG,
       detail: ENUM,
       missing: NUMBER,
+      room: object<UpdateRoom>()({ needed: NUMBER, free: NUMBER }),
       ssh: ENUM,
     }),
   }),

@@ -54,6 +54,12 @@ const actor = z.union([
 export const KNOWS_PERSON_FROM = 1_000_000;
 /** The same for `old`. */
 export const KNOWS_OLD_FROM = 2_000_000;
+/** The same for `behind` and `elsewhere`. */
+export const KNOWS_BEHIND_FROM = 3_000_000;
+/** Stop at the Mac can precede a final typing count. */
+export const KNOWS_STOP_FROM = 4_000_000;
+/** A passive check that timed out, distinct from a missing grant. */
+export const KNOWS_CHECK_TIMEOUT_FROM = 5_000_000;
 
 // Each direction has a closed vocabulary. No paths, launch arguments, raw driver commands
 // or persisted frames cross the private stream.
@@ -83,6 +89,7 @@ const result = z.union([
     status: z.enum([
       "ready",
       "failed",
+      "check-timeout",
       "confirmed",
       "sent",
       "stale",
@@ -94,6 +101,8 @@ const result = z.union([
       "capture-failed",
       "dialog",
       "own-window",
+      "behind",
+      "elsewhere",
       "person",
       "old",
     ]),
@@ -115,6 +124,7 @@ const result = z.union([
 ]) satisfies z.ZodType<ComputerPreview | ComputerResult>;
 export const response = z.union([
   z.strictObject({ version: z.literal(1) }),
+  z.strictObject({ stopped: z.literal(true) }),
   z.strictObject({ id, result }),
 ]);
 export type Response = z.infer<typeof response>;

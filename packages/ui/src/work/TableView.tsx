@@ -700,6 +700,7 @@ export function TableView({
         <TableChart
           head={head}
           rows={shownRows}
+          all={body}
           kinds={kinds}
           choice={choice}
           onChoice={setChoice}
@@ -835,7 +836,7 @@ export function TableView({
                 className="button"
                 data-variant="primary"
                 data-testid="ask-about-cells"
-                title={ASK_WORDS.title}
+                title={ASK_WORDS.title()}
                 onClick={askRange}
               >
                 {ASK_WORDS.action}

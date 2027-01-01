@@ -11,14 +11,16 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ENGINE_PATHS } from "../.github/scripts/ci-plan.ts";
+import { NATIVE_JOBS } from "../.github/scripts/queue-checks.ts";
 import { ENGINE_PATCHELF_VERSION } from "../apps/desktop/packaging/engine-pins.ts";
-import { reached, ROOT, tracked } from "./ci-gate.ts";
+import { reached, requiredFiles, ROOT, tracked } from "./ci-gate.ts";
 
 const yaml = createRequire(join(ROOT, "apps/desktop/package.json"))("js-yaml") as {
   load(text: string): unknown;
 };
 
 type Job = {
+  name?: string;
   needs?: string | string[];
   if?: string;
   "runs-on"?: string;
@@ -100,6 +102,19 @@ describe("the engine-package job's gate", () => {
     expect(workflow.jobs.check!.needs).toContain("engine-package");
   });
 
+  // Release checks look for exactly this form: the target, a comma, then the runner.
+  it("#8524: names each target with its runner, in the form release checks look for", () => {
+    const job = workflow.jobs["engine-package"]!;
+    const names = job.strategy!.matrix.include.map((leg) =>
+      job.name!.replace(/\$\{\{ matrix\.(\w+) \}\}/g, (_, key: string) => String(leg[key])),
+    );
+    expect(names).toEqual([
+      "engine-package (linux-x64, ubuntu-24.04)",
+      "engine-package (linux-arm64, ubuntu-24.04-arm)",
+    ]);
+    expect([...NATIVE_JOBS.engine]).toEqual(names);
+  });
+
   it("lists every file the script reaches outside packages/", () => {
     const missing = [...reached([ENTRY])].filter((file) => !covered.has(file));
     expect(missing, "files pnpm engine:package uses that ENGINE_PATHS leaves out").toEqual([]);
@@ -126,7 +141,6 @@ describe("the engine-package job's gate", () => {
   });
 
   it("lists no path that matches nothing", () => {
-    for (const path of ENGINE_PATHS)
-      expect(tracked(`:(glob)${path}`).length, `${path} matches a file`).toBeGreaterThan(0);
+    requiredFiles(ENGINE_PATHS.map((path) => `:(glob)${path}`));
   });
 });

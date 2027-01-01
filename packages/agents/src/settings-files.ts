@@ -88,9 +88,10 @@ export const OWN_SETTINGS_FOLDERS: readonly (readonly string[])[] = [
  *   in `.agent/`, `_agents/` and `_agent/`, and `.gemini/config.json`, which can name a folder of
  *   the person's to load more from.
  * - OpenCode: nothing, as it is started with its folder's setup off (`OPENCODE_NO_FOLDER_SETUP`).
- * - pi: `AGENTS.override.md`, `AGENTS.md` and `CLAUDE.md`. Its adapter starts it with its folder's
- *   own settings off (`--no-approve`), but for where it keeps its conversations (`sessionDir` in
- *   `.pi/settings.json`). A pi started otherwise also loads `.pi/`, its settings, tool servers,
+ * - pi: nothing but where it keeps its conversations (`sessionDir` in `.pi/settings.json`), as its
+ *   adapter starts it with its folder's own settings off (`--no-approve`) and reading no
+ *   `AGENTS.md` (`--no-context-files`). A pi started otherwise also loads `AGENTS.override.md`,
+ *   `AGENTS.md` and `CLAUDE.md`, `.pi/`, its settings, tool servers,
  *   extensions, skills, prompts and system prompt, and `.agents/skills`, so they are listed too.
  */
 export const LOADED_FILES: readonly string[] = [

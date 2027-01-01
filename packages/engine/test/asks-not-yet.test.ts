@@ -27,6 +27,7 @@ import {
 } from "../src/index.ts";
 import type { CantAskYet } from "../src/bots/ask-words.ts";
 import { CANT_ASK_REFUSED } from "../src/devices/roles.ts";
+import { failureFor } from "../src/devices/whose.ts";
 import { moveSaid } from "../src/move.ts";
 import type { From } from "../src/turns/speaker.ts";
 import type { Decider, Payload } from "../src/types.ts";
@@ -41,21 +42,24 @@ const LIMITED =
   "Asking before changes doesn't work with OpenCode on Windows yet. This computer doesn't allow full access, so choose another agent for Ada.";
 /** The same as someone reads it who can't change the bot. */
 const FOR_A_MEMBER =
-  "Asking before changes doesn't work with OpenCode on Windows yet. Ask a Manager or the owner to choose another agent for Ada, or to give Ada full access.";
+  "Asking before changes doesn't work with OpenCode on Windows yet. A Manager or the owner can choose another agent for Ada or give Ada full access.";
 const capabilitiesOn = (platform: NodeJS.Platform) =>
   new AcpAdapter({
     ...{ agent: OPENCODE, version: "0.0.0-test" },
     host: { platform, exists: () => false },
   }).capabilities();
 
-/** A record of an engine on Windows, with Ada on Codex, or as `ada` says, and a Windows machine. */
+/**
+ * A record of an engine on Windows, or on `here`, with Ada on Codex, or as `ada` says, and a
+ * Windows machine.
+ */
 function onWindows(
   ada: { agent?: string; permissions?: "ask" | "full"; worksOn?: string | null } = {},
+  here: "windows" | "linux" = "windows",
 ) {
   const path = recordPath();
   const cant: CantAskYet = (agent, worksOn) =>
-    agent === "opencode" &&
-    (worksOn === "limited" ? "limited" : worksOn === null || worksOn === "windows");
+    agent === "opencode" && (worksOn === "limited" ? "limited" : (worksOn ?? here) === "windows");
   const held = heldWhereItAsks(cant);
   const own: Record<string, Decider> = { "bot.setting.change": settingChange(() => true) };
   const record = testRecord(path, {
@@ -139,6 +143,47 @@ describe("a bot that asks before changes, on OpenCode on Windows", () => {
     expect(free.commit("bot.copy", { ...free.asked(), sourceId: "bot-1", name: "Ada 3" })).toBe(
       "accepted",
     );
+  });
+
+  it("#6247: a copy of a bot on another computer where it can ask is made there, though it can't ask here", () => {
+    const { commit, bots, ada } = onWindows({ agent: "opencode", worksOn: "linux" });
+    const there = { known: true, runs: true, connected: true, reported: true, ready: ["opencode"] };
+    expect(
+      commit("bot.duplicate", { name: "Ada two", there, worksOn: "linux", copySource: ada() }),
+    ).toBe("accepted");
+    expect(bots().find(({ name }) => name === "Ada two")).toMatchObject({
+      worksOn: "linux",
+      permissions: "ask",
+    });
+  });
+
+  it("#6247: a copy of a bot on a Windows computer isn't made there, though it can ask here, as a bot moved there isn't", () => {
+    const there = { known: true, runs: true, connected: true, reported: true, ready: ["opencode"] };
+    const windows = onWindows({ agent: "opencode", worksOn: "windows" }, "linux");
+    expect(
+      windows.commit("bot.duplicate", {
+        name: "Ada two",
+        there,
+        worksOn: "windows",
+        copySource: windows.ada(),
+      }),
+    ).toBe(line("Ada two"));
+    expect(windows.bots()).toHaveLength(1);
+    // Nor with full access, where that computer doesn't allow it.
+    const full = { agent: "opencode", permissions: "full", worksOn: "limited" } as const;
+    const limited = onWindows(full, "linux");
+    expect(
+      limited.commit("bot.duplicate", {
+        name: "Ada two",
+        there,
+        worksOn: "limited",
+        copySource: limited.ada(),
+      }),
+    ).toBe(LIMITED.replace("for Ada.", "for Ada two."));
+    expect(limited.bots()).toHaveLength(1);
+    expect(
+      onWindows({ agent: "opencode" }, "linux").commit("bot.duplicate", { name: "Ada two" }),
+    ).toBe("accepted");
   });
 
   it("doesn't come from moving a bot to a Windows computer, and one can go to another", () => {
@@ -551,6 +596,17 @@ it("a routine and a message from another bot start nothing there either, and eac
   for (const taskId of [byBot, byRoutine])
     expect(e.failed(taskId)).toEqual([["failed", line("Ada")]]);
   expect(e.started).toEqual([]);
+});
+
+it("#7147: a refusal's details name no other computer to someone who isn't shown them either", () => {
+  const failed = { failureMessage: line("Ada"), failureDetail: line("Ada") };
+  expect(failureFor(failed, true)).toBe(failed);
+  expect(failureFor(failed, false)).toEqual({
+    failureMessage: FOR_A_MEMBER,
+    failureDetail: FOR_A_MEMBER,
+  });
+  const other = { failureMessage: "It failed.", failureDetail: "exit status 1" };
+  expect(failureFor(other, false)).toBe(other);
 });
 
 it("a bot with full access is started there as before", async () => {

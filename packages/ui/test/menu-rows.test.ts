@@ -39,6 +39,23 @@ describe("the composer menus' rules (F-071, F-070)", () => {
     expect(menuAt("@ot now", false)).toBeNull();
   });
 
+  it('#9012: opens "@" after Chinese, Japanese and Thai, which put no space before it', () => {
+    expect(menuAt("これを@ot", false)).toEqual({ trigger: "@", query: "ot", start: 3 });
+    expect(menuAt("请看，@", false)).toEqual({ trigger: "@", query: "", start: 3 });
+    expect(menuAt("ถาม@ot", false)).toEqual({ trigger: "@", query: "ot", start: 3 });
+    expect(menuAt("これを@Garden plan", false, () => true)).toEqual({
+      trigger: "@",
+      query: "Garden plan",
+      start: 3,
+    });
+    // A Japanese or Chinese keyboard types it full-width.
+    expect(menuAt("これを＠ot", false)).toEqual({ trigger: "@", query: "ot", start: 3 });
+    expect(menuAt("ﾃｽﾄ@ot", false)).toEqual({ trigger: "@", query: "ot", start: 3 });
+    for (const text of ["été@ot", "ｍａｉｌ@ot", "１２@ot", "＠＠"])
+      expect(menuAt(text, false), text).toBeNull();
+    expect(menuAt("これ/wea", false)).toBeNull();
+  });
+
   it('goes on past a space in an "@" query only where the menu says the words still match', () => {
     const asked: [string, number][] = [];
     const yes = (phrase: string, start: number) => (asked.push([phrase, start]), true);
@@ -82,6 +99,12 @@ describe("the composer menus' rules (F-071, F-070)", () => {
     expect(matches(weather, "tide")).toBe(false);
     expect(shown(tide)).toBe("tide-table");
     expect(shown(weather)).toBe("/weather");
+  });
+
+  it("#8860: matches a name whose accents a Mac wrote apart", () => {
+    const file: MenuRow = { ...otto, kind: "file", name: "re\u0301sume\u0301.md" };
+    expect(matches(file, "R\u00c9sum\u00e9")).toBe(true);
+    expect(matches({ ...file, name: "r\u00e9sum\u00e9.md" }, "re\u0301s")).toBe(true);
   });
 
   it("leaves a mention where it was typed with the caret after it, and takes a chip's trigger out", () => {

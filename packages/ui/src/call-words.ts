@@ -4,10 +4,11 @@
 // reply's own text, in UTF-16 units, as the record keeps what was heard of it (`heardUpTo`).
 
 import { MAX_MARKDOWN_NESTING } from "@clawtrate/core";
+import { endBareAddresses } from "@clawtrate/engine/bare-addresses";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
+import { gfm } from "@clawtrate/engine/gfm";
 import { nestingOf } from "./work/artifact.ts";
 
 export type Named = "code" | "table" | "list" | "link";
@@ -141,7 +142,12 @@ function heldIn(reply: string): Held[] {
     }
     if ("children" in node) for (const child of node.children) walk(child);
   };
-  walk(fromMarkdown(reply, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }));
+  const tree = fromMarkdown(reply, {
+    extensions: [gfm()],
+    mdastExtensions: [gfmFromMarkdown()],
+  });
+  endBareAddresses(tree);
+  walk(tree);
   return held;
 }
 

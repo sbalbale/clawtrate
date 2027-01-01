@@ -9,6 +9,7 @@ import {
   MAX_CHART_ROWS,
   MAX_CHART_SERIES,
 } from "@clawtrate/core";
+import { amountOf, numberReader } from "./table-order.ts";
 
 /** What a column holds: numbers, dates (written as the ISO form), text, or nothing at all. */
 export type ColumnKind = "number" | "date" | "text" | "empty";
@@ -42,8 +43,11 @@ const GAP_WORDS = new Set([
   "+infinity",
 ]);
 
-/** A number as a table writes one: signs, thousands commas, decimals, an exponent, a trailing %. */
-const NUMBER = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:[eE][+-]?\d+)?%?$/;
+/** A cell's amount, when it is plain, money or a percentage: "12 km" is words to a chart. */
+const charted = (cell: string) => {
+  const amount = amountOf(cell);
+  return amount && /^(?:\p{Sc}|%)?$/u.test(amount.unit) ? amount : null;
+};
 /** A date as the ISO form, with a time or not: what a sheet's dates are written as. */
 const ISO_DATE =
   /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
@@ -56,14 +60,14 @@ const ISO_DATE =
 export const isGap = (cell: string): boolean => {
   const text = cell.trim();
   if (GAP_WORDS.has(text.toLowerCase())) return true;
-  return /\d/.test(text) && NUMBER.test(text) && numberOf(text) === null;
+  return charted(text) !== null && numberOf(text) === null;
 };
 
 /** A cell's number, or null when it isn't one or the device can't hold it (a gap). */
 export function numberOf(cell: string): number | null {
-  const text = cell.trim();
-  if (!/\d/.test(text) || !NUMBER.test(text)) return null;
-  const value = Number(text.replace(/,/g, "").replace(/%$/, ""));
+  const text = charted(cell)?.digits;
+  if (text === undefined) return null;
+  const value = Number(text);
   // Too small to hold, it would read as zero, which is another number.
   if (value === 0 && /^[^eE]*[1-9]/.test(text)) return null;
   return Number.isFinite(value) ? value : null;
@@ -97,22 +101,22 @@ export function dateOf(cell: string): number | null {
  */
 export function columnKinds(rows: readonly (readonly string[])[], columns: number): ColumnKind[] {
   return Array.from({ length: columns }, (_, column) => {
+    const read = numberReader(rows, column);
     let numbers = 0;
-    let percents = 0;
+    const units = new Set<string>();
     let dates = 0;
     let other = 0;
     for (const row of rows) {
-      const cell = row[column] ?? "";
+      const cell = read(row[column] ?? "");
       if (isGap(cell)) continue;
       if (dateOf(cell) !== null) dates += 1;
       else if (numberOf(cell) !== null) {
         numbers += 1;
-        if (cell.trim().endsWith("%")) percents += 1;
+        units.add(charted(cell)!.unit);
       } else other += 1;
     }
-    // Percentages and plain numbers in one column are on two scales (10% and 0.3): not charted.
-    const mixed = percents > 0 && percents < numbers;
-    if (other > 0 || mixed || (numbers > 0 && dates > 0)) return "text";
+    // Percentages and plain numbers, or two currencies, are on two scales (10% and 0.3): not charted.
+    if (other > 0 || units.size > 1 || (numbers > 0 && dates > 0)) return "text";
     if (dates > 0) return "date";
     if (numbers > 0) return "number";
     return "empty";
@@ -211,28 +215,32 @@ export type ChartData = {
  * rows that keep all of them within `MAX_CHART_POINTS` and `MAX_CHART_ROWS`. Bars keep the rows
  * in the order the table shows them, its sort included; a line takes its points in x order, and
  * leaves out a row whose x is a gap. A value that isn't a finite number is a gap, never zero.
+ * `all` is every row, filtered or not: how a column writes its decimals is read from them.
  */
 export function chartData(
   head: readonly string[],
   rows: readonly (readonly string[])[],
   kinds: readonly ColumnKind[],
   choice: ChartChoice,
+  all: readonly (readonly string[])[] = rows,
 ): ChartData {
   const series = choice.values
     .filter((column) => kinds[column] === "number" && column !== choice.x)
     .slice(0, MAX_CHART_SERIES);
   const most = Math.min(MAX_CHART_ROWS, Math.floor(MAX_CHART_POINTS / Math.max(1, series.length)));
   const xIsDate = kinds[choice.x] === "date";
+  const readX = numberReader(all, choice.x);
+  const readers = series.map((column) => numberReader(all, column));
   let drawn = rows.map((row, index) => {
     const whole = choice.x === ROW_NUMBER ? String(index + 1) : (row[choice.x] ?? "");
-    const x = choice.kind === "line" ? (xIsDate ? dateOf(whole) : numberOf(whole)) : null;
+    const x = choice.kind === "line" ? (xIsDate ? dateOf(whole) : numberOf(readX(whole))) : null;
     const cells = series.map((column) => (row[column] ?? "").trim());
     return {
       label: shortLabel(whole),
       whole,
       x,
       cells,
-      values: cells.map((cell) => (isGap(cell) ? null : numberOf(cell))),
+      values: cells.map((cell, index) => numberOf(readers[index]!(cell))),
     };
   });
   if (choice.kind === "line")

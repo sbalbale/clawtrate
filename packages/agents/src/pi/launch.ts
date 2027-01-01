@@ -199,9 +199,23 @@ export interface PiStart {
 }
 
 /**
+ * pi's own MCP support, by the name it loads it under (`builtInExtensions` in pi's
+ * `packages/coding-agent/src/extensions/index.ts`, the same from 1.5.1 to 1.12.0). It connects the
+ * tool servers registered with it, unless the person turned it off in pi's settings.
+ */
+export const PI_MCP_EXTENSION = "builtin:mcp";
+
+/**
  * A session's arguments: pi on its standard input and output, with none of the folder's own pi
- * settings, extensions, tool servers, skills or prompts (`--no-approve`), in the conversation of
+ * settings, extensions, tool servers, skills or prompts (`--no-approve`), and none of the
+ * `AGENTS.md` or `CLAUDE.md` files of the folder, the folders above it or pi's own
+ * (`--no-context-files`): pi takes only the first of them in a folder, so the engine hands it the
+ * bot's instructions instead (`instructions`), in the conversation of
  * `sessionId`. A model or a level that pi would not read as one is left out, and the turn says so.
+ * With the engine's tools none of the person's own extensions load (`--no-extensions`), as pi gives
+ * each extension every registered tool server, the key to the engine's included
+ * (`pi.getMcpServers()`). Of pi's own only its MCP support loads then, by name, beside the
+ * engine's: a name pi doesn't know would stop it starting.
  */
 export function piSessionArgs(start: PiStart): string[] {
   const model = start.model === undefined ? undefined : piModelOf(start.model);
@@ -213,12 +227,15 @@ export function piSessionArgs(start: PiStart): string[] {
     "--mode",
     "rpc",
     "--no-approve",
+    "--no-context-files",
     "--session-id",
     start.sessionId,
     ...(model === undefined ? [] : ["--model", `${model.provider}/${model.modelId}`]),
     ...(effort === undefined ? [] : ["--thinking", effort]),
     ...(start.instructions === undefined ? [] : ["--append-system-prompt", start.instructions]),
-    ...(start.tools === undefined ? [] : ["--extension", start.tools]),
+    ...(start.tools === undefined
+      ? []
+      : ["--no-extensions", "--extension", PI_MCP_EXTENSION, "--extension", start.tools]),
   ];
 }
 

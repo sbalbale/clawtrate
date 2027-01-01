@@ -15,6 +15,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BridgeProvider } from "../src/bridge.tsx";
 import { MAIL_NOT_CONFIRMED } from "../src/cards/mail-words.ts";
 import { ActivityPage } from "../src/connections/ActivityPage.tsx";
+import { botsToldApart } from "../src/connections/bot-words.ts";
 import { noAccountWords, useConnectionsSection } from "../src/connections/Connections.tsx";
 import { ACCESS_WORDS as W } from "../src/connections/words.ts";
 import { clockTime } from "../src/format.ts";
@@ -530,4 +531,60 @@ it("#6358: Google's page without an account says why", () => {
     [{ backgroundEngine: undefined }, undefined],
   ] as const)
     expect(named(change, homes && [...homes])).toBe("Google accounts are only shown on Desk.");
+});
+
+it("#7192: a bot's Google activity excludes its predecessor with the same id, while All bots keeps both", async () => {
+  const page = await open(() => [
+    { ...TRY, id: 1, at: Date.now(), botName: null, outcome: "blocked" },
+    { ...TRY, id: 2, at: Date.now(), outcome: "ok" },
+  ]);
+  await page.change({ filter: PIP.id });
+  expect(page.shown()).toContain("Allowed");
+  expect(page.shown()).not.toContain(W.removedBot);
+  await page.change({ filter: null });
+  expect(page.shown()).toContain("Allowed");
+  expect(page.shown()).toContain(W.removedBot);
+});
+
+it("#7192: replacing a bot while Activity is open keeps its previous attempts out of the new bot's list even if the read fails", async () => {
+  const old = {
+    ...TRY,
+    id: 1,
+    at: new Date(2026, 11, 26, 14, 35).getTime(),
+    outcome: "ok" as const,
+  };
+  let replaced = false;
+  const page = await open(() => {
+    if (replaced) throw new Error("Offline");
+    return [old];
+  });
+  await page.change({ filter: PIP.id });
+  expect(page.shown()).toContain("Allowed");
+  replaced = true;
+  const bots = [{ ...PIP, createdAt: Date.now() }];
+  await page.change({ bots, filter: PIP.id });
+  expect(page.shown()).not.toContain("Allowed");
+  expect(page.shown()).toContain(W.tryAgain);
+  await page.change({ bots, filter: null });
+  expect(page.shown()).toContain("Allowed");
+  expect(page.shown()).toContain(W.removedBot);
+});
+
+it("#7374: Activity names two bots with one name as the filter does", async () => {
+  const bots = botsToldApart([
+    { ...PIP, theme: "Travel" },
+    { ...PIP, id: "desk", theme: "Invoices" },
+  ]);
+  const at = new Date(2026, 11, 26, 14, 30).getTime();
+  const page = await open(() => [
+    { ...TRY, id: 1, at, outcome: "ok" },
+    { ...TRY, id: 2, at, botId: "desk", outcome: "blocked" },
+    { ...TRY, id: 3, at, botName: null, outcome: "blocked" },
+  ]);
+  await page.change({ bots });
+  await page.pass(0);
+  expect(page.shown()).toContain("Pip · Travel · Read Gmail");
+  expect(page.shown()).toContain("Pip · Invoices · Read Gmail");
+  // One that was removed has no name, whoever has its id now.
+  expect(page.shown()).toContain(W.removedBot);
 });

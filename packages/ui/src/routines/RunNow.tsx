@@ -2,6 +2,7 @@
 // same words, how that went, with the way to the chat the new run is in. Who shows it says when it
 // is offered: on a missed run's line (`RunMissed.tsx`), and on a failed run (`failedRunOffer` in
 // `runnable.ts`).
+import { SignInButton } from "../setup/SignInButton.tsx";
 import type { ConnectionState, Routine, RoutineRun, RoutineRuns, Task } from "@clawtrate/core";
 import {
   type MouseEvent,
@@ -20,9 +21,10 @@ import type { Read } from "./read.ts";
 import { CHANGED_SINCE } from "./refusals.ts";
 import { running } from "./runnable.ts";
 import { RunReviewCard, useRunReview } from "./RunReview.tsx";
+import { runFailure } from "./run-reason.ts";
 import { runOutcome } from "./schedule.ts";
 import { WaitingChat } from "./WaitingChat.tsx";
-import { newRunWords, RUN_CHATS } from "./words.ts";
+import { isOver, newRunWords, RUN_CHATS } from "./words.ts";
 
 const NO_TASKS: readonly Task[] = [];
 
@@ -54,10 +56,11 @@ const ended = (run: RoutineRun) =>
  */
 function useNewRun(
   runs: Read<RoutineRuns> | undefined,
-  runId: string | null,
+  started: Started | null,
   announce: (text: string) => void,
-): { words: string; helper: string | undefined } | null {
-  const { workMachines } = useClawtrateState();
+): { words: string; signIn: string | undefined; helper: string | undefined } | null {
+  const { connection, workMachines, accounts } = useClawtrateState();
+  const runId = started?.runId ?? null;
   const [last, setLast] = useState<RoutineRun | null>(null);
   const found =
     runId !== null && runs?.status === "ready"
@@ -68,7 +71,20 @@ function useNewRun(
   const words =
     run &&
     newRunWords(
-      run.waiting ? "Waiting for you" : runOutcome(run, true, awayWait(workMachines, run)).text,
+      run.waiting
+        ? "Waiting for you"
+        : runOutcome(
+            run,
+            true,
+            awayWait(workMachines, run),
+            undefined,
+            runFailure(
+              run,
+              connection,
+              workMachines,
+              started ? { accounts, botId: started.last.botId, workMachines } : undefined,
+            )?.reason,
+          ).text,
     );
   const told = run && (run.waiting || ended(run)) ? words : null;
   useEffect(() => {
@@ -76,7 +92,7 @@ function useNewRun(
   }, [told, announce]);
   return words === null
     ? null
-    : { words, helper: run?.waiting ? run.waitingSessionKey : undefined };
+    : { words, signIn: run?.signIn, helper: run?.waiting ? run.waitingSessionKey : undefined };
 }
 
 /**
@@ -115,6 +131,7 @@ function StartedRun({
       data-testid="missed-run-started"
     >
       {said}
+      {recorded?.signIn && <SignInButton subscription={recorded.signIn} />}
       {onOpen && recorded?.helper ? (
         <WaitingChat botId={null} taskKey={recorded.helper} onOpenTask={onOpen} />
       ) : elsewhere ? (
@@ -189,7 +206,8 @@ export function RunNow({
     : accounts.bindings.find((each) => each.botId === held?.botId);
   const out = accounts.accounts.find((each) => each.id === binding?.account)?.out;
   const until = out?.skips ? out.until : null;
-  const usedUp = useNowUntil([until]) < (until ?? 0);
+  const now = useNowUntil([until]);
+  const usedUp = now < (until ?? 0);
   const routine = usedUp ? null : offers(routines.routines, connection, tasks);
   const [started, setStarted] = useState<Started | null>(null);
   const [review, readAgain] = useRunReview(
@@ -230,7 +248,7 @@ export function RunNow({
       return ran;
     },
   };
-  const recorded = useNewRun(runs, started?.runId ?? null, announce);
+  const recorded = useNewRun(runs, started, announce);
   const run = (ready?.routine ?? routine)?.enabled ? "Run now" : "Run once now";
   // The button goes as the routine runs: what is said under it takes the focus from the press.
   const under = useRef<HTMLDivElement>(null);
@@ -285,7 +303,7 @@ export function RunNow({
       data-look={reviews ? undefined : "card"}
       {...(!reviews && focus)}
     >
-      <RunNoteLine note={said} routine={held} />
+      <RunNoteLine note={said} routine={held} paused={!held.enabled && !isOver(held, now)} />
       {atLimit && <RunAtLimit routine={held} actions={actions} />}
       {started && !note && (
         <StartedRun
@@ -306,6 +324,7 @@ export function RunNow({
       {review && (
         <RunReviewCard
           review={review}
+          now={now}
           tasks={tasks}
           taskKey={taskKey}
           bot={bots.find((each) => each.id === (ready?.routine ?? held)?.botId)?.name ?? "its bot"}

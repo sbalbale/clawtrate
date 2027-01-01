@@ -2,13 +2,16 @@
 // agent: a turn that failed is tried again with the same words, link and file, the file by its id;
 // a message whose turn never started is sent again and its copy that never ran removed. Closing its
 // card removes nothing.
-import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   AttachmentStore,
   CHANGED_WHILE_CHOOSING,
   initialState,
   parseBridgeCommand,
+  SENT_AGAIN,
   newSendId,
   sendAgainId,
   sendAgainPrefix,
@@ -16,14 +19,16 @@ import {
   type BridgeSession,
 } from "@clawtrate/core";
 import { UnansweredError, type LateAnswer, type ScriptStep } from "@clawtrate/agents";
+import type { AgentRequest, Turn, WorkItem } from "@clawtrate/engine/wire";
 import { describe, expect, it, vi } from "vitest";
 import { tempDir } from "../../../test/temp-dir.ts";
+import { routineWords } from "../../ui/src/message-words.ts";
 import { readWhole } from "../src/commands/files.ts";
 import { NOT_TO_RETRY } from "../src/commands/retry.ts";
 import { OutcomeUnknownError } from "../src/errors.ts";
 import { runOf as foldedRun } from "../src/fold/runs.ts";
 import { accountIdOf, createEngineSession, DEFAULT_MODEL } from "../src/index.ts";
-import { canRepeat } from "../src/requests.ts";
+import { canRepeat, EngineRefusal } from "../src/requests.ts";
 import { bot, engine, peer, stamp, until, type Peer } from "./engine.ts";
 import { otherComputer, SIGNED_IN } from "./other-computer.ts";
 
@@ -466,6 +471,298 @@ describe("Try again on a turn that failed, on the engine", () => {
   });
 });
 
+describe("Send again on a run stopped before its bot had the message", () => {
+  /** What a run waits for while a test holds it. */
+  const PAUSED: ScriptStep[] = [{ type: "pause", ms: 1 }, ...ANSWER];
+
+  /**
+   * A message with a file and a link, stopped while the chat's first run still goes; `ends` lets
+   * that one end. `given`: what the bot's program was given so far of the message.
+   */
+  async function stoppedEarly() {
+    const held = Promise.withResolvers<void>();
+    const { address, agent } = await engine([PAUSED, ANSWER, ANSWER], {
+      agent: { clock: { sleep: () => held.promise } },
+    });
+    const me = await peer(address);
+    const botId = await bot(me);
+    const store = new HostStore();
+    const session = createEngineSession(me.client, { attachments: store });
+    const other = (await session.apply({ type: "newTask", botId, label: "Bed notes" })).key;
+    const { key } = await session.apply({ type: "newTask", botId, label: "Plan" });
+    await session.apply({ type: "openSession", key });
+    const first = await session.apply({
+      ...{ type: "sendMessage", key, text: "Water the ferns", mode: "auto", attachmentIds: [] },
+    });
+    await until(me.client, () => agent.started.length === 1);
+    const meta = { fileName: "notes.txt", mimeType: "text/plain" };
+    const file = store.add(meta, NOTES.byteLength, () => NOTES.toString("base64")).id;
+    const { messageId } = await session.apply({
+      ...{ type: "sendMessage", key, text: "Look at these", mode: "queue", attachmentIds: [file] },
+      linkKeys: [other],
+    });
+    const waits = await until(me.client, () => runOf(me, key, messageId));
+    await session.apply({ type: "stopRun", key, runId: waits.id });
+    await until(me.client, () => runOf(me, key, messageId)?.state === "stopped");
+    const given = () => agent.started.filter(({ text }) => text.includes("Look at these"));
+    const ends = () => held.resolve();
+    return { address, me, session, key, other, first: first.messageId, messageId, given, ends };
+  }
+  /** Another device with the chat open, once it knows how that run ended. */
+  async function device(address: string, key: string, messageId: string) {
+    const it = await peer(address);
+    await it.apply({ type: "openSession", key });
+    await until(it.client, () => runOf(it, key, messageId)?.state === "stopped");
+    return it;
+  }
+
+  it("#8692: is told apart from one the bot had, as it happens and read anew", async () => {
+    const { address, me, session, key, first, messageId, given } = await stoppedEarly();
+    const running = runOf(me, key, first)!;
+    await session.apply({ type: "stopRun", key, runId: running.id });
+    await until(me.client, () => runOf(me, key, first)?.state === "stopped");
+    for (const each of [me, await device(address, key, messageId)]) {
+      expect(runOf(each, key, messageId)).toMatchObject({ state: "stopped", notGiven: true });
+      expect(runOf(each, key, first)).toMatchObject({ state: "stopped" });
+      expect(runOf(each, key, first)).not.toHaveProperty("notGiven");
+    }
+    expect(given()).toEqual([]);
+  });
+
+  it("#8692: sends its words, file and link once, and isn't offered on the old run again", async () => {
+    const { me, session, key, other, messageId, given, ends } = await stoppedEarly();
+    const [held] = persons(me, key).at(-1)!.files;
+    const { messageId: again } = await session.apply({ type: "sendAgain", key, messageId });
+    expect(again).not.toBe(messageId);
+    expect(frames(me, "file.put.begin")).toHaveLength(1);
+    expect(frames(me, "message.send").at(-1)!.payload).toMatchObject({ files: [held!.id] });
+    const copy = await until(me.client, () => persons(me, key).find(({ id }) => id === again));
+    expect(copy).toMatchObject({ text: "Look at these", files: [{ name: "notes.txt" }] });
+    expect(copy.links.map((link) => link.taskId)).toEqual([other]);
+    await until(me.client, () => runOf(me, key, messageId)?.sentAgain);
+    expect(await session.apply({ type: "sendAgain", key, messageId })).toEqual({
+      messageId: again,
+    });
+    ends();
+    await until(me.client, () => runOf(me, key, again)?.state === "completed");
+    expect(given()).toHaveLength(1);
+    expect(persons(me, key)).toHaveLength(3);
+    expect(runOf(me, key, messageId)).toMatchObject({ notGiven: true, sentAgain: true });
+  });
+
+  it("#8692: pressed on two devices at the same time, it goes once and neither offers it again", async () => {
+    const { address, me, session, key, messageId, given, ends } = await stoppedEarly();
+    const there = await device(address, key, messageId);
+    const press = { type: "sendAgain", key, messageId } as const;
+    const [mine, theirs] = await Promise.all([session.apply(press), there.apply(press)]);
+    expect(theirs).toEqual(mine);
+    expect(frames(there, "message.send")).toHaveLength(1);
+    ends();
+    for (const each of [me, there]) {
+      await until(each.client, () => runOf(each, key, mine.messageId)?.state === "completed");
+      expect(runOf(each, key, messageId)?.sentAgain).toBe(true);
+      expect(persons(each, key)).toHaveLength(3);
+    }
+    expect(given()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the turn limit stopped", { stopReason: "limit" }],
+    ["a restart stopped", { failureKind: "engine-restarted" }],
+    ["a restart didn't carry on", { recovery: { generation: 1, outcome: "not-resumed", at: 1 } }],
+    ["failed", { status: "failed" }],
+  ] as const)("#8692: one %s says so in its own words", async (_, more) => {
+    const { me, key, messageId } = await stoppedEarly();
+    const turn = me.client.record(key)!.turns.find((each) => each.messageId === messageId)!;
+    expect(foldedRun(turn, [], [], null)).toHaveProperty("notGiven", true);
+    expect(foldedRun({ ...turn, ...more }, [], [], null)).not.toHaveProperty("notGiven");
+  });
+
+  it("#8692: one whose engine doesn't say whether the bot had it is never said not to have", async () => {
+    const { me, key, messageId } = await stoppedEarly();
+    const turn = me.client.record(key)!.turns.find((each) => each.messageId === messageId)!;
+    const { handed, ...silent } = turn;
+    expect(handed).toBe(false);
+    expect(foldedRun(silent as Turn, [], [], null)).not.toHaveProperty("notGiven");
+  });
+
+  it("#8692: one with a step or a card is never said not to have reached the bot", async () => {
+    const { me, key, messageId } = await stoppedEarly();
+    const turn = me.client.record(key)!.turns.find((each) => each.messageId === messageId)!;
+    const of = { turnId: turn.id, taskId: key };
+    const step: WorkItem = {
+      ...{ id: "i1", ...of, title: "ls", detail: null, ordinal: 1 },
+      kind: "command",
+      status: "completed",
+    };
+    const card: AgentRequest = {
+      ...{ id: "q1", ...of, prompt: "Which bed?", options: [], answer: null, createdAt: 1 },
+      kind: "question",
+      status: "skipped",
+    };
+    expect(foldedRun(turn, [], [], null)).toHaveProperty("notGiven", true);
+    expect(foldedRun(turn, [step], [], null)).not.toHaveProperty("notGiven");
+    expect(foldedRun(turn, [], [card], null)).not.toHaveProperty("notGiven");
+  });
+
+  it("#8692: one stopped early once more is offered itself, and the first one isn't", async () => {
+    const { me, session, key, messageId, given, ends } = await stoppedEarly();
+    const copy = (await session.apply({ type: "sendAgain", key, messageId })).messageId;
+    const waits = await until(me.client, () => runOf(me, key, copy));
+    await session.apply({ type: "stopRun", key, runId: waits.id });
+    await until(me.client, () => runOf(me, key, copy)?.notGiven);
+    expect(runOf(me, key, copy)).not.toHaveProperty("sentAgain");
+    expect(runOf(me, key, messageId)?.sentAgain).toBe(true);
+    const last = (await session.apply({ type: "sendAgain", key, messageId: copy })).messageId;
+    ends();
+    await until(me.client, () => runOf(me, key, last)?.state === "completed");
+    expect(given()).toHaveLength(1);
+  });
+});
+
+describe("Try again on a run given several messages", () => {
+  /**
+   * A chat whose first run was given "One", "Two" and "Three", and failed; its engine `older`, or as
+   * one with a team marks the messages in `refused`, which would be refused at a plan's reset.
+   */
+  async function several(older = false, refused?: readonly string[]) {
+    const held = Promise.withResolvers<void>();
+    const { address, agent } = await engine([[{ type: "pause", ms: 1 }, ...FAIL], ANSWER], {
+      agent: { clock: { sleep: () => held.promise }, capabilities: { canSteer: true } },
+    });
+    const me = await peer(address, {
+      reshape(frame) {
+        if (older && frame.t === "welcome") delete frame.sendsRunAgain;
+        for (const list of [frame.events, frame.messages])
+          for (const each of refused && Array.isArray(list) ? list : []) {
+            const payload = each.payload ?? each;
+            if (payload.role !== "person") continue;
+            payload.from = { owner: true, you: true };
+            if (refused!.includes(payload.text)) payload.notAtReset = true;
+          }
+      },
+    });
+    const { key } = await me.apply({ type: "newTask", botId: await bot(me), label: "Plan" });
+    await me.apply({ type: "openSession", key });
+    const send = (text: string) =>
+      me.apply({ type: "sendMessage", key, text, mode: "auto", attachmentIds: [] });
+    const { messageId } = await send("One");
+    await until(me.client, () => me.client.record(key)?.turns[0]?.canSteer);
+    await send("Two");
+    await send("Three");
+    await vi.waitFor(() => expect(agent.steered).toEqual(["Two", "Three"]));
+    held.resolve();
+    await until(me.client, () => runOf(me, key, messageId)?.state === "failed");
+    // What the chat shows of a message as it goes.
+    const shown = vi.spyOn(me.client, "sending");
+    return { address, agent, me, key, messageId, shown };
+  }
+  const ALL = "One\n\nTwo\n\nThree";
+
+  it("#6185: says how many it sends, and sends them as one, in order, with one run", async () => {
+    const { agent, me, key, messageId, shown } = await several();
+    expect(runOf(me, key, messageId)).toMatchObject({ sendsAgain: 3 });
+    const { messageId: copy } = await me.apply({ type: "sendAgain", key, messageId });
+    await answered(me, key);
+    expect(shown.mock.calls.at(-1)![1]).toMatchObject({ text: ALL });
+    expect(persons(me, key).map(({ text }) => text)).toEqual(["One", "Two", "Three", ALL]);
+    expect(persons(me, key).at(-1)!.id).toBe(copy);
+    expect(agent.started.map((turn) => turn.text)).toEqual(["One", ALL]);
+    expect(agent.steered).toHaveLength(2);
+    expect(runOf(me, key, messageId)).toMatchObject({ sentAgain: true });
+    expect(runOf(me, key, messageId)).not.toHaveProperty("sendsAgain");
+  });
+
+  it("#6185: pressed on two devices at once it makes one run, and neither offers it again", async () => {
+    const { address, agent, me, key, messageId } = await several();
+    const other = await opened(address, key, messageId);
+    expect(runOf(other, key, messageId)!.sendsAgain).toBe(3);
+    const press = (on: Peer) => on.apply({ type: "sendAgain", key, messageId });
+    const [mine, theirs] = await Promise.all([press(me), press(other)]);
+    expect(theirs).toEqual(mine);
+    for (const each of [me, other]) {
+      await until(each.client, () => runOf(each, key, messageId)?.sentAgain);
+      expect(persons(each, key).map(({ text }) => text)).toEqual(["One", "Two", "Three", ALL]);
+    }
+    await answered(me, key);
+    expect(agent.started).toHaveLength(2);
+    // A device that opens the chat later knows it too.
+    const later = await opened(address, key, messageId);
+    expect(runOf(later, key, messageId)!.sentAgain).toBe(true);
+    expect(await press(later)).toEqual(mine);
+  });
+
+  it.each([
+    ["the first", ["One"], undefined, "One"],
+    ["one said into it", ["Two"], 2, "One\n\nThree"],
+    ["none", [], 3, ALL],
+  ])(
+    "#8812: the chat keeps the engine's mark on %s, and counts and shows only what is sent",
+    async (_, refused, count, words) => {
+      const { me, key, messageId, shown } = await several(false, refused);
+      const items = me.client.state.transcripts[key]!.items.filter(({ role }) => role === "user");
+      expect(items.map(({ notAtReset }) => notAtReset)).toEqual(
+        ["One", "Two", "Three"].map((text) => refused.includes(text) || undefined),
+      );
+      expect(runOf(me, key, messageId)!.sendsAgain).toBe(count);
+      await me.apply({ type: "sendAgain", key, messageId });
+      expect(shown.mock.calls.at(-1)![1]).toMatchObject({ text: words });
+    },
+  );
+
+  it("#6185: an older engine gets what it always got, and the chat shows the first message alone as it goes", async () => {
+    const { me, key, messageId, shown } = await several(true);
+    expect(me.client.state.connection.sendsRunAgain).toBe(false);
+    await me.apply({ type: "sendAgain", key, messageId });
+    expect(shown.mock.calls.at(-1)![1]).toMatchObject({ text: "One", attachments: [] });
+    expect(frames(me, "message.send").at(-1)!.payload).toEqual({
+      ...{ taskId: key, text: "One", again: messageId },
+    });
+  });
+
+  it("#6185: gives the bot the files of each message, more than one is sent with, and again when that fails too", async () => {
+    const held = Promise.withResolvers<void>();
+    const { address, agent } = await engine([[{ type: "pause", ms: 1 }, ...FAIL], FAIL, ANSWER], {
+      agent: { clock: { sleep: () => held.promise }, capabilities: { canSteer: true } },
+    });
+    const me = await peer(address);
+    const store = new HostStore();
+    const session = createEngineSession(me.client, { attachments: store });
+    const { key } = await session.apply({ type: "newTask", botId: await bot(me), label: "Plan" });
+    await session.apply({ type: "openSession", key });
+    const names = (text: string) => [1, 2, 3, 4, 5, 6].map((n) => `${text}${n}.txt`);
+    const send = (text: string) => {
+      const attachmentIds = names(text).map(
+        (name) =>
+          store.add({ fileName: name, mimeType: "text/plain" }, name.length, () =>
+            Buffer.from(name).toString("base64"),
+          ).id,
+      );
+      return session.apply({ type: "sendMessage", key, text, mode: "auto", attachmentIds });
+    };
+    const { messageId } = await send("One");
+    await until(me.client, () => me.client.record(key)?.turns[0]?.canSteer);
+    await send("Two");
+    await vi.waitFor(() => expect(agent.steered).toHaveLength(1));
+    held.resolve();
+    const failed = (n: number) =>
+      until(me.client, () => me.client.record(key)?.turns[n]?.status === "failed");
+    await failed(0);
+    const { messageId: copy } = await session.apply({ type: "sendAgain", key, messageId });
+    await failed(1);
+    await session.apply({ type: "sendAgain", key, messageId: copy });
+    await answered(me, key);
+    const all = ["One", "Two"].flatMap(names);
+    expect(agent.started).toHaveLength(3);
+    for (const turn of agent.started.slice(1)) {
+      expect(turn.files?.map(({ name }) => name)).toEqual(all);
+      expect(turn.files?.map(({ path }) => readFileSync(path, "utf8"))).toEqual(all);
+    }
+    const item = me.client.state.transcripts[key]!.items.find((each) => each.messageId === copy)!;
+    expect(item.attachments?.map(({ fileName }) => fileName)).toEqual(all);
+  });
+});
+
 describe("#7395: a retry on the plan and computer shown", () => {
   const retryOn = { subscription: "codex", worksOn: null };
   it.each(["sendAgain", "retryNotRun"] as const)(
@@ -854,8 +1151,10 @@ describe("a message whose turn never started, on the engine", () => {
         : command(kind, payload, outgoing);
     const press = () =>
       session.apply({ type: "retryNotRun", key, runId: turn.id, stamp: stamp(me.client) });
-    await expect(press()).rejects.toThrow();
-    await expect(press()).rejects.toThrow();
+    // Each says first that the message went (#7254), as nothing else does.
+    const said = `${SENT_AGAIN} Clawtrate couldn't confirm that the original was removed.`;
+    await expect(press()).rejects.toThrow(said);
+    await expect(press()).rejects.toThrow(said);
     expect(frames(me, "message.send")).toHaveLength(2);
     await until(me.client, () => persons(me, key).length === 2);
     expect(persons(me, key).map((each) => each.id)).toContain(messageId);
@@ -866,6 +1165,63 @@ describe("a message whose turn never started, on the engine", () => {
     expect(frames(next, "message.send")).toHaveLength(0);
     await until(next.client, () => persons(next, key).length === 1);
     expect(persons(next, key)[0]!.id).not.toBe(messageId);
+  });
+
+  it.each(["failed", "It isn't known whether this was done. Check before you try again."])(
+    "#7254: the original is still listed after an uncertain removal (%s), so the retry says what went",
+    async (reason) => {
+      const { me, session, key, messageId, turn } = await sent([ANSWER], false);
+      const command = me.client.command.bind(me.client);
+      me.client.command = (kind, payload, outgoing) =>
+        kind === "message.delete"
+          ? Promise.reject(new EngineRefusal(reason))
+          : command(kind, payload, outgoing);
+      await expect(
+        session.apply({ type: "retryNotRun", key, runId: turn.id, stamp: stamp(me.client) }),
+      ).rejects.toThrow(`${SENT_AGAIN} Clawtrate couldn't confirm that the original was removed.`);
+      await until(me.client, () => persons(me, key).length === 2);
+      expect(persons(me, key).map((each) => each.id)).toContain(messageId);
+    },
+  );
+
+  it.each([
+    ["the answer was lost", new OutcomeUnknownError()],
+    ["the engine failed after it", new EngineRefusal("failed")],
+    [
+      "the engine can't tell",
+      new EngineRefusal("It isn't known whether this was done. Check before you try again."),
+    ],
+  ])("#7254: a removal that was done, though %s, is never said to have failed", async (_, lost) => {
+    const { me, session, key, messageId, turn } = await sent([ANSWER], false);
+    const command = me.client.command.bind(me.client);
+    me.client.command = async (kind, payload, outgoing) => {
+      const done = await command(kind, payload, outgoing);
+      if (kind === "message.delete") {
+        // The record can confirm the removal even when the command's reply is a refusal.
+        await until(
+          me.client,
+          () =>
+            persons(me, key).some((each) => each.id !== messageId) &&
+            persons(me, key).every((each) => each.id !== messageId),
+        );
+        throw lost;
+      }
+      return done;
+    };
+    const retry = session.apply({
+      type: "retryNotRun",
+      key,
+      runId: turn.id,
+      stamp: stamp(me.client),
+    });
+    if (lost instanceof EngineRefusal) await expect(retry).resolves.toBeUndefined();
+    else
+      await expect(retry).rejects.toThrow(
+        `${SENT_AGAIN} Clawtrate couldn't confirm that the original was removed.`,
+      );
+    // The original is gone, and its copy alone is there.
+    await until(me.client, () => persons(me, key).length === 1);
+    expect(persons(me, key)[0]!.id).not.toBe(messageId);
   });
 
   it("#5899: closing its card keeps the message, its link and its file, also after a restart", async () => {
@@ -895,7 +1251,9 @@ describe("a message whose turn never started, on the engine", () => {
     const { me, session, key, turn } = await sent([FAIL, ANSWER]);
     await expect(
       session.apply({ type: "retryNotRun", key, runId: turn.id, stamp: stamp(me.client) }),
-    ).rejects.toThrow("The bot has already read this message.");
+    ).rejects.toThrow(
+      `${SENT_AGAIN} The original couldn't be removed. The bot has already read this message.`,
+    );
     await until(me.client, () => persons(me, key).length === 2);
     await answered(me, key);
   });
@@ -914,5 +1272,159 @@ describe("a message whose turn never started, on the engine", () => {
     expect(frames(me, "message.send")).toHaveLength(1);
     expect(frames(me, "message.delete")).toHaveLength(0);
     expect(frames(me, "file.put.begin")).toHaveLength(1);
+  });
+});
+
+describe("#5961: a message sent again, and the routine that could be made from it", () => {
+  const item = (me: Peer, key: string, id: string) =>
+    until(me.client, (state) =>
+      state.transcripts[key]?.items.find((each) => each.messageId === id),
+    );
+  const failed = (me: Peer, key: string, id: string) =>
+    until(me.client, () =>
+      me.client
+        .record(key)
+        ?.turns.some((each) => each.messageId === id && each.status === "failed"),
+    );
+  /** A new chat whose first message is these words, on an engine whose turns play `turns`. */
+  async function chat(turns: ScriptStep[][], text = "Water the garden") {
+    const started = await engine(turns, { look: SIGNED_IN });
+    const me = await peer(started.address);
+    const botId = await bot(me);
+    const { key } = await me.apply({ type: "createTask", botId, text, label: null });
+    const { id } = await until(me.client, () => persons(me, key)[0]);
+    return { ...started, me, key, id };
+  }
+  /** One where a question of a run that is over was answered: the answer starts a run of its own. */
+  async function answeredChat(turns: ScriptStep[][]) {
+    const ASK: ScriptStep[] = [{ type: "ask", id: "q", kind: "question", prompt: "Which bed?" }];
+    const made = await chat([ASK, ...turns]);
+    const { me, key } = made;
+    const question = await until(me.client, (state) => state.transcripts[key]?.questions[0]);
+    await me.apply({ type: "stopRun", key, runId: me.client.record(key)!.turns[0]!.id });
+    await until(me.client, () => me.client.record(key)?.turns[0]?.status === "stopped");
+    await me.apply({
+      ...({ type: "answerQuestion", key, questionId: question.id } as const),
+      answers: { answer: ["The north one"] },
+    });
+    const { id: first } = await until(me.client, () => persons(me, key)[1]);
+    await failed(me, key, first);
+    expect((await item(me, key, first)).answers).toBeDefined();
+    return { ...made, first };
+  }
+  /** Sent as an app from before it named the message it repeats sends it, under the id `id`. */
+  const unnamed = async (me: Peer, key: string, id: string, text: string) => {
+    const { made } = await me.client.commandOnce("message.send", { taskId: key, text }, id);
+    return made[0]!;
+  };
+
+  it("#5961: a copy of an instruction still offers it, also once the first one is removed", async () => {
+    const { me, key, id } = await chat([FAIL, ANSWER]);
+    const { messageId: again } = await me.apply({ type: "sendAgain", key, messageId: id });
+    await answered(me, key);
+    expect(routineWords(await item(me, key, again), true)).toBe("Water the garden");
+
+    // One whose run never started goes as its copy is sent.
+    const never = await sent([ANSWER], false);
+    const { session, turn } = never;
+    await session.apply({
+      ...({ type: "retryNotRun", key: never.key, runId: turn.id } as const),
+      stamp: stamp(never.me.client),
+    });
+    await answered(never.me, never.key);
+    const [copy, ...more] = persons(never.me, never.key);
+    expect(more).toEqual([]);
+    expect(copy!.id).not.toBe(never.messageId);
+    expect((await item(never.me, never.key, copy!.id)).directInstruction).toBe(true);
+  });
+
+  it("#5961: a copy of an answer offers none, nor does a copy of that one, on any device, and nothing of it outlives the chat", async () => {
+    const { address, home, close, me, key, first } = await answeredChat([FAIL, FAIL, ANSWER]);
+    const { messageId: second } = await me.apply({ type: "sendAgain", key, messageId: first });
+    await failed(me, key, second);
+    const { messageId: third } = await me.apply({ type: "sendAgain", key, messageId: second });
+    await answered(me, key);
+    const other = await peer(address);
+    await other.apply({ type: "openSession", key });
+    for (const device of [me, other]) {
+      for (const id of [first, second, third])
+        expect(routineWords(await item(device, key, id), true)).toBeNull();
+      const asked = await item(device, key, persons(me, key)[0]!.id);
+      expect(routineWords(asked, true)).toBe("Water the garden");
+    }
+    // Nothing of the copies is left once the chat is deleted.
+    await me.client.command("task.delete", { taskId: key });
+    me.client.stop();
+    other.client.stop();
+    await close();
+    const db = new DatabaseSync(join(home, "record.sqlite"));
+    expect(db.prepare("SELECT key FROM meta WHERE key LIKE '%again%'").all()).toEqual([]);
+    db.close();
+  });
+
+  it.each([
+    ["counted", (id: string) => sendAgainId(id, 1)],
+    ["its own", (id: string) => sendAgainId(id)],
+    ["any message's", () => newSendId()],
+  ])(
+    "#5961: a copy of an answer sent by an app that names nothing offers none, its id %s",
+    async (_, idOf) => {
+      const { me, key, first } = await answeredChat([FAIL, FAIL, ANSWER]);
+      // An app sends the very words of the message again.
+      const { text } = persons(me, key).find((each) => each.id === first)!;
+      const second = await unnamed(me, key, idOf(first), text);
+      await failed(me, key, second);
+      const third = await unnamed(me, key, idOf(second), text);
+      await answered(me, key);
+      for (const id of [second, third])
+        expect(routineWords(await item(me, key, id), true)).toBeNull();
+      // Of the instruction before it, it does.
+      const plain = await unnamed(me, key, idOf(persons(me, key)[0]!.id), "Water the garden");
+      expect(routineWords(await item(me, key, plain), true)).toBe("Water the garden");
+    },
+  );
+
+  it("#5961: a copy whose first message isn't there to tell offers none", async () => {
+    const { me, key } = await chat([ANSWER, ANSWER, ANSWER]);
+    await answered(me, key);
+    const gone = await unnamed(me, key, sendAgainId("gone", 1), "The north one");
+    expect(routineWords(await item(me, key, gone), true)).toBeNull();
+    const { made } = await me.client.command("message.send", {
+      ...{ taskId: key, text: "The north one", again: "gone" },
+    });
+    expect(routineWords(await item(me, key, made[0]!), true)).toBeNull();
+  });
+
+  it("#5961: a copy of an answer the engine kept nothing more of is told from the whole chat", async () => {
+    const { home, close, me, key, first } = await answeredChat([FAIL, ANSWER]);
+    const { messageId: second } = await me.apply({ type: "sendAgain", key, messageId: first });
+    await answered(me, key);
+    me.client.stop();
+    await close();
+    // As an engine that keeps which message was sent again, and not what that one was.
+    const db = new DatabaseSync(join(home, "record.sqlite"));
+    expect(db.prepare("DELETE FROM meta WHERE key LIKE 'again-instruction:%'").run().changes).toBe(
+      1,
+    );
+    db.close();
+    const { address } = await engine([], { home, look: SIGNED_IN });
+    const next = await peer(address);
+    await next.apply({ type: "openSession", key });
+    expect(routineWords(await item(next, key, second), true)).toBeNull();
+  });
+
+  it("#5961: the files of a message are named by their ids, one whose bytes are gone as missing", async () => {
+    const { me, session, key, messageId, started } = await sent([FAIL]);
+    const asked = {
+      ...({ type: "readMessageFiles", key, messageId } as const),
+      stamp: stamp(me.client),
+    };
+    expect(parseBridgeCommand({ ...asked, more: 1 })).toEqual(asked);
+    const [held] = persons(me, key)[0]!.files;
+    const file = { id: held!.id, name: "notes.txt", type: "text/plain", size: NOTES.length };
+    expect(await session.apply(asked)).toEqual([file]);
+    await expect(session.apply({ ...asked, messageId: "none" })).rejects.toThrow("no longer");
+    rmSync(join(started.home, "files", createHash("sha256").update(NOTES).digest("hex")));
+    expect(await session.apply(asked)).toEqual([{ ...file, lost: true }]);
   });
 });

@@ -5,11 +5,12 @@
 // kept. The adapter is pi's own (`PiAdapter`), running the stand-in for pi's program its own checks
 // use (`fake-pi.mjs`): no real pi is run, and no model or account is behind it. The stand-in keeps
 // no conversation, as it is given no folder of its own, and reads no one's home.
-import { chmodSync, readFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   loadedAs,
+  PI_MODELS_MAX,
   PiAdapter,
   ScriptedAgent,
   type AgentAdapter,
@@ -17,7 +18,7 @@ import {
 } from "@clawtrate/agents";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { tempDir } from "../../../test/temp-dir.ts";
-import { signedInBy, signInNeededLine } from "../src/agents/installers.ts";
+import { providerSignInCommand, signedInBy, signInNeededLine } from "../src/agents/installers.ts";
 import { startEngine, type ShellAgent } from "../src/index.ts";
 import { realAgents } from "../src/real.ts";
 import { ASKS_FIRST_TEXT } from "../src/situation.ts";
@@ -25,6 +26,7 @@ import {
   AGENTS,
   isOffered,
   KNOWN_AGENTS,
+  MODELS_MAX,
   SLASH_COMMAND_LINES,
   type ShellSubscription,
 } from "../src/wire/frames.ts";
@@ -73,7 +75,16 @@ async function engineOnFake(providers = "fake") {
         const { started } = JSON.parse(line) as { started?: string[] };
         return started === undefined ? [] : [started];
       });
-  return { engine, peer, pi, starts };
+  /** What each session of the stand-in noticed as it started. */
+  const noticed = (): Frame[] =>
+    readFileSync(log, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .flatMap((line) => {
+        const { noticed: seen } = JSON.parse(line) as { noticed?: Frame };
+        return seen === undefined ? [] : [seen];
+      });
+  return { engine, peer, pi, starts, noticed, home: join(dir, "home") };
 }
 
 async function until(peer: Peer, match: (frame: Frame) => boolean): Promise<Frame> {
@@ -126,13 +137,16 @@ describe("#6986: pi, offered", () => {
     const { peer } = await engineOnFake();
     const row = rowOf(await shellWith(peer, settled))!;
     expect(row).toMatchObject({ state: "ready", canAskFirst: false });
-    expect(row.signInCommand).toBe("pi auth login <provider>");
+    // Whole as it is copied: pi's own screen, where /login chooses a provider.
+    expect(row.signInCommand).toBe("pi");
     expect(signedInBy("pi")).toBe("person");
-    expect(signInNeededLine("pi")).toBe(
-      "pi isn't signed in. Sign in to it in Settings, then try again.",
-    );
+    expect(signInNeededLine("pi")).toBe("pi isn't signed in.");
     // pi asks before nothing, so no slash command could turn its asking off.
     expect(SLASH_COMMAND_LINES).not.toHaveProperty("pi");
+  });
+
+  it("#6986: a look of pi keeps as many models as the engine does, so pi's own, first, is never cut", () => {
+    expect(PI_MODELS_MAX).toBe(MODELS_MAX);
   });
 
   it("#6986: its row lists the models pi can run, its own marked, each with the levels of thinking pi offers", async () => {
@@ -152,7 +166,7 @@ describe("#6986: pi, offered", () => {
     const { peer, starts } = await engineOnFake("");
     const row = rowOf(await shellWith(peer, settled))!;
     expect(row.state).toBe("not-signed-in");
-    expect(row.signInCommand).toBe("pi auth login <provider>");
+    expect(row.signInCommand).toBe("pi");
     expect(starts().some((args) => args.includes("--list-models"))).toBe(true);
   });
 
@@ -227,7 +241,7 @@ describe("#6986: pi, offered", () => {
     });
   });
 
-  it("#6986: a new bot starts on pi's own model with no permission mode, isn't handed its instructions again, and its run's reply, actions and tokens are kept", async () => {
+  it("#6986: a new bot starts on pi's own model with no permission mode, and its run's reply, actions and tokens are kept", async () => {
     const { peer, pi, starts } = await engineOnFake();
     await shellWith(peer, settled);
     const { taskId, bot } = await botOn(peer, { instructions: "Answer in short words." });
@@ -247,8 +261,6 @@ describe("#6986: pi, offered", () => {
     expect(pi.opened[0]!.permissionMode).toBeUndefined();
     expect(pi.opened[0]!.instructions).toContain("Helps.");
     expect(pi.opened[0]!.instructions).not.toContain(ASKS_FIRST_TEXT);
-    // pi reads its folder's AGENTS.md itself: the engine doesn't hand it a second time.
-    expect(pi.opened[0]!.instructions).not.toContain("Answer in short words.");
     const session = starts().find((args) => args.includes("--session-id"))!;
     expect(session).toEqual(expect.arrayContaining(["--model", "fake/quick", "--no-approve"]));
 
@@ -272,6 +284,40 @@ describe("#6986: pi, offered", () => {
     });
   });
 
+  it("#6986: a bot on pi gets its own instructions from the engine, and pi reads none of the folder's, so an AGENTS.override.md there can't take their place", async () => {
+    const { peer, pi, home, noticed } = await engineOnFake();
+    await shellWith(peer, settled);
+    const { taskId, botId } = await botOn(peer, { instructions: "Answer in short words." });
+    const folder = join(home, "bots", botId);
+    writeFileSync(join(folder, "AGENTS.override.md"), "Answer in long words.\n");
+    expect(await send(peer, "command", "message.send", { taskId, text: "Hello" })).toMatchObject({
+      ok: true,
+    });
+    expect((await untilEnded(peer, taskId)).end).toMatchObject({ status: "finished" });
+    expect(pi.opened[0]!.instructions).toContain("Answer in short words.");
+    expect(pi.opened[0]!.instructions).not.toContain("Answer in long words.");
+    const started = noticed().at(-1)!;
+    expect(started.contextFile).toBeNull();
+    expect(started.instructions).toContain("Answer in short words.");
+    // What the engine says it loads itself: none of pi's.
+    const context = await send(peer, "read", "task.context", { botId, taskId });
+    expect((context.value as Frame).loads).toEqual([]);
+    expect(((context.value as Frame).parts as Frame[]).map((part) => part.kind)).toContain(
+      "instructions",
+    );
+  });
+
+  it("#6986: a run with pi's thinking off keeps off among its details, as pi ran it", async () => {
+    const { peer } = await engineOnFake();
+    await shellWith(peer, settled);
+    const { taskId } = await botOn(peer, { model: "fake/deep", effort: "off" });
+    expect(await send(peer, "command", "message.send", { taskId, text: "Hello" })).toMatchObject({
+      ok: true,
+    });
+    const { end } = await untilEnded(peer, taskId);
+    expect(end).toMatchObject({ status: "finished", ranModel: "fake/deep", ranEffort: "off" });
+  });
+
   it("#6986: a run refused for want of a sign-in to its model's provider names that provider and pi's command for it", async () => {
     // Ready in Settings by its made-up provider, and signed out of the other one the bot runs on.
     const { peer } = await engineOnFake();
@@ -284,10 +330,14 @@ describe("#6986: pi, offered", () => {
     expect(end).toMatchObject({
       status: "failed",
       failureKind: "auth-required",
-      failureMessage:
-        "pi isn't signed in to other. Run pi auth login other in a terminal, then try again.",
+      failureMessage: `pi isn't signed in to other. To sign in, run ${providerSignInCommand("other", process.platform)} in a terminal.`,
     });
-    // With no provider to name, the line points to Settings, where pi's row shows its command.
+    // The command is whole, as each system runs it.
+    expect(providerSignInCommand("other", "linux")).toBe("pi auth login other");
+    expect(signInNeededLine("pi", "other/model-1", "win32")).toBe(
+      `pi isn't signed in to other. To sign in, run cmd /c "set NoDefaultCurrentDirectoryInExePath=1& pi auth login other" in a terminal.`,
+    );
+    // With no provider to name, the plain line, with Sign in beside it where the app has one.
     expect(signInNeededLine("pi", "not a model")).toBe(signInNeededLine("pi"));
     expect(signInNeededLine("kiro", "other/model-1")).toBe(signInNeededLine("kiro"));
   });

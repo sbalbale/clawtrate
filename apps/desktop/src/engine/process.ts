@@ -2,6 +2,7 @@
 // for each start, hands it over the process's parent port, follows the engine where it listens,
 // starts it again when it ends unasked, and stops it when the app quits.
 import { serveComputer, type ComputerReply } from "./computer.ts";
+import type { LocalWorkRequest, LocalWorkResult, WorkJoinResult } from "@clawtrate/core";
 import type { ComputerHost } from "@clawtrate/engine";
 import { FILE_NOT_REMOVED_LINE } from "@clawtrate/engine/file-not-removed";
 import { RETRY_FIRST_MS, RETRY_MAX_MS, type EngineClock } from "@clawtrate/engine-client";
@@ -16,6 +17,10 @@ import type {
   EngineReady,
   EngineStart,
   EngineStop,
+  JoinWork,
+  LocalWork,
+  LocalWorkReply,
+  WorkJoined,
   PauseRuns,
   RunsPaused,
 } from "./utility.ts";
@@ -30,7 +35,7 @@ export interface EngineChild<Port> {
 /** What is used of the main process's end of a `MessageChannelMain`. */
 export interface EngineChannelPort {
   on(event: "message", listener: (event: { data: unknown }) => void): unknown;
-  postMessage(message: EngineStop | PauseRuns | ComputerReply): void;
+  postMessage(message: EngineStop | PauseRuns | ComputerReply | JoinWork | LocalWork): void;
   start(): void;
   close(): void;
 }
@@ -49,18 +54,22 @@ export interface EngineProcessOptions<Port> {
   channel(): { port1: EngineChannelPort; port2: Port };
   /** Each time the engine listens: once it has started, and again after each restart. */
   listening(engine: ListeningEngine): void;
-  /** Each time its process ends unasked: until it listens again, nothing reaches for it. */
-  down(): void;
+  /**
+   * Each time its process ends unasked: until it listens again, nothing reaches for it. `diskFull`:
+   * a full disk kept its restart closed, and it is started again by itself (`FULL_LOOK_MS`).
+   */
+  down(diskFull: boolean): void;
   /**
    * A restart found the port it keeps held by another program: true starts it again at once, false
    * leaves it down for the app to leave. Without it, it stays down.
    */
   portTaken?(port: number): boolean;
   /**
-   * A restart found the engine holding its record closed (`EngineHeld`): true starts it again at
-   * once, which tries again; false leaves it down for the app to leave. Without it, it stays down.
+   * A restart found the engine holding its record closed (`EngineHeld`), not for a full disk: true
+   * starts it again at once, which tries again; false leaves it down for the app to leave. Without
+   * it, it stays down.
    */
-  held?(held: Omit<EngineHeld, "type" | "code">): boolean;
+  held?(held: Omit<EngineHeld, "type" | "code">): boolean | Promise<boolean>;
   clock?: EngineClock;
 }
 
@@ -68,8 +77,12 @@ export interface EngineProcessOptions<Port> {
 export interface ListeningEngine {
   port: number;
   engineId: string;
+  /** The engine it was copied from, for one that came from another Mac (`Engine.copiedFrom`). */
+  copiedFrom?: string;
   /** Made for this start alone, and dropped once its process ends. */
   ownerSecret: string;
+  /** The schema it keeps its record in, when it says it. */
+  schema?: number;
 }
 
 export interface EngineProcess {
@@ -77,11 +90,14 @@ export interface EngineProcess {
   ready: Promise<ListeningEngine>;
   /** The engine listening now; null while its process is starting, down or stopping. */
   running(): ListeningEngine | null;
+  localWork(request: LocalWorkRequest): Promise<LocalWorkResult>;
+  joinWork(text: string): Promise<WorkJoinResult>;
   /**
    * For an update about to end the engine: with `true`, resolves once it starts no run, or without
-   * that when none listens or it doesn't say so in `PAUSE_WAIT_MS`. With `false`, what waited starts.
+   * that when none listens. A live process that fails to confirm returns false. Turning it off releases waiting runs.
+   * `holdsAnswers`: it takes no answer either (`Engine.pauseRuns`).
    */
-  pauseRuns(on: boolean): Promise<void>;
+  pauseRuns(on: boolean, startsOnly?: boolean, holdsAnswers?: boolean): Promise<boolean | void>;
   /** Asks the engine to stop, and ends its process only when it hasn't by `STOP_WAIT_MS`. */
   stop(): Promise<void>;
   /** A start waiting for its timer begins now (the person's Try again); any other is left as it is. */
@@ -90,12 +106,16 @@ export interface EngineProcess {
 
 /** How long an update waits for the engine to say that it starts no run. */
 export const PAUSE_WAIT_MS = 2_000;
+/** A local read or Leave only needs a reply from this process's own engine. */
+const LOCAL_WORK_WAIT_MS = 10_000;
 /** How long a stop waits for the engine to close itself; past it, the process is ended. */
 export const STOP_WAIT_MS = 5_000;
 /** How long the end of the process is waited for after that. */
 export const KILL_WAIT_MS = 2_000;
 /** How long the engine stays up before an exit counts as a fresh one, its wait from the start. */
 export const STEADY_MS = 60_000;
+/** How long an engine a full disk keeps closed waits before it is started again. */
+export const FULL_LOOK_MS = 5 * 60_000;
 
 const SYSTEM_CLOCK: EngineClock = {
   now: () => Date.now(),
@@ -119,8 +139,10 @@ export class EnginePortTakenError extends Error {
 /**
  * The engine didn't start: it holds its record closed, as it was before this version changed it
  * (`failing`; as this version changed it where the copy is gone), or unchanged for want of a copy
- * (`no-copy`), or it had no room to change it or to put it back (`no-space`). Told apart from a
- * start still under way and from an engine that can't be reached by this code alone.
+ * (`no-copy`), or as it was found where it can't read or change a file it needs (`blocked`), or it
+ * had no room to change it or to put it back (`no-space`), or a newer version opened it
+ * (`too-new`). Told apart from a start still under way and from an engine that can't be reached by
+ * this code alone.
  */
 export class EngineHeldError extends Error {
   readonly code = "HELD";
@@ -130,10 +152,14 @@ export class EngineHeldError extends Error {
   constructor(why: EngineHeld["why"], held: Omit<EngineHeld, "type" | "code" | "why"> = {}) {
     super(
       why === "failing"
-        ? `The engine failed to start after changing its record, and ${held.copyGone ? "could not put it back" : "put it back as it was"}.`
+        ? `The engine failed to start after changing its record, and ${held.copyGone ? "could not put it back" : "put it back"}.`
         : why === "no-space"
           ? "The engine had no room to change its record or to put it back."
-          : "The engine could not keep a copy of its record before changing it.",
+          : why === "too-new"
+            ? "A newer version of Clawtrate opened the record."
+            : why === "blocked"
+              ? `The engine is staying closed.${held.reason === undefined ? "" : ` ${held.reason}`}`
+              : "The engine could not keep a copy of its record before changing it.",
     );
     this.name = "EngineHeldError";
     this.why = why;
@@ -147,22 +173,25 @@ const isHeld = (data: unknown): data is EngineHeld => {
   return (
     failed?.type === "failed" &&
     failed.code === "HELD" &&
-    (failed.why === "failing" || failed.why === "no-copy" || failed.why === "no-space") &&
+    ["failing", "no-copy", "blocked", "no-space", "too-new"].includes(failed.why!) &&
     whole(failed.failures) &&
     whole(failed.needed) &&
     whole(failed.free) &&
     (failed.copyGone === undefined || failed.copyGone === true) &&
+    (failed.record === undefined || failed.record === true) &&
+    (failed.diskFull === undefined || failed.diskFull === true) &&
     (failed.reason === undefined ||
       (typeof failed.reason === "string" && failed.reason.length <= 500))
   );
 };
 
 /** What the held engine's fields carry on, past its code. */
-const heldFields = ({ failures, reason, needed, free, copyGone }: EngineHeld) => ({
+const heldFields = ({ failures, reason, needed, free, copyGone, record }: EngineHeld) => ({
   ...(failures !== undefined && { failures }),
   ...(reason !== undefined && { reason }),
   ...(needed !== undefined && free !== undefined && { needed, free }),
   ...(copyGone && { copyGone }),
+  ...(record && { record }),
 });
 
 const isPortTaken = (data: unknown): data is EnginePortTaken => {
@@ -173,7 +202,10 @@ const isPortTaken = (data: unknown): data is EnginePortTaken => {
 const isReady = (data: unknown): data is EngineReady => {
   const ready = data as Partial<EngineReady> | null;
   return (
-    ready?.type === "ready" && Number.isInteger(ready.port) && typeof ready.engineId === "string"
+    ready?.type === "ready" &&
+    Number.isInteger(ready.port) &&
+    typeof ready.engineId === "string" &&
+    (ready.schema === undefined || Number.isInteger(ready.schema))
   );
 };
 
@@ -233,13 +265,26 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
     exited: Promise<void>;
     endComputer: (() => void) | undefined;
   } | null = null;
-  /** Takes the engine's word that its runs are paused. */
-  let paused = () => {};
+  /** The pauses the engine hasn't confirmed yet, each by its message's id. */
+  const pausing = new Map<number, () => void>();
+  let requestId = 0;
+  const pendingWork = new Map<number, (result: LocalWorkResult) => void>();
+  const clearWork = () => {
+    for (const answer of pendingWork.values()) answer("unavailable");
+  };
+  let joining: ((result: WorkJoinResult) => void) | undefined;
   let attempt = 0;
   let cancelRestart: (() => void) | null = null;
   let stopping: Promise<void> | null = null;
 
   const wait = (ms: number) => new Promise<void>((resolve) => clock.after(ms, resolve));
+
+  const startAfter = (ms: number) => {
+    cancelRestart = clock.after(ms, () => {
+      cancelRestart = null;
+      start();
+    });
+  };
 
   const start = () => {
     // A secret of this start's own: one caught from an earlier start opens nothing here.
@@ -253,22 +298,30 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
     let taken: number | undefined;
     /** Why the engine holds its record closed, when this start found it so. */
     let heldWhy: EngineHeld | undefined;
-    void exited.then(() => {
+    void exited.then(async () => {
       if (child?.process === forked) child = null;
       up = null;
+      clearWork();
+      joining?.("unconfirmed");
+      joining = undefined;
       endComputer?.();
       port1.close();
       if (stopping !== null) return;
       if (!listened) return first.reject(new Error("The engine stopped before it listened."));
-      options.down();
+      const full = heldWhy?.diskFull === true;
+      options.down(full);
       // A restart that found its port taken waits for no timer: the person is asked.
       if (taken !== undefined) {
         if (options.portTaken?.(taken) === true) start();
         return;
       }
-      // Nor one that found it held: it would only hold again, so the person is asked.
+      // One a full disk held is tried again by itself: nobody may be there to ask. Its starts leave
+      // nothing behind, and Try again (`startNow`) needn't wait.
+      if (full) return startAfter(FULL_LOOK_MS);
+      // Any other held one would only hold again, so the person is asked.
       if (heldWhy !== undefined) {
-        if (options.held?.({ why: heldWhy.why, ...heldFields(heldWhy) }) === true) start();
+        const again = await options.held?.({ why: heldWhy.why, ...heldFields(heldWhy) });
+        if (again && stopping === null && child === null) start();
         return;
       }
       // Unasked: again, in the same home with a secret of its own, after a wait that grows to a
@@ -278,16 +331,31 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
       upAt = null;
       const delay = Math.min(RETRY_FIRST_MS * 2 ** attempt, RETRY_MAX_MS);
       attempt += 1;
-      cancelRestart = clock.after(delay, () => {
-        cancelRestart = null;
-        start();
-      });
+      startAfter(delay);
     });
     port1.on("message", ({ data }) => {
       // A sweep left a stored file it can't remove: said in the app's log in these words alone,
       // whenever it comes, before the engine listens too.
       if (isFileNotRemoved(data)) return sayFileNotRemoved();
-      if ((data as Partial<RunsPaused> | null)?.type === "runs-paused") return paused();
+      const reply = data as Partial<WorkJoined | LocalWorkReply> | null;
+      if (
+        reply?.type === "local-work-result" &&
+        child?.process === forked &&
+        typeof reply.id === "number"
+      ) {
+        pendingWork.get(reply.id)?.(reply.result === undefined ? "unavailable" : reply.result);
+        return;
+      }
+      if (reply?.type === "work-joined" && child?.process === forked) {
+        joining?.(reply.result ?? "unconfirmed");
+        joining = undefined;
+        return;
+      }
+      const paused = data as Partial<RunsPaused> | null;
+      if (paused?.type === "runs-paused" && child?.process === forked) {
+        if (typeof paused.id === "number") pausing.get(paused.id)?.();
+        return;
+      }
       if (isHeld(data) && child?.process === forked) {
         heldWhy = data;
         if (!listened) first.reject(new EngineHeldError(data.why, heldFields(data)));
@@ -304,7 +372,12 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
       listened = true;
       upAt = clock.now();
       port = data.port;
-      up = { port: data.port, engineId: data.engineId, ownerSecret: secret };
+      const { copiedFrom, schema } = data;
+      up = {
+        ...{ port: data.port, engineId: data.engineId, ownerSecret: secret },
+        ...(typeof copiedFrom === "string" && { copiedFrom }),
+        ...(schema !== undefined && { schema }),
+      };
       first.resolve(up);
       options.listening(up);
     });
@@ -328,23 +401,75 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
   return {
     ready,
     running: () => up,
+    async localWork(request) {
+      // Leave can overlap the Computers page's read. Don't queue polls behind a stalled engine.
+      if (!up || !child || !options.reachesHome || stopping || pendingWork.size >= 2)
+        return "unavailable";
+      const { port } = child;
+      const id = ++requestId;
+      return new Promise<LocalWorkResult>((resolve) => {
+        const answer = (result: LocalWorkResult) => {
+          pendingWork.delete(id);
+          cancel();
+          resolve(result);
+        };
+        const cancel = clock.after(LOCAL_WORK_WAIT_MS, () => answer("unavailable"));
+        pendingWork.set(id, answer);
+        try {
+          port.postMessage({ type: "local-work", id, request });
+        } catch {
+          answer("unavailable");
+        }
+      });
+    },
+    async joinWork(text) {
+      if (!up || !child || joining || !options.reachesHome || stopping) return "unavailable";
+      const { port } = child;
+      return new Promise<WorkJoinResult>((resolve) => {
+        joining = resolve;
+        try {
+          port.postMessage({ type: "join-work", text });
+        } catch {
+          joining = undefined;
+          resolve("unconfirmed");
+        }
+      });
+    },
     startNow: () => {
       if (stopping !== null || cancelRestart === null) return;
       cancelRestart();
       cancelRestart = null;
       start();
     },
-    async pauseRuns(on) {
+    async pauseRuns(on, startsOnly, holdsAnswers) {
       if (up === null || child === null) return;
       const { port: there, exited } = child;
-      const said = new Promise<void>((resolve) => (paused = resolve));
-      there.postMessage({ type: "pause-runs", on });
-      if (on) await Promise.race([said, exited, wait(PAUSE_WAIT_MS)]);
+      const id = ++requestId;
+      // Let go of before it was confirmed, a pause no longer holds: its confirmation comes too late.
+      if (!on) pausing.clear();
+      const said = new Promise<void>((resolve) => on && pausing.set(id, resolve));
+      there.postMessage({
+        type: "pause-runs",
+        id,
+        on,
+        ...(startsOnly && { startsOnly: true }),
+        ...(holdsAnswers && { holdsAnswers: true }),
+      });
+      if (on) {
+        const confirmed = await Promise.race([
+          said.then(() => true),
+          exited.then(() => false),
+          wait(PAUSE_WAIT_MS).then(() => false),
+        ]);
+        pausing.delete(id);
+        return confirmed && child?.port === there;
+      }
     },
     stop: () =>
       (stopping ??= (async () => {
         cancelRestart?.();
         up = null;
+        clearWork();
         if (!listened) first.reject(new Error("The engine was stopped before it listened."));
         const running = child;
         if (running === null) return;
@@ -363,10 +488,17 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
 }
 
 export interface DesktopEngine {
+  localWork?: EngineProcess["localWork"];
+  joinWork?: EngineProcess["joinWork"];
   /** The runtime, once its client is on the engine; rejects when that never comes or a stop did. */
   started: Promise<EngineHostRuntime>;
   /** As the process's (`EngineProcess.pauseRuns`). */
-  pauseRuns(on: boolean): Promise<void>;
+  pauseRuns(on: boolean, startsOnly?: boolean, holdsAnswers?: boolean): Promise<boolean | void>;
+  /**
+   * The schema the engine keeps its record in, as it last said: known while it is down too, since the
+   * one started again is the same. Undefined until one says it.
+   */
+  schema?(): number | undefined;
   /** Closes the client once there is one, then stops the engine's process, from its very start. */
   stop(): Promise<void>;
 }
@@ -389,6 +521,7 @@ export function startDesktopEngine<Port>(
   const { clock = SYSTEM_CLOCK, version, ...processOptions } = options;
   let runtime: EngineHostRuntime | undefined;
   let stopping: Promise<void> | null = null;
+  let schema: number | undefined;
   const reattach = (engine: ListeningEngine) =>
     void runtime?.reattach(engine).catch((error: unknown) => {
       console.error(`[engine] ${error instanceof Error ? error.message : String(error)}`);
@@ -396,8 +529,11 @@ export function startDesktopEngine<Port>(
   const engine = startEngineProcess({
     ...processOptions,
     clock,
-    listening: reattach,
-    down: () => runtime?.detach(),
+    listening: (engine) => {
+      schema = engine.schema ?? schema;
+      reattach(engine);
+    },
+    down: (diskFull) => runtime?.detach(diskFull),
   });
   // A socket lost while the process runs: back to the engine listening now, if one still is
   // (when the process has ended meanwhile, the next start's `listening` brings the client back).
@@ -435,6 +571,9 @@ export function startDesktopEngine<Port>(
   return {
     started,
     pauseRuns: engine.pauseRuns,
+    joinWork: engine.joinWork,
+    localWork: engine.localWork,
+    schema: () => schema,
     stop: () =>
       (stopping ??= (async () => {
         await runtime?.stop();
@@ -494,16 +633,23 @@ export function heldDetail(
   held: Omit<EngineHeld, "type" | "code">,
   platform: NodeJS.Platform = process.platform,
 ): string {
+  if (held.why === "too-new") {
+    return "These chats need a newer Clawtrate. Open the newer copy or install the latest version.";
+  }
   if (held.why === "no-space") {
     return "Not enough space to update your chats. Free up some space, then try again. Your chats are safe.";
   }
+  const here = platform === "darwin" ? "this Mac" : "this computer";
+  const reason = held.reason === undefined ? "" : ` ${clause(held.reason)}.`;
+  if (held.why === "blocked") {
+    const what = held.record ? "open your chats" : "go on with this update";
+    return `Clawtrate can't ${what} yet.${reason} Your chats are safe. Fix that, then try again. If it goes on, restart ${here}.`;
+  }
   if (held.why === "no-copy") {
     if (held.needed !== undefined && held.free !== undefined) {
-      const here = platform === "darwin" ? "this Mac" : "this computer";
-      return `Clawtrate needs ${megabytes(held.needed)} MB free to keep a copy of its records before this update changes them, and ${here} has ${megabytes(held.free)} MB. Nothing was changed. Free some space, then try again.`;
+      return `Clawtrate needs ${megabytes(held.needed)} MB free to keep a copy of its records before this update changes them, and ${here} has ${megabytes(held.free)} MB, so the update wasn't installed. Free some space, then try again.`;
     }
-    const detail = held.reason === undefined ? "" : ` (${clause(held.reason)})`;
-    return `Clawtrate couldn't keep a copy of its records before this update changes them${detail}, so nothing was changed. Try again, or reinstall the version of Clawtrate you had before.`;
+    return `Clawtrate couldn't keep a copy of its records before this update changes them, so the update wasn't installed.${reason} Try again, or reinstall the version of Clawtrate you had before.`;
   }
   if (held.copyGone) {
     // The version before can't open these records, so going back to it is no way out.
@@ -513,44 +659,59 @@ export function heldDetail(
         : `The last failure: ${clause(held.reason)}. Fix that and try again.`;
     return `Clawtrate's engine failed to start ${held.failures ?? 3} times after this update and stopped trying. It couldn't put its records back as they were, because the copy it made first is gone or can't be used. The records are still here, changed for this version, so the version you had before can't open them. ${last} If that doesn't help, install a newer version of Clawtrate once there is one.`;
   }
-  const failed = `Clawtrate's engine failed to start ${held.failures ?? 3} times after this update, so it put its records back as they were and stopped trying.`;
+  const failed = `Clawtrate's engine failed to start ${held.failures ?? 3} times after this update, so it put its records back and stopped trying.`;
   return held.reason === undefined
     ? `${failed} Try again, or reinstall the version of Clawtrate you had before.`
     : `${failed} The last failure: ${clause(held.reason)}. Fix that and try again, or reinstall the version of Clawtrate you had before.`;
 }
 
 /**
- * Says the engine holds its record closed, and why. True for "Try again", the default, which
- * starts it again and so tries again; the other button, which Esc and a close box press too, is
- * false.
+ * Only "Try again" starts this copy again. If only a newer one can read the chats,
+ * wait for the download page to open before the app exits.
  */
-export function tryAgainWhenHeld(
+export async function tryAgainWhenHeld(
   dialog: StartFailureDialog,
   held: Omit<EngineHeld, "type" | "code">,
   platform: NodeJS.Platform = process.platform,
-): boolean {
+  openExternal?: (url: string) => Promise<void>,
+): Promise<boolean> {
+  const newer = held.why === "too-new";
   const choice = dialog.showMessageBoxSync({
     type: "error",
     title: START_FAILED,
     message: START_FAILED,
     detail: heldDetail(held, platform),
-    buttons: ["Try again", quitWord(platform)],
+    buttons: [newer ? "Get latest version" : "Try again", quitWord(platform)],
     defaultId: 0,
     cancelId: 1,
   });
-  return choice === 0;
+  if (choice !== 0) return false;
+  if (!newer) return true;
+  const page = "https://clawtrate.dev/download/";
+  try {
+    if (openExternal) {
+      await openExternal(page);
+      return false;
+    }
+  } catch {
+    // The browser couldn't open. Leave an address the person can use.
+  }
+  dialog.showErrorBox(START_FAILED, `Get the latest version of Clawtrate at ${page}`);
+  return false;
 }
 
 /**
  * Starts the engine with `start`, and says so when it can't. When another program holds its port,
  * "Try again" starts it again (each start with a secret of its own); the other button, or any
- * other failure after its message, resolves null for the app to leave. Nothing is said once the
- * app is `leaving`.
+ * other failure after its message, resolves null for the app to leave. Reopen schedules a fresh
+ * launch after that exit. Nothing is said once the app is `leaving`.
  */
 export async function startSayingWhy<T>(
   start: () => Promise<T>,
   dialog: StartFailureDialog,
   leaving: () => boolean,
+  reopen: () => void,
+  openExternal?: (url: string) => Promise<void>,
 ): Promise<T | null> {
   for (;;) {
     try {
@@ -559,11 +720,27 @@ export async function startSayingWhy<T>(
       if (leaving()) return null;
       console.error(`[engine] ${error instanceof Error ? error.message : String(error)}`);
       if (error instanceof EngineHeldError) {
-        if (!tryAgainWhenHeld(dialog, error.held) || leaving()) return null;
+        const again = await tryAgainWhenHeld(dialog, error.held, process.platform, openExternal);
+        if (!again || leaving()) return null;
         continue;
       }
       if (!(error instanceof EnginePortTakenError)) {
-        dialog.showErrorBox(START_FAILED, "Open Clawtrate again.");
+        const choice = dialog.showMessageBoxSync({
+          type: "error",
+          title: START_FAILED,
+          message: START_FAILED,
+          detail: "The engine couldn't start on this computer.",
+          buttons: ["Reopen Clawtrate", quitWord(process.platform)],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        if (choice === 0 && !leaving()) {
+          try {
+            reopen();
+          } catch {
+            dialog.showErrorBox(START_FAILED, "Clawtrate couldn't reopen.");
+          }
+        }
         return null;
       }
       if (!tryAgainOnTakenPort(dialog, error.port) || leaving()) return null;

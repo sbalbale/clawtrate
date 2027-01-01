@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { foldAccounts } from "../../engine-client/src/fold/accounts.ts";
 import { BotMessagesRow } from "../src/bots/BotMessages.tsx";
 import { BotFastMode } from "../src/bots/FastModeSwitch.tsx";
+import { MAC_CHANGE_WORDS } from "../src/bots/mac-change.ts";
 import { BridgeProvider } from "../src/bridge.tsx";
 import { BotSettingsWithUsage } from "../src/usage/BotUsage.tsx";
 import { act, create, setUpRailWorld, textOf, type Renderer } from "./rail-harness.ts";
@@ -56,12 +57,12 @@ async function drawn(element: ReactElement) {
 }
 
 /** Pip's settings over an engine that refuses every change, and what they announced. */
-async function settings(more: Partial<Bot> = {}) {
+async function settings(more: Partial<Bot> = {}, owner = true) {
   const connection = {
     ...initialState.connection,
     ...{ status: "connected", engine: true, gatewayId: "engine-1", target: 1, connectedAt: 1 },
     ...{ computer: "this Mac", scopes: ["read", "operate", "manage", "owner"] },
-    ...{ canOperate: true, canManage: true },
+    ...{ canOperate: true, canManage: true, ...(!owner && { ownersAlone: true }) },
   } as typeof initialState.connection;
   const bots = [{ ...PIP, ...more }, JUNE];
   const reading = { gatewayId: "engine-1", target: 1, connectedAt: 1 };
@@ -93,15 +94,14 @@ describe("#7047: a refused switch is read to a screen reader, once", () => {
   it.each([
     ["Uses your profile", "bot-uses-profile", WHY],
     ["Ask before changes", "bot-ask-first", WHY],
-    ["Can use this Mac", "bot-computer", "Couldn't change Mac access."],
+    ["Can use this Mac", "bot-computer", MAC_CHANGE_WORDS.failed],
   ])("#7047: %s", async (_, testId, why) => {
     const page = await settings();
     expect(page.alerts()).toEqual([]);
     await page.toggle(testId);
-    expect(page.alerts()).toEqual([why]);
+    // From its own line, or, of the Mac, where the settings announce its changes: never both.
+    expect([...page.alerts(), ...page.said]).toEqual([why]);
     expect(page.line(testId)).toEqual([why]);
-    // Only there: the settings announce no change, and don't say it a second time.
-    expect(page.said).toEqual([]);
   });
 
   it("#7047: fast mode", async () => {
@@ -140,4 +140,11 @@ it("#7047: Uses your profile says that the bot doesn't get it while it is off", 
     (await settings({ usesProfile })).line("bot-uses-profile");
   expect(await line(true)).toEqual(["Pip gets what you've shared in About you."]);
   expect(await line(false)).toEqual(["Pip doesn't get what you've shared in About you."]);
+});
+
+it("#7153: to anyone but the owner, the switch says that the profile is the owner's", async () => {
+  const line = async (usesProfile: boolean) =>
+    (await settings({ usesProfile }, false)).line("bot-uses-profile");
+  expect(await line(true)).toEqual(["Pip gets what the owner shared in About you."]);
+  expect(await line(false)).toEqual(["Pip doesn't get what the owner shared in About you."]);
 });

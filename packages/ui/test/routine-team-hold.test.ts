@@ -192,6 +192,25 @@ describe("a routine held for its bot team's chat, under Routines", () => {
     }
   });
 
+  it("#8020: a held one-time team routine keeps Runs and details without a switch after its time", async () => {
+    const at = (ms: number): Routine["schedule"] => ({
+      ...held.schedule,
+      kind: "at",
+      everyMs: null,
+      at: new Date(ms).toISOString(),
+    });
+    for (const pausedReason of ["team", "team-lost"] as const) {
+      const once = { ...held, pausedReason, schedule: at(ran) };
+      const view = await shown(stateOf([once]));
+      expect(view.all("routine-switch")).toHaveLength(0);
+      await view.press(view.named("Runs and details for Morning check, Otto"));
+      expect(view.nav()).toMatchObject({ routine: once.id, run: null });
+      expect(view.sent.filter(({ type }) => WRITES.test(type))).toEqual([]);
+    }
+    const later = await shown(stateOf([{ ...held, schedule: at(Date.now() + 86_400_000) }]));
+    expect(later.all("routine-switch")).toHaveLength(1);
+  });
+
   it("#6496: two of the same name keep their own controls, and each opens its own page", async () => {
     const view = await shown(stateOf([held, { ...held, id: "r2" }]));
     const rows = view.all("routine-row");
@@ -397,6 +416,16 @@ describe("an open routine menu", () => {
   };
   const more = "More for Morning check, Otto";
 
+  it("#7565: a held routine's menu leads to the team's live check without starting a run", async () => {
+    const view = await shown(rows([held]), {}, [], async () => ({ ...held, runGuard: guard }));
+    await view.press(view.named(more));
+    expect(view.named("Run once now")).toBeUndefined();
+    await view.press(view.named("Runs and details"));
+    expect(view.nav().routine).toBe(held.id);
+    expect(view.sent.some((each) => each.type === "readRoutineTeam")).toBe(true);
+    expect(view.sent.filter((each) => WRITES.test(each.type))).toEqual([]);
+  });
+
   it("#7211: the row menu stays for unrelated changes and closes on a new revision or removal", async () => {
     const view = await shown(rows([first]));
     await view.press(view.named(more));
@@ -407,6 +436,20 @@ describe("an open routine menu", () => {
     await view.press(view.named(more));
     await view.become(rows([]));
     expect(!!view.named("Delete routine")).toBe(false);
+  });
+
+  it("#6698: the menu closes when a routine's file changes or goes missing without a revision", async () => {
+    const row = { ...paused, fileIds: ["a"] };
+    const view = await shown(stateOf([row]));
+    await view.press(view.named(more));
+    await view.become(stateOf([{ ...row, fileIds: ["a"] }]));
+    expect(!!view.named("Run once now")).toBe(true);
+    const replaced = { ...row, fileIds: ["b"] };
+    await view.become(stateOf([replaced]));
+    expect(!!view.named("Run once now")).toBe(false);
+    await view.press(view.named(more));
+    await view.become(stateOf([{ ...replaced, lostFiles: 1 }]));
+    expect(!!view.named("Run once now")).toBe(false);
   });
 
   it("#7211: without a revision a change of instruction closes More too", async () => {
@@ -457,8 +500,10 @@ describe("an open routine menu", () => {
       expect(run.props["aria-disabled"]).toBe(true);
       expect(run.props.onClick).toBeUndefined();
       // Only Run now waits: the menu is still there, and says why.
-      expect(run.props["aria-description"]).toMatch(
-        detail === first ? /^Update Clawtrate on / : /^This routine just changed\.$/,
+      expect(run.props["aria-description"]).toBe(
+        detail === first
+          ? "The engine on this Mac needs an update to run this routine from here."
+          : "This routine just changed.",
       );
       expect(view.named("Delete routine").props.onClick).toBeDefined();
     }
