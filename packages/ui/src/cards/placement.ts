@@ -15,6 +15,7 @@
 import {
   isTerminal,
   serviceWaitId,
+  standsAt,
   takesAnswer,
   type BotMessageCard,
   type InterSessionMessage,
@@ -71,7 +72,7 @@ type PlacedWait = Pick<ServiceWaitCard, "seq" | "messageId" | "turnId"> & { seen
 /**
  * `inTime` (the desktop's conversation on the engine): a card still waiting for the person goes at
  * the end, as it did, until it is answered; any other goes where it arrived, after the last of its
- * run's rows stamped at or before it, never grouped under the message that started its run; one
+ * run's rows that stood there by then (`standsAt`), never grouped under the message that started its run; one
  * whose time is not known stays after that message. Without it, a run's cards follow that message,
  * in order.
  *
@@ -196,7 +197,7 @@ export function placeCards(
       // One whose time is not known keeps its place after the run's message.
       const at = arrived.get(refKey(ref)) ?? Number.POSITIVE_INFINITY;
       const row = Number.isFinite(at)
-        ? rows.findLast((item) => item.timestamp !== null && item.timestamp <= at)
+        ? rows.findLast((item) => item.timestamp !== null && standsAt(item)! <= at)
         : undefined;
       after(row?.id ?? run.anchorItemId, ref);
     }
@@ -230,7 +231,8 @@ function itemOf(message: InterSessionMessage, items: TranscriptItem[]): string |
 /**
  * The oldest pending card this connection can act on, which "Review", ⌘J and "Needs you" go to:
  * an approval only with approval access, a question only with question access, and neither where the
- * engine says it takes no answer from the person here (`takesAnswer`).
+ * engine says it takes no answer from the person here (`takesAnswer`). One a bot waits on comes
+ * before a question an earlier run left open.
  */
 export function oldestPending(
   input: PendingInput,
@@ -249,32 +251,50 @@ export const secretOver = (
 ): boolean =>
   asker !== undefined && isTerminal(asker.state) && card.questions.some((item) => item.secret);
 
+/**
+ * Whether the run that asked an engine's question is known to be over: its answer is a new message
+ * then. A run that isn't loaded may still wait for it.
+ */
+export const runOver = (
+  card: Pick<QuestionCard, "raw">,
+  asker: Pick<Run, "state"> | undefined,
+): boolean =>
+  asker !== undefined &&
+  isTerminal(asker.state) &&
+  (card.raw as { kind?: unknown } | null)?.kind === "question";
+
 type PendingInput = Pick<TaskActivity, "approvals" | "questions"> & {
-  /** The task's runs, which say whether a secret question still takes an answer (`secretOver`). */
+  /**
+   * The task's runs, which say whether a secret question still takes an answer (`secretOver`) and
+   * which questions an earlier run left open (`runOver`).
+   */
   runs?: readonly Run[];
   /** What waits from Slack and Discord: the engine tells of it only to who may answer it. */
   services?: readonly { id: string; at: number }[];
 };
 
-/** The pending cards this connection can act on, the oldest first, as `oldestPending` picks from. */
+/**
+ * The pending cards this connection can act on, as `oldestPending` picks from: the oldest first,
+ * then the questions earlier runs left open, which no bot waits on.
+ */
 export const pendingCards = (
   { approvals, questions, runs = [], ...rest }: PendingInput,
   may: { canApprove: boolean; canAnswer: boolean },
-): CardRef[] =>
-  openCards({
+): CardRef[] => {
+  const askerOf = (card: QuestionCard) => runs.find(({ id }) => id === card.runId);
+  const earlier = new Set(
+    questions.filter((card) => runOver(card, askerOf(card))).map(({ id }) => id),
+  );
+  const isEarlier = ({ kind, id }: CardRef) => kind === "question" && earlier.has(id);
+  const open = openCards({
     ...rest,
     approvals: may.canApprove ? approvals.filter(takesAnswer) : [],
     questions: may.canAnswer
-      ? questions.filter(
-          (card) =>
-            takesAnswer(card) &&
-            !secretOver(
-              card,
-              runs.find(({ id }) => id === card.runId),
-            ),
-        )
+      ? questions.filter((card) => takesAnswer(card) && !secretOver(card, askerOf(card)))
       : [],
   });
+  return [...open.filter((ref) => !isEarlier(ref)), ...open.filter(isEarlier)];
+};
 
 /** Every pending card, the oldest first, also one that is someone else's to answer. */
 export function openCards(input: PendingInput): CardRef[] {

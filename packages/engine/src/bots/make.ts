@@ -187,9 +187,7 @@ export function markClientUse(db: DatabaseSync, command: Command, events: Stored
 }
 
 /** Shown to the person on the failed card too, so it names the maker rather than addressing it. */
-const notMain = (name: string): string =>
-  `${name} makes new bots only from its main chat. To get there, choose ${name} in the sidebar, ` +
-  `above its tasks, or ${name}'s row on Home on the iPhone, then ask there.`;
+const notMain = (name: string): string => `${name} makes new bots only from its main chat.`;
 const NOT_ASKED =
   "You can make a bot only in a turn the person's own new message started. Tell them: " +
   '"Ask me again in a new message."';
@@ -370,9 +368,10 @@ export const MAKE_DECIDERS: Record<string, Decider> = {
   /**
    * The engine's, after a client wrote one of the bot's files: a bot a bot made notes it. `skill`: the
    * one added, changed or put back from the bot's archive, whose lines lose their Undo.
+   * `instructions`: it was the bot's job or instructions, which an open view reads again.
    */
   "bot.file.written"(state, command) {
-    const { botId, skill } = command.payload;
+    const { botId, skill, instructions } = command.payload;
     if (typeof botId !== "string") return { events: [], effects: [] };
     return {
       events: [
@@ -380,6 +379,9 @@ export const MAKE_DECIDERS: Record<string, Decider> = {
           ? settingWritten(state, ownSkillKey(botId, skill), command.id)
           : []),
         ...(state.madeDepth(botId) === 0 ? [] : [{ kind: "bot.touched", payload: { botId } }]),
+        ...(instructions === true
+          ? [{ kind: "bot.instructions.written", payload: { botId } }]
+          : []),
       ],
       effects: [],
     };
@@ -449,5 +451,10 @@ export const MAKE_PROJECTORS: Record<string, Projector> = {
   "bot.proposal.receipt": receiptProjector,
   "bot.touched"(db, event) {
     db.prepare("UPDATE bots SET client_changed = 1 WHERE id = ?").run(String(event.payload.botId));
+  },
+  "bot.instructions.written"(db, event) {
+    db.prepare("UPDATE bots SET instructions_rev = instructions_rev + 1 WHERE id = ?").run(
+      String(event.payload.botId),
+    );
   },
 };

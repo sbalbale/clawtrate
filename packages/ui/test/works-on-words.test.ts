@@ -1,10 +1,45 @@
 // What moving a bot to a computer whose Clawtrate is too old for its Ask first list says, and a bot's
 // line on the page of the computer it works on. Every name is made up.
-import type { Bot, BotBinding, GatewayAccount, WorkMachine } from "@clawtrate/core";
+import {
+  initialState,
+  type Bot,
+  type BotBinding,
+  type ClawtrateBridge,
+  type GatewayAccount,
+  type WorkMachine,
+} from "@clawtrate/core";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { botNotYet, cantGoHere, notYetOn } from "../src/bots/asks-not-yet.ts";
 import { moveSheet } from "../src/bots/works-on-words.ts";
+import { BridgeProvider } from "../src/bridge.tsx";
 import { MACHINES_WORDS } from "../src/setup/machine-words.ts";
+import { WorkPage } from "../src/setup/WorkMachines.tsx";
+
+it("#8362: Move says which of a bot's skills and given files stay where they are, only when known", () => {
+  const lead = (stays?: { skills: boolean; files: boolean }, worksOn?: string) =>
+    moveSheet({
+      bot: { id: "otto", name: "Otto", ...(worksOn && { worksOn }) },
+      to: "m1",
+      machines: [{ id: "m1", name: "Studio", connected: true, lastSeenAt: 0 }],
+      accounts: { accounts: [], bindings: [] },
+      connection: { computer: "this Mac", canManage: true },
+      picked: undefined,
+      stays,
+    }).lead;
+  const base = lead();
+  expect(base).toMatch(/working files stay on this Mac\.$/);
+  expect(lead({ skills: false, files: false })).toBe(base);
+  expect(lead({ skills: true, files: false })).toBe(`${base} Its skills stay where they are.`);
+  expect(lead({ skills: false, files: true })).toBe(
+    `${base} The files you gave it stay where they are.`,
+  );
+  expect(lead({ skills: true, files: true })).toBe(
+    `${base} Its skills and the files you gave it stay where they are.`,
+  );
+  expect(lead({ skills: true, files: true }, "m1")).toBe(lead(undefined, "m1"));
+});
 
 const MAIL = "mcp__mail__send";
 const sheet = (bot: Partial<Bot>, tooOldToAsk?: string[]) => {
@@ -60,8 +95,41 @@ it("#2531: a bot on its computer's page says whether it asks and how many of its
   expect(botLine("full", 1)).toBe("Works without asking · 1 routine on");
   expect(botLine("ask")).toBe("Asks before changes");
   expect(botLine(undefined)).toBe("");
+  // Asking is off, and a rule still makes it ask: "without asking" alone would be wrong.
+  expect(botLine("full", 1, undefined, true)).toBe(
+    "Works without asking, but a rule can still make it ask · 1 routine on",
+  );
+  expect(botLine("ask", 0, undefined, true)).toBe("Asks before changes");
   expect(botLine("ask", 2, "Kiro")).toBe("Kiro decides by itself when it asks · 2 routines on");
   expect(botLine("full", 0, "Kiro")).toBe("Kiro decides by itself when it asks");
+});
+
+it("#7070: the page of a computer says of a bot with asking off that a rule can still make it ask", () => {
+  const machine: WorkMachine = { id: "m1", name: "Studio", connected: true, lastSeenAt: 0 };
+  const works = (id: string, more: Partial<Bot>) =>
+    ({ id, name: id, worksOn: "m1", permissions: "full", ...more }) as Bot;
+  const state = {
+    ...initialState,
+    bots: [
+      works("Moss", { askFirst: ["web"] }),
+      works("Reed", { askFirst: [] }),
+      works("Wren", {}),
+    ],
+  };
+  const bridge = { getState: () => state, subscribe: () => () => {}, info: {} };
+  const page = renderToStaticMarkup(
+    createElement(BridgeProvider, {
+      bridge: bridge as unknown as ClawtrateBridge,
+      children: createElement(WorkPage, {
+        ...{ machine, home: "this Mac", onRemove: () => {}, onClose: () => {} },
+      }),
+    }),
+  );
+  expect(page.match(/Works without asking[^<]*/g)).toEqual([
+    "Works without asking, but a rule can still make it ask",
+    "Works without asking",
+    "Works without asking",
+  ]);
 });
 
 /** What a screen says of Ada, on OpenCode where its bots can't ask before changes yet. */
@@ -132,7 +200,7 @@ it("a bot's own setting says it where the bot lives, and only as far as it goes 
   expect(cantGoHere(accounts, bot, "codex")).toBeNull();
 });
 
-it("a bot's own setting says it also while its computer is away, names the one way on where that computer has a limit, and tells someone who can't change the bot whom to ask", () => {
+it("a bot's own setting says it also while its computer is away, names the one way on where that computer has a limit, and says who can change the bot", () => {
   const says = (
     permissions: "ask" | "full",
     { limited, canManage = true }: { limited?: true; canManage?: boolean } = {},
@@ -149,14 +217,14 @@ it("a bot's own setting says it also while its computer is away, names the one w
     );
   };
   const limited = `${NOT_YET} This computer doesn't allow full access, so choose another agent for Ada.`;
-  const others = `${NOT_YET} Ask a Manager or the owner to choose another agent for Ada`;
+  const others = `${NOT_YET} A Manager or the owner can choose another agent for Ada`;
   expect(says("ask")).toBe(CHOOSE);
   expect(says("full")).toBe(NOT_YET);
   for (const permissions of ["ask", "full"] as const) {
     expect(says(permissions, { limited: true })).toBe(limited);
     expect(says(permissions, { limited: true, canManage: false })).toBe(`${others}.`);
   }
-  expect(says("ask", { canManage: false })).toBe(`${others}, or to give Ada full access.`);
+  expect(says("ask", { canManage: false })).toBe(`${others} or give Ada full access.`);
   expect(says("full", { canManage: false })).toBe(NOT_YET);
 });
 

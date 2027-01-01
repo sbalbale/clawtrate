@@ -1,16 +1,12 @@
-import {
-  ActiveRunError,
-  type BridgeResultByType,
-  type ClawtrateBridge,
-  type GatewayStamp,
-} from "@clawtrate/core";
-import { draftHome, keepEdit, keepTakenBack, storeAgain } from "./Composer.tsx";
-import { editWaiting } from "./edit-waiting.ts";
+import { type BridgeResultByType, type ClawtrateBridge, type GatewayStamp } from "@clawtrate/core";
+import { draftHome, keepEdit, keepTakenBack, leaveEdit, storeAgain } from "./Composer.tsx";
+import { editWaiting, NO_ROOM_TO_SETTLE } from "./edit-waiting.ts";
+import { editing } from "./editing.ts";
 import { readDraftHandTo } from "./hand-to.ts";
 import { editsKept, lookAgain, settleOver } from "./kept-sends.ts";
+import { takeBackWaiting } from "./take-back-waiting.ts";
 
-export const NO_ROOM_TO_SETTLE =
-  "Clawtrate has no room left to keep a copy of your waiting messages. Send or delete some unsent messages to make room.";
+export { NO_ROOM_TO_SETTLE } from "./edit-waiting.ts";
 
 /** Whether the draft of the chat `key` goes to another bot: what waits there can't go in with it. */
 export const draftGoesElsewhere = ({ gatewayId }: GatewayStamp, key: string): boolean =>
@@ -40,21 +36,19 @@ export async function takeBackBeforeSettling(
   asked: BridgeResultByType["waitingToSettle"],
 ): Promise<void> {
   const { gatewayId } = stamp;
-  const read = () => bridge.invoke({ type: "waitingToSettle", key, stamp });
-  // An older engine cannot guard the write. Check the open chat again at confirmation.
-  if (asked.older && (await read()).count !== 0) throw new ActiveRunError();
   const scope = `engine:${gatewayId}`;
   // With no session, as the box has it on an engine: passages under one never show there (#6800).
   const place = { gatewayId, taskKey: key };
   const home = () => draftHome(`${scope}|${key}`);
-  let waiting = asked;
+  // One that is edited there is out already: what was made of it waits by itself, as nothing else
+  // goes in with it.
+  while (editing(home()) !== null) if (!leaveEdit(home())) throw new Error(NO_ROOM_TO_SETTLE);
   let written = Infinity;
-  for (let left = asked.count; left > 0; left--) {
-    if (!waiting.last || waiting.count !== left) throw new ActiveRunError();
-    const messageId = waiting.last;
+  await takeBackWaiting(bridge, key, stamp, asked, async (command, left) => {
+    const { messageId } = command;
     await editWaiting(
       bridge,
-      { type: "takeBackMessage", key, messageId, replyQuotes: true, settling: stamp },
+      command,
       (back) => {
         const taken = editsKept(home());
         // Asked for before, and waiting still: again under the same id, which the engine answers
@@ -64,24 +58,21 @@ export async function takeBackBeforeSettling(
         written = back.at ?? same?.at ?? Math.min(written, byPlace(left, others));
         // With the same time, what waits still is the earlier.
         while (others.some(({ at }) => at === written)) written -= 1;
-        const kept = keepEdit(scope, key, { ...back, id: messageId }, back, null, {
+        return keepEdit(scope, key, { ...back, id: messageId }, back, null, {
           ...(same && { id: same.id }),
           at: written,
+          paragraph: true,
           ...(back.at === undefined && { left }),
         });
-        if (kept?.kept()) return kept;
-        kept?.settled();
-        throw new Error(NO_ROOM_TO_SETTLE);
       },
       (back, kept) => {
         const behind = editsKept(home()).some(({ at, unsure }) => unsure && at > written);
         if (behind && kept?.leaves()) return lookAgain();
         if (draftGoesElsewhere(stamp, key) && kept?.beside()) return;
-        keepTakenBack(scope, place, { ...back, id: messageId }, back);
+        keepTakenBack(scope, place, { ...back, id: messageId }, back, kept);
       },
     );
     storeAgain(home(), place);
-    if (left > 1) waiting = await read();
-  }
+  });
   settleOver(home());
 }

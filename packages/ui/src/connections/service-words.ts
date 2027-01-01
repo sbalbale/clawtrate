@@ -10,7 +10,7 @@ import {
   type ServiceLinksState,
 } from "@clawtrate/core";
 import { ENGINE_AGENT_NAMES } from "../bots/words.ts";
-import { clockTime, daysAgo, listDay } from "../format.ts";
+import { clockTime, daysAgo, listDay, listed } from "../format.ts";
 
 export const SERVICE_NAMES: Record<ChatServiceName, string> = {
   slack: "Slack",
@@ -53,8 +53,9 @@ export const SERVICE_WORDS = {
   askName: "Ask my bot",
   askLine: {
     slack:
-      "On any message in Slack, open “…”, then Connect to apps. It works in every channel, and you alone see the answer.",
-    discord: "On a message in Discord, open its menu, then Apps. You alone see the answer.",
+      "On a Slack message, open “…”, then Connect to apps. Link the channel or your direct messages in that workspace first. Only you see the answer.",
+    discord:
+      "On a Discord message, open its menu, then Apps. Link the channel or your direct messages first. Only you see the answer.",
   },
   channelName: { slack: "Post a reply", discord: "Answer in a channel" },
   channelLine: {
@@ -223,8 +224,9 @@ export const SERVICE_WORDS = {
     admin: "Not linked. Your Slack admin has to approve Clawtrate first.",
     refused: "Couldn't link. Nothing changed.",
   },
-  /** For an end this app doesn't know, as a newer engine may send. */
-  endedOther: "Nothing was linked.",
+  /** For an end this app doesn't know, as a newer engine may send: something may be linked. */
+  endedOther:
+    "Clawtrate can't tell how this ended. Check whether the bot is listed here before you link it again.",
   expiredTitle: EXPIRED.title,
   expiredLine: EXPIRED.line,
   startAgain: "Start again",
@@ -314,7 +316,7 @@ export function noBotsLine(state: ServiceLinksState, bots: readonly { id: string
   if (why.some((each) => each === undefined)) return null;
   const agents = [...new Set(why.map((each) => ENGINE_AGENT_NAMES[each!]))];
   return agents.length > 0 && agents.every((each) => each !== undefined)
-    ? SERVICE_WORDS.noBots(new Intl.ListFormat("en").format(agents))
+    ? SERVICE_WORDS.noBots(listed(agents, "and"))
     : SERVICE_WORDS.noBotsNow;
 }
 

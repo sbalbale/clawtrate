@@ -12,16 +12,19 @@ import {
   FORGOTTEN_PUT_BACK,
   forgottenItem,
   gatewayStamp,
+  HostReplyLost,
   isOpenOutcome,
   lineOf,
   makeBotMainChat,
-  openChatWith,
+  newSendId,
   outcomeCounts,
   insideWords,
   outcomeOf,
   readableOf,
   screenControlRefusal,
   tookOf,
+  unansweredSend,
+  unsureSend,
   type ActionCall,
   type ActionLine,
   type FoldLine,
@@ -54,6 +57,7 @@ import {
 import { copyWhat, RAW_WORDS, rawPlace } from "../cards/raw-format.ts";
 import { CardEnvContext, OpenTaskContext, useStepHandover } from "../cards/context.tsx";
 import { useBridgeIfAny, useEngineMachine } from "../bridge.tsx";
+import { OpenMainChat } from "../MainChatButton.tsx";
 import { GetHelpButton } from "../help-context.tsx";
 import { ChevronIcon, FileIcon } from "../icons.tsx";
 import { asRunning, clawtrateToolName, clawtrateToolRow, elapsed, ownToolWords } from "../live.ts";
@@ -73,6 +77,7 @@ const { tookWords, elapsedWords, thoughtFor, durationWords } = actionWords;
 export type ActionEnv = {
   taskKey: string;
   sessionKey: string;
+  retryApp?: { runId: string; callId: string } | undefined;
   ctx: ReadingContext;
   /** The engine's step a call was read from, and its run's id (`CallSteps.of`). */
   stepOf: RawEnv["stepOf"];
@@ -191,7 +196,11 @@ function rowLine(given: ActionCall, env: ActionEnv): RowLine {
       label = `Stopped ${running[0]!.toLowerCase()}${running.slice(1)}`;
       break;
     case "failed":
-      label = row?.failed ?? `Couldn't ${action}`;
+      // A click may have been sent even when the Mac couldn't say where it landed.
+      label =
+        call.engineTool === "computer"
+          ? "Tried to use the computer"
+          : (row?.failed ?? `Couldn't ${action}`);
       break;
     default:
       // A call with no known result must never claim to have finished. Its own words, named the
@@ -426,6 +435,52 @@ function Readable({ call, env }: { call: ActionCall; env: ActionEnv }) {
   );
 }
 
+/** A fresh request in this chat. Replaying the whole turn could repeat unrelated changes. */
+function TryAppAgain({ env }: { env: ActionEnv }) {
+  const chat = useContext(CardEnvContext);
+  const [sent, setSent] = useState(false);
+  const sendId = useRef<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  if (!chat || env.readOnly || chat.othersChat) return null;
+  const ask = async () => {
+    if (sent || env.lost || !chat.connected) return;
+    setSent(true);
+    setFailure(null);
+    try {
+      await chat.invoke({
+        type: "sendMessage",
+        key: env.taskKey,
+        text: "Try publishing the app again",
+        mode: "queue",
+        sendId: (sendId.current ??= newSendId()),
+        attachmentIds: [],
+      });
+    } catch (error) {
+      // An unanswered message already has an outbox row. If only the reply was lost,
+      // another press must use the same id so the engine can recognize it.
+      if (unansweredSend(error)) return;
+      if (!unsureSend(error) && !(error instanceof HostReplyLost)) sendId.current = null;
+      setFailure(error instanceof Error ? error.message : String(error));
+      setSent(false);
+    }
+  };
+  return (
+    <div className="action-help">
+      <button
+        type="button"
+        className="button"
+        data-size="sm"
+        data-variant="primary"
+        disabled={sent || env.lost || !chat.connected}
+        onClick={() => void ask()}
+      >
+        Try again
+      </button>
+      {failure && <p role="alert">{failure}</p>}
+    </div>
+  );
+}
+
 /** A `make_bot` call that failed outside its bot's main chat: the one way there, under the line. */
 function MainChatButton({ call, env }: { call: ActionCall; env: ActionEnv }) {
   const openTask = useContext(OpenTaskContext);
@@ -434,15 +489,7 @@ function MainChatButton({ call, env }: { call: ActionCall; env: ActionEnv }) {
   if (!mainChat || !openTask) return null;
   return (
     <p className="action-help">
-      <button
-        type="button"
-        className="button"
-        data-size="sm"
-        data-testid="open-main-chat"
-        onClick={() => openTask(mainChat.bot.id, mainChat.key)}
-      >
-        {openChatWith(mainChat.bot.name)}
-      </button>
+      <OpenMainChat name={mainChat.bot.name} open={() => openTask(mainChat.bot.id, mainChat.key)} />
     </p>
   );
 }
@@ -454,7 +501,14 @@ function ForgotUndo({ call, env }: { call: ActionCall; env: ActionEnv }) {
   const held = env.stepOf(call);
   const item =
     state && !env.readOnly ? forgottenItem(held?.step, held?.runId, env.taskKey, state) : null;
-  const [said, setSaid] = useState<string | null>(null);
+  // Closing the row unmounts it. Only a confirmed restore outlives that view.
+  const [restored, setRestored] = useView<boolean>(
+    env.taskKey,
+    viewKeys.restored(state?.connection.gatewayId ?? null, actionKey(call)),
+    false,
+  );
+  const [failure, setFailure] = useState<string | null>(null);
+  const said = restored ? FORGOTTEN_PUT_BACK : failure;
   const [busy, setBusy] = useState(false);
   if (!bridge || !state || !item) return null;
   const undo = () => {
@@ -462,8 +516,8 @@ function ForgotUndo({ call, env }: { call: ActionCall; env: ActionEnv }) {
     bridge
       .invoke({ type: "undoForgottenMemory", ...item, stamp: gatewayStamp(state.connection) })
       .then(
-        () => setSaid(FORGOTTEN_PUT_BACK),
-        (error: unknown) => setSaid(error instanceof Error ? error.message : String(error)),
+        () => setRestored(true),
+        (error: unknown) => setFailure(error instanceof Error ? error.message : String(error)),
       )
       .finally(() => {
         setBusy(false);
@@ -501,6 +555,8 @@ function changedAlone(step: Step): boolean {
       return !!step.engineTitle;
     case "schedule_check_in":
     case "change_app_records":
+    case "make_widget":
+    case "update_widget":
     case "revise_app":
       return step.existed !== true;
     case "set_bot_picture":
@@ -901,7 +957,7 @@ export function ActionGroup({ members, revision }: { members: FeedMember[]; revi
   };
   if (line) {
     const member = members[0]!;
-    return (
+    const card = (
       <details
         {...common}
         data-kind={line.kind}
@@ -932,6 +988,20 @@ export function ActionGroup({ members, revision }: { members: FeedMember[]; revi
         {open && <ActionBody call={calls[0]!} thought={member.thought} revision={revision} />}
       </details>
     );
+    const retry = env.retryApp;
+    if (
+      retry &&
+      retry.runId === member.call.runId &&
+      retry.callId === member.call.id &&
+      line.outcome === "failed"
+    )
+      return (
+        <div className="app-retry">
+          {card}
+          <TryAppAgain env={env} />
+        </div>
+      );
+    return card;
   }
   const f = fold!;
   const label = `${f.verb} ${f.object}`.trim();
@@ -1075,6 +1145,7 @@ export function RunLineView({
   line,
   model,
   reportedEffort,
+  asked,
   children,
   fold = false,
   single,
@@ -1083,6 +1154,7 @@ export function RunLineView({
   line: RunLine;
   model: string | null;
   reportedEffort?: string | null | undefined;
+  asked?: Run["asked"] | undefined;
   /**
    * The run called a Clawtrate tool: the line is its fold, the actions and the time it worked in a
    * pill with the chevron (the count from the second action), opening to the run's actions.
@@ -1182,7 +1254,7 @@ export function RunLineView({
         </summary>
       )}
       {children && <div className="run-actions">{children}</div>}
-      <RunRecord runId={runId} model={model} reportedEffort={reportedEffort} />
+      <RunRecord runId={runId} model={model} reportedEffort={reportedEffort} asked={asked} />
     </details>
   );
 }
@@ -1194,21 +1266,29 @@ function legacyRecordOf(env: ActionEnv, runId: string, model: string | null) {
   return model && actionWords.RUN_LINE.record(model, effort);
 }
 
-/** What an opened run line ends with: the run's model and effort, and its id to copy. */
+/** What an opened run line ends with: the run's model and effort, the model it asked for, its id. */
 export function RunRecord({
   runId,
   model,
   reportedEffort,
+  asked,
 }: {
   runId: string;
   model: string | null;
   reportedEffort?: string | null | undefined;
+  asked?: Run["asked"] | undefined;
 }) {
   const env = useActionEnv();
   const record =
     reportedEffort === undefined
       ? legacyRecordOf(env, runId, model)
-      : [model, reportedEffort && `${reportedEffort} effort`].filter(Boolean).join(" · ");
+      : [
+          model,
+          reportedEffort && `${reportedEffort} effort`,
+          asked && actionWords.RUN_LINE.asked(asked),
+        ]
+          .filter(Boolean)
+          .join(" · ");
   return (
     // The id is copied whole and kept on the line for what reads it, never drawn.
     <p className="run-record" data-run-id={runId}>

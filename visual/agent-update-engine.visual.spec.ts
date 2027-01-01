@@ -15,10 +15,8 @@ import { OPEN, TASK } from "./link-chips-helpers.ts";
 
 const PANE = `scene=main&${OTTO_DISK}&access=admin&panel=open&tab=settings`;
 const OLD = "Update OpenCode on this Mac to use Ask before changes.";
-const FROM_HOMEBREW =
-  "Homebrew installed this copy, and it now only has OpenCode 2, which can't run a bot yet.";
-const YOURSELF =
-  "Clawtrate can't update this copy of OpenCode. Update it to version 1.19.6 the way you installed it, then press Check again.";
+const FROM_HOMEBREW = "Homebrew offers OpenCode 2, but bots need OpenCode 1.";
+const YOURSELF = "Clawtrate can't update this copy of OpenCode to version 1.19.6.";
 const COMMAND = "npm install -g --allow-scripts=opencode-ai@1.19.6 opencode-ai@1.19.6";
 const CAN: Partial<EngineAgent> = {
   programNeeds: "asks",
@@ -42,27 +40,33 @@ type Host = {
   updates: ((answer: unknown) => void)[];
 };
 
-/** OpenCode's row as `is` says, ready but for that, after the `others`. */
+/**
+ * OpenCode's row as `is` says, ready but for that, after the `others`. One that looks says nothing
+ * else, while its account keeps what was known.
+ */
 const rows = (is: Partial<EngineAgent>, others: EngineAgent["state"] = "ready"): EngineAgent[] =>
   (["claude", "codex", "opencode"] as const).map((agent) => ({
     ...{ agent, state: agent === "opencode" ? "ready" : others },
     ...{ canInstall: true, canSignIn: agent !== "opencode", installCommand: null },
     ...{ installing: false, installUnfinished: false, signingIn: false, lastSignIn: null },
-    ...{ canAskFirst: true, ...(agent === "opencode" && is) },
+    ...{
+      canAskFirst: true,
+      ...(agent === "opencode" && (is.state === "looking" ? { state: is.state } : is)),
+    },
   }));
 
-/** Each update asked for from now on waits until the test ends it. */
-const holdsUpdates = (page: Page) =>
-  page.evaluate(() => {
+/** Each update asked for from now on, or Check again, waits until the test ends it. */
+const holdsUpdates = (page: Page, type: BridgeCommand["type"] = "updateAgent") =>
+  page.evaluate((type) => {
     const host = window as unknown as Host;
     const fixture = host.clawtrateFixture;
     const invoke = fixture.invoke.bind(fixture);
     host.updates = [];
     fixture.invoke = (command) =>
-      command.type === "updateAgent"
+      command.type === type
         ? new Promise((resolve) => host.updates.push(resolve))
         : invoke(command);
-  });
+  }, type);
 
 /** The engine owner's first start, with OpenCode alone on this Mac: its row there. */
 async function firstStart(page: Page, is: Partial<EngineAgent>): Promise<Locator> {
@@ -84,14 +88,14 @@ async function firstStart(page: Page, is: Partial<EngineAgent>): Promise<Locator
   const shown = page.getByTestId("first-run");
   await expect(shown.getByRole("heading", { name: "What your bots run on" })).toBeVisible();
   const row = shown.locator('[data-agent="opencode"].fr-agent');
-  await expect(row).toContainText("Update OpenCode on this Mac to use it.");
+  await expect(row).toContainText("OpenCode on this Mac needs an update.");
   return row;
 }
 
 /** Otto on OpenCode, asking first, beside Codex, both signed in; OpenCode's row as `is` says. */
-async function openCodeThat(page: Page, is: Partial<EngineAgent>) {
+async function openCodeThat(page: Page, is: Partial<EngineAgent>, computer = "this Mac") {
   await page.evaluate(
-    ({ is, engineAgents }) => {
+    ({ is, engineAgents, computer }) => {
       const agents = [
         ["codex", "Codex", {}],
         ["opencode", "OpenCode", is],
@@ -101,12 +105,12 @@ async function openCodeThat(page: Page, is: Partial<EngineAgent>) {
           ...{ id: `${provider}:${provider}`, provider, label: "Default", type: null },
           ...{ status: "ok", expiresAt: null, kind: "subscription", made: null, keptBy: null },
           ...{ logoutSupported: false, subscription: provider },
-          ...{ title, detail: `Through ${title} on this Mac.` },
+          ...{ title, detail: `Through ${title} on ${computer}.` },
           ...(needs.programNeeds && { programNeeds: needs.programNeeds }),
         }) as GatewayAccount;
       (window as unknown as Host).clawtrateFixture.setState((state) => ({
         ...state,
-        connection: { ...state.connection, engine: true, computer: "this Mac" },
+        connection: { ...state.connection, engine: true, computer },
         engineAgents,
         bots: state.bots.map((each) =>
           each.id === "otto" ? { ...each, permissions: "ask" as const } : each,
@@ -139,7 +143,7 @@ async function openCodeThat(page: Page, is: Partial<EngineAgent>) {
         },
       }));
     },
-    { is, engineAgents: rows(is) },
+    { is, engineAgents: rows(is), computer },
   );
 }
 
@@ -251,12 +255,12 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       ["homebrew", HOMEBREW, FROM_HOMEBREW],
       ["yourself", UNKNOWN, YOURSELF],
     ] as const)
-      test(`#5658: on the first start a copy that is the person's to update says so, with only Check again (${name})`, async ({
+      test(`#5658: on the first start a copy that is the person's to update says so, with Get OpenCode and Check again (${name})`, async ({
         page,
       }) => {
         const row = await firstStart(page, is);
         await expect(row).toContainText(line);
-        await expect(row.getByRole("button")).toHaveText(["Check again"]);
+        await expect(row.getByRole("button")).toHaveText(["Get OpenCode", "Check again"]);
         await expect(row.locator("code")).toHaveCount(0);
         await picture(page, `agent-update-first-start-${name}-dark-${size.name}.png`);
       });
@@ -319,8 +323,9 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
     }) => {
       const dialog = await newBotOnOpenCode(page, HOMEBREW);
       const update = dialog.getByTestId("agent-update");
-      await expect(update).toHaveText(FROM_HOMEBREW);
-      await expect(update.getByRole("button")).toHaveCount(0);
+      await expect(update.locator("p")).toHaveText(FROM_HOMEBREW);
+      await expect(update.getByRole("button")).toHaveText(["Get OpenCode", "Check again"]);
+      await expect(update.locator("code")).toHaveCount(0);
       await update.scrollIntoViewIfNeeded();
       await picture(page, `agent-update-new-bot-homebrew-dark-${size.name}.png`);
     });
@@ -363,9 +368,7 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       await expect(update.locator("code")).toBeHidden();
       await update.getByText("Other ways").click();
       await expect(update.locator("code")).toHaveText(COMMAND);
-      await expect(
-        update.getByText("Run this command in Terminal, then press Check again."),
-      ).toBeVisible();
+      await expect(update.getByText("After the update, press Check again.")).toBeVisible();
       await update.scrollIntoViewIfNeeded();
       await picture(page, `agent-update-settings-failed-dark-${size.name}.png`);
     });
@@ -392,7 +395,7 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       await expect(line).toHaveCount(0);
     });
 
-    test("#5658: a bot's settings say how to update a copy Clawtrate can't, with only Check again", async ({
+    test("#5658: a bot's settings say how to update a copy Clawtrate can't, with Get OpenCode and Check again", async ({
       page,
     }) => {
       await openFixture(page, PANE, "dark");
@@ -400,10 +403,42 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       const update = page.getByTestId("bot-settings").getByTestId("agent-update");
       await expect(update.locator("p")).toHaveText(YOURSELF);
       expect(await underCard(update)).toBe(10);
-      await expect(update.getByRole("button")).toHaveText(["Check again"]);
+      await expect(update.getByRole("button")).toHaveText(["Get OpenCode", "Check again"]);
       await expect(update.locator("code")).toHaveCount(0);
       await update.scrollIntoViewIfNeeded();
       await picture(page, `agent-update-settings-yourself-dark-${size.name}.png`);
+    });
+
+    test("#8992: on Windows a bot's settings show the command that updates this copy, open, with no Get, and name an old copy found again", async ({
+      page,
+    }) => {
+      await openFixture(page, PANE, "dark");
+      const command =
+        'npm.cmd install -g --prefix "$env:APPDATA\\npm" --allow-scripts=opencode-ai opencode-ai@1';
+      const npm = { updateCommand: command, installCommand: command };
+      await openCodeThat(page, { programNeeds: "asks", ...npm }, "this PC");
+      const update = page.getByTestId("bot-settings").getByTestId("agent-update");
+      await expect(update.locator("p")).toHaveText(
+        "Run this in PowerShell to update it, then press Check again.",
+      );
+      expect(await underCard(update)).toBe(10);
+      await expect(update.locator("code")).toBeVisible();
+      await expect(update.locator("code")).toHaveText(command);
+      await expect(update.getByRole("button")).toHaveText(["Copy", "Check again"]);
+      await update.scrollIntoViewIfNeeded();
+      await picture(page, `agent-update-settings-windows-dark-${size.name}.png`);
+      const still = "Clawtrate still finds the old copy first.";
+      await expect(update).not.toContainText(still);
+      await holdsUpdates(page, "refreshAccounts");
+      await update.getByRole("button", { name: "Check again" }).click();
+      const was = { programNeeds: "asks", ...npm } as const;
+      await openCodeThat(page, { ...was, state: "looking" }, "this PC");
+      await expect(update).toHaveCount(0);
+      await page.evaluate(() => (window as unknown as Host).updates.shift()!(undefined));
+      await openCodeThat(page, { ...was, sameCopy: true }, "this PC");
+      await expect(update).toContainText(still);
+      await update.scrollIntoViewIfNeeded();
+      await picture(page, `agent-update-settings-windows-still-dark-${size.name}.png`);
     });
 
     test("#5658: the last run it couldn't start has Update on its card, until it is done", async ({

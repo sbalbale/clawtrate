@@ -106,12 +106,17 @@ describe("the linux-package jobs' gate", () => {
     expect(JSON.stringify(job)).not.toContain("no-sandbox");
   });
 
-  it("#6985: a container installs the package twice, as an upgrade does, then purges it", () => {
+  it("#6985: a container upgrades from an earlier package given with --from, or else reinstalls the same one, then purges it", () => {
     const steps = script("container-check.sh")
       .split("\n")
       .filter((line) => /^\s*(apt-get (install|purge)|"\$here\/|runuser )/.test(line))
       .map((line) => line.trim());
     expect(steps).toEqual([
+      'apt-get install -y -qq --no-install-recommends "$from" > /dev/null',
+      '"$here/installed-check.sh"',
+      'apt-get install -y -qq --no-install-recommends "$deb" > /dev/null',
+      '"$here/installed-check.sh"',
+      '"$here/upgraded-check.sh" "$from" "$deb"',
       'apt-get install -y -qq --no-install-recommends "$deb" > /dev/null',
       '"$here/installed-check.sh"',
       'apt-get install -y -qq --no-install-recommends --reinstall "$deb" > /dev/null',
@@ -122,6 +127,14 @@ describe("the linux-package jobs' gate", () => {
       "apt-get purge -y -qq clawtrate > /dev/null",
       '"$here/removed-check.sh"',
     ]);
+  });
+
+  it("#6985: after an upgrade the later version is installed and no path only the earlier version had is left", () => {
+    const upgraded = script("upgraded-check.sh");
+    expect(upgraded).toContain('dpkg --compare-versions "$new" gt "$old"');
+    expect(upgraded).toContain("dpkg-query -W -f='${Version}' clawtrate");
+    expect(upgraded).toContain('gone=$(comm -23 <(paths "$from") <(paths "$to"))');
+    expect(upgraded).toContain('if [ -e "$path" ] || [ -L "$path" ]; then fail');
   });
 
   it("#6985: the start check runs the menu entry's own command, never as root", () => {

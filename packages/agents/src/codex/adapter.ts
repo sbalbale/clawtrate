@@ -27,6 +27,7 @@ import {
   withDeadline,
   type StartProgram,
 } from "../name.ts";
+import { notingLauncher } from "../find.ts";
 import {
   codexAskCall,
   imageLaunch,
@@ -47,6 +48,7 @@ import {
   findCodexProgram,
   isToolServerList,
   refuseNul,
+  THIS_CODEX_HOST,
   type CodexHost,
   type CodexLaunch,
 } from "./launch.ts";
@@ -74,11 +76,17 @@ import {
   unenforced,
 } from "../rules.ts";
 import { Secrets } from "./scrub.ts";
-import { type AskPlan, AskPlanError, FIRST_PLAN, hooksNotTaken } from "./ask-plan.ts";
+import {
+  type AskPlan,
+  AskPlanError,
+  CODEX_ASKS_FROM,
+  FIRST_PLAN,
+  hooksNotTaken,
+} from "./ask-plan.ts";
 import { Asking } from "./asking.ts";
 import { AskingSession } from "./asking-session.ts";
 import { markFor, newMarkWord } from "./command-mark.ts";
-import { SYSTEM_CLOCK } from "./rpc.ts";
+import { isFrom, SYSTEM_CLOCK } from "./rpc.ts";
 import { CodexSession } from "./session.ts";
 import { spawnCodex, type CodexProcess } from "./transport.ts";
 import type { CodexProgram } from "./windows.ts";
@@ -307,11 +315,17 @@ export class CodexAdapter implements AgentAdapter {
    * The account and the models of the `codex` a session would start, read over one short-lived
    * `codex app-server`. The models ride on the program the look starts anyway, so they are read
    * at every look and `readModels` is not asked. Its limits are asked for when `readLimits` says so.
+   * A Codex older than one a bot that asks before changes runs on is said to be (`needs`).
    */
   async look(input: LookInput): Promise<AgentLook> {
-    const codex = await this.#find(input.env, input.signal).catch(() => null);
+    const { codexPath, host = THIS_CODEX_HOST } = this.#options;
+    const noted = notingLauncher("codex", host.files);
+    const noting = { ...host, files: noted.files };
+    const codex = await findCodexProgram(input.env, codexPath, noting, input.signal).catch(
+      () => null,
+    );
     if (codex === null || input.signal.aborted) return COULD_NOT_LOOK;
-    if (codex === undefined) return { found: false };
+    if (codex === undefined) return { found: false, ...(noted.met() && { launcherRefused: true }) };
     const start = this.#options.start ?? spawnCodex;
     let process: CodexProcess;
     try {
@@ -342,9 +356,13 @@ export class CodexAdapter implements AgentAdapter {
       const read = account.limits === null ? undefined : codexLimits(account.limits);
       const none = asked && NO_PLAN.includes(account.account?.type ?? "");
       const limits = read ?? (none ? { windows: [], none: true as const } : undefined);
+      const said = account.version;
+      const old = said !== undefined && !isFrom(CODEX_ASKS_FROM, account.userAgent);
       return {
         found: true,
+        ...(old && { needs: "asks" as const, tooOld: said }),
         signedIn: account.signedIn,
+        ...(account.version === undefined ? {} : { version: account.version }),
         ...(plan === undefined ? {} : { plan }),
         ...(account.models === null ? {} : { models: account.models }),
         ...(limits === undefined ? {} : { limits }),
@@ -440,7 +458,7 @@ export class CodexAdapter implements AgentAdapter {
     const limits = { deadlineMs: input.deadlineMs ?? ASK_DEADLINE_MS, signal: input.signal };
     return withDeadline(program, limits, async (signal) => {
       const codex = await this.#codex(input.env, this.#options.startProgram, signal);
-      const toolServers = await this.#toolServers(input, codex, signal);
+      const toolServers = await this.#toolServers(input, codex, signal, input.skillSample === true);
       // Only Codex needs files. The engine owns cleanup, including after Stop or a restart.
       for (const [index, data] of (input.images ?? []).entries()) {
         await writeFile(join(input.cwd, previewName(index)), Buffer.from(data, "base64"), {
@@ -458,6 +476,17 @@ export class CodexAdapter implements AgentAdapter {
       const lines = questionLines(
         signal,
         (event) => {
+          const item = fieldsOf(event.item);
+          if (
+            input.skillSample &&
+            typeof event.type === "string" &&
+            event.type.startsWith("item.") &&
+            item.type !== "agent_message" &&
+            item.type !== "reasoning" &&
+            item.type !== "todo_list" &&
+            item.type !== "error"
+          )
+            failed = true;
           if (completed || failed) return;
           // Exec can stay silent from the start of the turn until the final answer.
           if (event.type === "turn.started") {
@@ -467,7 +496,6 @@ export class CodexAdapter implements AgentAdapter {
           if (event.type === "turn.completed") completed = true;
           if (event.type === "turn.failed") failed = true;
           if (event.type !== "item.completed") return;
-          const item = fieldsOf(event.item);
           if (item.type === "agent_message" && typeof item.text === "string") {
             // Older exec versions have no phase. A progress message alone is never a result.
             answer =
@@ -477,6 +505,8 @@ export class CodexAdapter implements AgentAdapter {
           }
         },
         () => {
+          // A skipped item could have reported a tool.
+          if (input.skillSample) failed = true;
           if (!completed) answer = { failure: { kind: "answer_too_long" } };
         },
       );
@@ -588,8 +618,8 @@ export class CodexAdapter implements AgentAdapter {
     const limits = { deadlineMs: CODEX_TOOL_SERVER_LIST_MS, signal };
     return withDeadline("Codex", limits, async (reading) => {
       refuseNul(call);
-      const { code, stdout } = await runProgram(start, call, "Codex", reading);
-      if (code !== 0) throw new Error("Could not read Codex's tool servers");
+      const { code, stdout, stdoutCut } = await runProgram(start, call, "Codex", reading);
+      if (code !== 0 || stdoutCut) throw new Error("Could not read Codex's tool servers");
       return stdout;
     });
   }
