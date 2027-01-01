@@ -335,6 +335,29 @@ describe("F-631: every cell is drawn as its text", () => {
   });
 });
 
+describe("#9427: a column of amounts where some are said to be missing", () => {
+  const highestFirst = (missing: string) => {
+    const csv = `Roofer,Quote\nAda,$950\nBo,"$12,000"\nCy,${missing}\nDi,"$1,234"\n`;
+    const [, ...rows] = tableOf(csv, ",").rows;
+    return sortRows(rows, { column: 1, direction: "descending" }).map((row) => row[1]);
+  };
+  it.each(["", "N/A", "n/a", "—", "–", "none"])(
+    "#9427: with %j for the missing one, the highest comes first and it comes last",
+    (missing) => {
+      expect(highestFirst(missing)).toEqual(["$12,000", "$1,234", "$950", missing]);
+    },
+  );
+  it("#9427: a dash is still zero, and such a word in a column of text is a word", () => {
+    expect(highestFirst("-")).toEqual(["$12,000", "$1,234", "$950", "-"]);
+    const words = [["Pine"], ["none"], ["Ash"]];
+    expect(sortRows(words, { column: 0, direction: "ascending" })).toEqual([
+      ["Ash"],
+      ["none"],
+      ["Pine"],
+    ]);
+  });
+});
+
 it("#9396: the filter finds a cell with either kind of apostrophe and dash, and accents written apart", () => {
   const cells = [
     ["McDonald’s", "2024–2025"],
