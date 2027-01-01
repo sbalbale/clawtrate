@@ -7,8 +7,8 @@
 //   its own settings say (`ownPermissions`).
 // - The bot's instructions are added to pi's own, and the engine's tools come through an extension
 //   of the adapter's own, for that start alone (`start.ts`). The folder's own pi settings,
-//   extensions, tool servers, skills and prompts are off (`--no-approve`); pi still reads the
-//   folder's `AGENTS.md` and `CLAUDE.md` itself.
+//   extensions, tool servers, skills and prompts are off (`--no-approve`), and so are the
+//   `AGENTS.md` and `CLAUDE.md` files pi would read itself (`--no-context-files`).
 // - pi signs in to each provider of models on its own: the person does that in a terminal, with
 //   `pi auth login <provider>`. pi with no provider signed in can run no model, and won't start.
 

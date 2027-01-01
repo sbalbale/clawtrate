@@ -187,6 +187,7 @@ describe("#6986: a pi session, run for real on a stand-in", () => {
         "--mode",
         "rpc",
         "--no-approve",
+        "--no-context-files",
         "--session-id",
         "conv-1",
         "--model",
@@ -633,7 +634,7 @@ describe("#6986: pi's sign-in", () => {
     expect(runs).toEqual([
       ["--mode", "rpc", "--no-approve", "--no-session", "--no-mcp"],
       ["--no-approve", "--no-mcp", "--list-models"],
-      ["--mode", "rpc", "--no-approve", "--session-id", "conv-1"],
+      ["--mode", "rpc", "--no-approve", "--no-context-files", "--session-id", "conv-1"],
       ["--no-approve", "--no-mcp", "--list-models"],
     ]);
   });
@@ -748,6 +749,8 @@ describe("#6986: the engine's tools and secrets on pi", () => {
       const [noticed] = fake.noticed();
       expect(noticed).toEqual({
         instructions: "Be brief.",
+        // It reads none of the folder's AGENTS.md or CLAUDE.md itself.
+        contextFile: null,
         builtins: ["mcp"],
         servers: {
           clawtrate: {
@@ -860,6 +863,7 @@ describe("#6986: what a start of pi is given", () => {
       "--mode",
       "rpc",
       "--no-approve",
+      "--no-context-files",
       "--session-id",
       "conv-1",
       "--model",

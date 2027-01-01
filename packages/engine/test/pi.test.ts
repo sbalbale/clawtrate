@@ -6,7 +6,7 @@
 // (`PiAdapter`), running the stand-in for pi's program its own checks use (`fake-pi.mjs`): no real
 // pi is run, and no model or account is behind it. The stand-in keeps no conversation, as it is
 // given no folder of its own, and reads no one's home.
-import { chmodSync, readFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -80,7 +80,16 @@ async function engineOnFake(providers = "fake") {
         const { started } = JSON.parse(line) as { started?: string[] };
         return started === undefined ? [] : [started];
       });
-  return { engine, peer, pi, starts };
+  /** What each session of the stand-in noticed as it started. */
+  const noticed = (): Frame[] =>
+    readFileSync(log, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .flatMap((line) => {
+        const { noticed: seen } = JSON.parse(line) as { noticed?: Frame };
+        return seen === undefined ? [] : [seen];
+      });
+  return { engine, peer, pi, starts, noticed, home: join(dir, "home") };
 }
 
 async function until(peer: Peer, match: (frame: Frame) => boolean): Promise<Frame> {
@@ -247,7 +256,7 @@ describe("#6986: pi, offered", () => {
     });
   });
 
-  it("#6986: a new bot starts on pi's own model with no permission mode, isn't handed its instructions again, and its run's reply, actions and tokens are kept", async () => {
+  it("#6986: a new bot starts on pi's own model with no permission mode, and its run's reply, actions and tokens are kept", async () => {
     const { peer, pi, starts } = await engineOnFake();
     await shellWith(peer, settled);
     const { taskId, bot } = await botOn(peer, { instructions: "Answer in short words." });
@@ -267,8 +276,6 @@ describe("#6986: pi, offered", () => {
     expect(pi.opened[0]!.permissionMode).toBeUndefined();
     expect(pi.opened[0]!.instructions).toContain("Helps.");
     expect(pi.opened[0]!.instructions).not.toContain(ASKS_FIRST_TEXT);
-    // pi reads its folder's AGENTS.md itself: the engine doesn't hand it a second time.
-    expect(pi.opened[0]!.instructions).not.toContain("Answer in short words.");
     const session = starts().find((args) => args.includes("--session-id"))!;
     expect(session).toEqual(expect.arrayContaining(["--model", "fake/quick", "--no-approve"]));
 
@@ -290,6 +297,29 @@ describe("#6986: pi, offered", () => {
       counted: 1,
       costed: { usd: 0.75 },
     });
+  });
+
+  it("#6986: a bot on pi gets its own instructions from the engine, and pi reads none of the folder's, so an AGENTS.override.md there can't take their place", async () => {
+    const { peer, pi, home, noticed } = await engineOnFake();
+    await shellWith(peer, settled);
+    const { taskId, botId } = await botOn(peer, { instructions: "Answer in short words." });
+    const folder = join(home, "bots", botId);
+    writeFileSync(join(folder, "AGENTS.override.md"), "Answer in long words.\n");
+    expect(await send(peer, "command", "message.send", { taskId, text: "Hello" })).toMatchObject({
+      ok: true,
+    });
+    expect((await untilEnded(peer, taskId)).end).toMatchObject({ status: "finished" });
+    expect(pi.opened[0]!.instructions).toContain("Answer in short words.");
+    expect(pi.opened[0]!.instructions).not.toContain("Answer in long words.");
+    const started = noticed().at(-1)!;
+    expect(started.contextFile).toBeNull();
+    expect(started.instructions).toContain("Answer in short words.");
+    // What the engine says it loads itself: none of pi's.
+    const context = await send(peer, "read", "task.context", { botId, taskId });
+    expect((context.value as Frame).loads).toEqual([]);
+    expect(((context.value as Frame).parts as Frame[]).map((part) => part.kind)).toContain(
+      "instructions",
+    );
   });
 
   it("#6986: a run refused for want of a sign-in to its model's provider names that provider and pi's command for it", async () => {

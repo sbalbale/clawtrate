@@ -23,6 +23,8 @@
 //   extension of the person's own, loaded first unless `--no-extensions`. A server kept connects
 //   only while pi's own MCP extension loads: always, but with `--no-extensions` only when it is
 //   named (`--extension builtin:mcp`).
+// - Unless `--no-context-files`, it reads the first of pi's context files in the folder it runs in
+//   (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`), and no other, as pi does.
 // - What a prompt runs is in `run` below, by its words. A prompt that starts with "/" runs no
 //   model: it is one of the commands of an extension, and is said to be handled.
 // - FAKE_PI_LOG, when set, is a file each run adds lines to: how it was started, each record it
@@ -176,6 +178,10 @@ const instructions =
   instructionsFile !== undefined && existsSync(instructionsFile)
     ? readFileSync(instructionsFile, "utf8")
     : instructionsFile;
+// The one context file of its folder pi reads itself: the first there, unless told to read none.
+const contextFile = argv.includes("--no-context-files")
+  ? null
+  : (["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"].find((name) => existsSync(name)) ?? null);
 const servers = new Map();
 const onStart = [];
 const noExtensions = argv.includes("--no-extensions");
@@ -213,6 +219,7 @@ const connected = builtins.includes("mcp") ? servers : new Map();
 log({
   noticed: {
     instructions,
+    contextFile,
     builtins,
     servers: Object.fromEntries(servers),
     urlLeft: process.env.CLAWTRATE_TOOL_SERVER_URL !== undefined,

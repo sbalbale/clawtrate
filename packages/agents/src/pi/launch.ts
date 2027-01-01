@@ -207,7 +207,10 @@ export const PI_MCP_EXTENSION = "builtin:mcp";
 
 /**
  * A session's arguments: pi on its standard input and output, with none of the folder's own pi
- * settings, extensions, tool servers, skills or prompts (`--no-approve`), in the conversation of
+ * settings, extensions, tool servers, skills or prompts (`--no-approve`), and none of the
+ * `AGENTS.md` or `CLAUDE.md` files of the folder, the folders above it or pi's own
+ * (`--no-context-files`): pi takes only the first of them in a folder, so the engine hands it the
+ * bot's instructions instead (`instructions`), in the conversation of
  * `sessionId`. A model or a level that pi would not read as one is left out, and the turn says so.
  * With the engine's tools none of the person's own extensions load (`--no-extensions`), as pi gives
  * each extension every registered tool server, the key to the engine's included
@@ -224,6 +227,7 @@ export function piSessionArgs(start: PiStart): string[] {
     "--mode",
     "rpc",
     "--no-approve",
+    "--no-context-files",
     "--session-id",
     start.sessionId,
     ...(model === undefined ? [] : ["--model", `${model.provider}/${model.modelId}`]),
