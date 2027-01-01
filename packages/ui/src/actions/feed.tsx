@@ -48,6 +48,7 @@ import {
   type ChatPicture,
   type RoutineBrief,
   waitsForWords,
+  widgetsByRun,
 } from "@clawtrate/core";
 import {
   createContext,
@@ -97,8 +98,11 @@ import {
 } from "./ActionCards.tsx";
 import { useEngineMachine } from "../bridge.tsx";
 import { callSelector, type CallRef } from "../work/links.tsx";
-import { callsClawtrateTool, failedCallEndedOn, failedCallKept } from "../live.ts";
+import { appToRetry, callsClawtrateTool, failedCallEndedOn, failedCallKept } from "../live.ts";
+import { WidgetCard } from "../widgets/WidgetCard.tsx";
 import { MemoryReceipts } from "../memory/MemoryReceipt.tsx";
+import { OwnChanges } from "../bots/OwnChanges.tsx";
+import type { OwnChange } from "../bots/own-changes.ts";
 import { BriefReply } from "../brief/BriefReply.tsx";
 import { drawnBrief } from "../brief/words.ts";
 
@@ -131,6 +135,7 @@ type Groups = FeedGroup<FeedRef>[];
 type Placed = { pictures: ReadonlySet<string>; files: ReadonlySet<ChatFile> };
 
 type Feeds = {
+  widgets: Map<string, string[]>;
   /** The groups of each assistant history item, by item id, and the pictures drawn with a bubble. */
   items: Map<string, { groups: Groups; revision: number; placed: Placed }>;
   /** The groups of each run drawn from the engine, by run id. */
@@ -807,6 +812,10 @@ export function ActionScope({
   const { selected, rawState } = scope.cards;
   const { placement, startedTasks, lateQuestions } = scope;
 
+  const retryApp = useMemo(
+    () => (onEngine ? appToRetry(transcript.runs.at(-1)) : undefined),
+    [onEngine, transcript.runs],
+  );
   const feeds = useMemo(() => {
     const index = callSteps(transcript);
     // On the engine a card goes where it arrived among the rows (`placeCards`), one a call names
@@ -1006,6 +1015,8 @@ export function ActionScope({
       endedOn.set(run.id, kept.callId);
       if (kept.reasonShown && toolRuns.has(run.id)) reasonsInView.add(run.id);
     }
+    const keepCall = (runId: string, callId: string) =>
+      endedOn.get(runId) === callId || (retryApp?.runId === runId && retryApp.callId === callId);
     const inChat = new Map<FeedEntry<FeedRef>[], Groups>();
     for (const run of transcript.runs) {
       const lists = blocks.has(run.id) ? listsOf.get(run.id) : undefined;
@@ -1017,13 +1028,13 @@ export function ActionScope({
           entries.filter(
             (entry) =>
               entry.type !== "action" ||
-              endedOn.get(run.id) === entry.call.id ||
+              keepCall(run.id, entry.call.id) ||
               cards.card(entry.call.id, run.id) === null,
           ),
         ),
         { thinking: thinkingShown, live: !isTerminal(run.state) },
         ctx,
-        (call) => endedOn.get(run.id) === call.id,
+        (call) => keepCall(run.id, call.id),
       );
       lists.forEach((entries, i) => inChat.set(entries, shown[i]!));
       if (block.length) hidden.set(run.id, { groups: block, revision: run.reasoningRevision });
@@ -1042,7 +1053,7 @@ export function ActionScope({
         groupFeed(entries, ctx),
         { commands: !quiet, thinking: thinkingShown, live },
         ctx,
-        (call) => runId !== undefined && endedOn.get(runId) === call.id,
+        (call) => runId !== undefined && keepCall(runId, call.id),
       );
       // History with no run has no run line to hold its cards: like a run's, they are not drawn
       // while commands are not shown (#3888).
@@ -1071,8 +1082,10 @@ export function ActionScope({
       toolRuns,
       reasonsInView,
       keptCalls: endedOn,
+      widgets: widgetsByRun(transcript.runs),
     } satisfies Feeds;
   }, [
+    retryApp,
     transcript,
     engineRuns,
     selected,
@@ -1127,6 +1140,7 @@ export function ActionScope({
     return {
       taskKey,
       sessionKey: transcript.sessionKey,
+      retryApp,
       ctx,
       stepOf: (call) => {
         const found = index.of(call);
@@ -1150,6 +1164,7 @@ export function ActionScope({
     };
   }, [
     on,
+    retryApp,
     quick,
     taskKey,
     transcript.runs,
@@ -1477,14 +1492,17 @@ export function RunFeed({ runId, reply }: { runId: string; reply: (run: Run) => 
  * while commands are shown (#3888). The gateway's skill notes that follow the run are a line of
  * their own under it, with their undo, whatever is shown (F-560); so, while commands are not shown,
  * is each change the run made that stays changed and has no line of its own (`ChangeLines`, #3888).
+ * What the bot changed of itself in the run is one line, which opens to the run's (`OwnChanges`).
  */
 export function RunLine({
   run,
   notes = [],
+  changes = [],
   botName = "",
 }: {
   run: Run;
   notes?: readonly SkillNoteItem[];
+  changes?: readonly OwnChange[];
   botName?: string;
 }) {
   const env = useContext(ActionEnvContext);
@@ -1506,10 +1524,27 @@ export function RunLine({
       {notes.length > 0 && <SkillNoteLine notes={notes} taskKey={taskKey} botName={botName} />}
       {ctx?.quiet && isTerminal(run.state) && <ChangeLines run={run} />}
       <MemoryReceipts run={run} />
+      {feeds?.widgets.get(run.id)?.map((id) => (
+        <WidgetCard key={id} id={id} readOnly={env?.readOnly ?? true} />
+      ))}
     </>
   );
+  const withChanges = (own: ReactNode) =>
+    changes.length === 0 ? (
+      own
+    ) : (
+      <OwnChanges taskKey={taskKey} run={run} bot={botName} changes={changes}>
+        {own}
+      </OwnChanges>
+    );
   // Without commands shown there is no run line at all (#3888).
-  if (ctx?.quiet) return alone;
+  if (ctx?.quiet)
+    return (
+      <>
+        {withChanges(null)}
+        {alone}
+      </>
+    );
   const line = isTerminal(run.state) ? runLineOf(run, calls, ctx, drawn?.account) : null;
   // The line opens to the run's block. A run that called a Clawtrate tool has a pill for its line.
   const hidden = feeds?.hidden.get(run.id);
@@ -1519,29 +1554,33 @@ export function RunLine({
   ) : null;
   const folded = callsOf(hidden?.groups ?? []);
   if (!line)
-    return folded.length > 0 && isTerminal(run.state) ? (
+    return (
       <>
-        <ActionsLine id={run.id} calls={folded}>
-          {list}
-        </ActionsLine>
+        {withChanges(
+          folded.length > 0 && isTerminal(run.state) ? (
+            <ActionsLine id={run.id} calls={folded}>
+              {list}
+            </ActionsLine>
+          ) : null,
+        )}
         {alone}
       </>
-    ) : (
-      alone
     );
   return (
     <>
-      <RunLineView
-        runId={run.id}
-        line={line}
-        model={run.model}
-        reportedEffort={run.reportedEffort}
-        asked={run.asked}
-        fold={fold}
-        single={calls.length === 1 ? calls[0] : undefined}
-      >
-        {list}
-      </RunLineView>
+      {withChanges(
+        <RunLineView
+          runId={run.id}
+          line={line}
+          model={run.model}
+          reportedEffort={run.reportedEffort}
+          asked={run.asked}
+          fold={fold}
+          single={calls.length === 1 ? calls[0] : undefined}
+        >
+          {list}
+        </RunLineView>,
+      )}
       {alone}
     </>
   );
@@ -1640,8 +1679,13 @@ function LiveActions({ runId, callId }: { runId: string; callId: string | null }
 function openHolders(element: Element): void {
   const panel = element.closest<HTMLElement>(LIVE_FOLD);
   if (panel) openLiveFold(panel);
-  const line = element.closest<HTMLDetailsElement>("details.run-line");
-  if (line && !line.open) line.open = true;
+  // A run's line can be under the line of what the bot changed in it.
+  for (
+    let line = element.closest<HTMLDetailsElement>("details.run-line");
+    line;
+    line = line.parentElement?.closest<HTMLDetailsElement>("details.run-line") ?? null
+  )
+    line.open = true;
 }
 
 /**

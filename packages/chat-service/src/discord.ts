@@ -1,8 +1,8 @@
 // Discord as the service uses it: the only calls it may make and what each answer means. A command
 // is answered through its own token, so no post needs a sign-in of the app's.
 import { CHAT_CARD_MAX, type ChatSendFailure } from "@clawtrate/core";
-import { namesAnother } from "./links.ts";
-import { WAITING_PATH, within } from "./room.ts";
+import { namesAnother, withoutPlaceLinks } from "./links.ts";
+import { DISCORD_LINK_PATH, WAITING_PATH, within } from "./room.ts";
 import { aroundCode, record, type CallAnswer } from "./slack.ts";
 import { LINES } from "./words.ts";
 
@@ -68,7 +68,7 @@ const ADDRESS =
  * Each makes the text one longer at most.
  */
 export function toDiscordText(markdown: string): string {
-  const text = aroundCode(markdown, (words) => words);
+  const text = aroundCode(markdown, withoutPlaceLinks);
   const blocks = codeBlocks(text);
   let [written, end] = ["", 0];
   for (const { index, 1: begins } of text.matchAll(TO)) {
@@ -214,9 +214,14 @@ export const DISCORD_COMMANDS = [
 ] as const;
 
 /** "Open Clawtrate", to the page that does it: a link in Discord opens only a web address. */
-export const opensClawtrate = (origin: string) => ({
+export const opensClawtrate = (origin: string, linkBot = false) => ({
   type: 1,
   components: [
-    { type: 2, style: 5, label: LINES.openClawtrate(), url: `${origin}${WAITING_PATH}` },
+    {
+      type: 2,
+      style: 5,
+      label: LINES.openClawtrate(),
+      url: `${origin}${linkBot ? DISCORD_LINK_PATH : WAITING_PATH}`,
+    },
   ],
 });

@@ -106,7 +106,7 @@ function fieldValues(field: string, max: number): number[] {
 
 /**
  * The shortest gap between two runs of the schedule on the clock, in any year: from its minute and
- * hour fields for a cron (a change of the clock is left to the check at each fire).
+ * hour fields and whether it runs on consecutive dates (a change of the clock is left to the check at each fire).
  */
 export function shortestGap(schedule: Schedule): number | undefined {
   if (schedule.kind === "once") return undefined;
@@ -120,8 +120,11 @@ export function shortestGap(schedule: Schedule): number | undefined {
   for (let index = 1; index < minutes.length; index++) {
     gap = Math.min(gap, (minutes[index] as number) - (minutes[index - 1] as number));
   }
-  // From the last minute of an hour to the first of the next, across midnight too.
-  for (const hour of hours) if (hours.has((hour + 1) % 24)) gap = Math.min(gap, 60 - last + first);
+  const acrossHour = 60 - last + first;
+  for (const hour of hours) if (hours.has(hour + 1)) gap = Math.min(gap, acrossHour);
+  if (acrossHour < gap && hours.has(23) && hours.has(0) && consecutiveDates(schedule.expression)) {
+    gap = acrossHour;
+  }
   return gap === Infinity ? undefined : gap * 60_000;
 }
 
@@ -148,6 +151,26 @@ function plainDays(days: string): number[] | undefined {
     for (let day = from; day <= to; day += Number(range[3] ?? 1)) found.add(day % 7);
   }
   return [...found].sort((a, b) => a - b);
+}
+
+/** Only a run on the very next date can follow the last hour across midnight. */
+function consecutiveDates(expression: string): boolean {
+  const [, , date, month, weekday] = expression.split(" ");
+  if (date === "*" && weekday !== undefined) {
+    const days = plainDays(weekday);
+    if (days !== undefined) return days.some((day) => days.includes((day + 1) % 7));
+  }
+
+  // Let the scheduler combine day-of-month and weekday rules. Between 2000 and 2027
+  // every common and leap calendar occurs. Include the last New Year's boundary.
+  const dates = new Cron(`0 0 ${date} ${month} ${weekday}`, { utcOffset: 0, paused: true });
+  let previous = false;
+  for (let at = Date.UTC(2000, 0, 1); at <= Date.UTC(2028, 0, 1); at += 86_400_000) {
+    const matches = dates.match(new Date(at));
+    if (previous && matches) return true;
+    previous = matches;
+  }
+  return false;
 }
 
 /**
@@ -240,6 +263,63 @@ function nextCron(
     last = from;
   }
   return null;
+}
+
+/** How far back missed runs are recorded one by one. */
+const MISSED_BACK_DAYS = 365;
+/** A schedule due more often than this on a day has that day's first missed run alone. */
+const MISSED_A_DAY = 4;
+const DAY_MS = 24 * 60 * 60_000;
+
+/** The first time after `from`, at the latest `to`, that is `there`, as every later one is. */
+function edge(from: number, to: number, there: (at: number) => boolean): number {
+  let [before, after] = [from, to];
+  while (after - before > 1) {
+    const middle = Math.floor((before + after) / 2);
+    if (there(middle)) after = middle;
+    else before = middle;
+  }
+  return after;
+}
+
+/**
+ * The runs of a `cron` due at `due` that nothing ran, oldest first, at `now`, when `slot` is the
+ * one that fires instead (`slotToFire`), or null when none does. Each has a record of its own, at
+ * most a year back (#6703). A schedule due all day long has one for each whole day without a run,
+ * at that day's first: none for the day of `slot`, nor for that of its last run, `ranAt`. `next` is
+ * the routine's own next run, which steps over one the person skipped.
+ */
+export function missedSlots(
+  schedule: Schedule & { kind: "cron" },
+  due: number,
+  slot: number | null,
+  now: number,
+  ranAt: number | null,
+  next: (after: number) => number | null,
+): number[] {
+  const end = slot === null ? now : slot - 1;
+  const format = new Intl.DateTimeFormat("en-CA", { timeZone: schedule.timeZone });
+  const day = (at: number) => format.format(at);
+  const missed: number[] = [];
+  const back = end - MISSED_BACK_DAYS * DAY_MS;
+  let at = due > back ? due : next(back);
+  while (at !== null && at <= end) {
+    const first = at;
+    const today = day(first);
+    // No day is longer than 25 hours, as the clocks change.
+    const starts = edge(first - DAY_MS - 60 * 60_000, first, (each) => day(each) === today);
+    const ends = edge(first, first + DAY_MS + 60 * 60_000, (each) => day(each) !== today);
+    let onDay = 0;
+    let each = nextRun(schedule, starts - 1);
+    for (; each !== null && each < ends && onDay <= MISSED_A_DAY; onDay++)
+      each = nextRun(schedule, each);
+    if (onDay > MISSED_A_DAY) {
+      const ran = [slot, ranAt].some((time) => time !== null && day(time) === today);
+      if (!ran) missed.push(first);
+      at = next(ends - 1);
+    } else for (; at !== null && at < ends && at <= end; at = next(at)) missed.push(at);
+  }
+  return missed.length === 0 && slot === null ? [due] : missed;
 }
 
 /** The first run strictly after `after`, following the recorded slot `due` when given. */

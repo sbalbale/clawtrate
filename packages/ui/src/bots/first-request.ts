@@ -10,6 +10,7 @@
 
 import {
   CHANGED_WHILE_CHOOSING,
+  ENGINE_AWAY,
   HostReplyLost,
   MADE_THEN_REMOVED,
   MAX_MESSAGE_CHARS,
@@ -22,6 +23,7 @@ import {
   type ReviewedStart,
   type StarterBotId,
 } from "@clawtrate/core";
+import { sentText } from "../menu-rows.ts";
 import { modelsOf } from "./words.ts";
 
 export const FIRST_REQUEST = "First request";
@@ -105,8 +107,8 @@ export const requestNotSentWords = (bot: string) => `Your first request to ${bot
 export const sendRequestWords = (bot: string) => `Ask ${bot}`;
 
 /** What is sent: the request as the field shows it, without the blank lines around it. */
-export const requestText = (request: string) => request.trim();
-export const requestGiven = (request: string) => requestText(request) !== "";
+export const requestText = (request: string) => sentText([], request);
+export const requestGiven = (request: string) => request.trim() !== "";
 
 /**
  * What a failed Create says of the bot. `unconfirmed`: it may have been made (the answer was
@@ -125,7 +127,8 @@ export function createOutcome(error: unknown): "unconfirmed" | "not-sent" | "ref
   )
     return "unconfirmed";
   if (
-    /Not connected to the (engine|preview host)/.test(words) ||
+    words.includes(ENGINE_AWAY) ||
+    words.includes("Not connected to the preview host") ||
     words.includes(CHANGED_WHILE_CHOOSING)
   )
     return "not-sent";
@@ -146,6 +149,7 @@ export type CreateChoices = {
   reviewed?: ReviewedStart | undefined;
   effort: string | null;
   job?: string;
+  instructions?: string;
   /** Ask before changes. */
   permissions: "full" | "ask";
   /** The picture, as it was drawn for its first try; none for the one its id gives. */
@@ -178,6 +182,7 @@ export const createCommand = (choices: CreateChoices, stamp: GatewayStamp, id?: 
   model: choices.model,
   effort: choices.effort,
   ...(choices.job === undefined ? {} : { job: choices.job }),
+  ...(choices.instructions === undefined ? {} : { instructions: choices.instructions }),
   permissions: choices.permissions,
   ...(choices.reviewed && { reviewed: choices.reviewed }),
   ...(choices.proposal === undefined ? {} : { proposal: choices.proposal }),
@@ -214,8 +219,8 @@ export type CreateAttempt = {
   again?: true;
   /** The shell said it can't go again (`choiceGoneAway`): it waits only for New bot to say why. */
   told?: true;
-  /** Its engine was asked to close its id (`endLost`): it never goes again, and is only asked about. */
-  ending?: true;
+  /** Why its engine was asked to close its id (`endLost`): it never goes again, and is only asked about. */
+  ending?: string;
   /** The bot its engine answered with, where nothing could finish it: no longer in doubt. */
   made?: CreatedBot;
   /** While no dialog holds it: New bot's draft, or first setup's, as it was left. */

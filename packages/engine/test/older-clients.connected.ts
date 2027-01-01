@@ -464,7 +464,7 @@ interface Held {
 
 /** What a conversation holds that names another task or bot, as the driver's `details` says it. */
 interface Details {
-  calls: { tool: string; card: boolean; messaged: unknown }[];
+  calls: { tool: string; card: boolean; messaged: unknown; typing?: string | null }[];
   links: { key: string; title: string; state: string }[];
   senders: { label: string | null; agent: string | null; from: string | null }[];
   listedUnder: string | null;
@@ -1046,6 +1046,45 @@ describe.each(ROWS)(
   "$tag, through what a restart did to a turn",
   { timeout: 120_000 },
   ({ tag, commit }) => {
+    const readsHeavyRuns = async (extra: number) => {
+      const e = engine();
+      const taskId = String(e.ok("task.create", { botId: "ada" }).events[0]?.taskId);
+      const ids: string[] = [];
+      for (let n = 0; n < 6 + extra; n++) {
+        e.ok("message.send", { taskId, text: `Check ${n}` });
+        const { id: turnId, messageId } = e.turns(taskId).at(-1)!;
+        e.ok("turn.begin", { turnId, subscriptionId: "codex" });
+        if (n < 6)
+          e.ok("turn.item", {
+            turnId,
+            itemId: "check",
+            kind: "command",
+            status: "completed",
+            title: "check",
+            detail: "x".repeat(900 * 1024),
+          });
+        const reply = randomUUID();
+        e.ok("turn.message", { turnId, messageId: reply, text: "Done.", whole: true });
+        e.ok("turn.end", { turnId, status: "finished" });
+        ids.push(messageId, reply);
+      }
+      const { port } = await serve(e.record());
+      const older = await app(release(tag, commit), port, taskId);
+      let seen = await older.look((page) => page.status === "ready");
+      expect(seen.history).toEqual(ids.slice(extra ? -100 : -2));
+      while (seen.history.length < ids.length) {
+        const before = seen.history.length;
+        const page = await older.ask("earlier");
+        expect(page).not.toHaveProperty("error");
+        seen = page.look as Look;
+        expect(seen.history.length).toBeGreaterThan(before);
+        expect(seen.history).toEqual(ids.slice(-seen.history.length));
+      }
+      expect(seen.runs).toHaveLength(6 + extra);
+    };
+    it("#5913: reads every heavy run", () => readsHeavyRuns(0));
+    it("#5913: reads every heavy run with 50 short runs after it", () => readsHeavyRuns(50));
+
     it("work a restart left unknown is an ordinary stop, never the restart's Try again; one whose message never went keeps it", async () => {
       const dir = release(tag, commit);
       const e = engine();
@@ -2684,6 +2723,37 @@ describe.each(CARDS)(
 // The card for the engine's Mac has a yes for one run beside the task's (#6463). An app from before
 // it knows only the task's and Always allow: it draws those, and its yes is for what its button says.
 describe.each(CARDS)("$tag, asked for this Mac", { timeout: 120_000 }, ({ tag, commit }) => {
+  it("#8704: a released app following a stopped run gets the late typing count without another run", async () => {
+    const dir = release(tag, commit);
+    const e = engine();
+    const taskId = String(e.ok("task.create", { botId: "ada" }).events[0]?.taskId);
+    e.ok("message.send", { taskId, text: "Type in the field" });
+    const turnId = e.turns(taskId)[0]!.id;
+    const itemId = "stopped-typing";
+    e.ok("turn.begin", { turnId, subscriptionId: "codex" });
+    e.ok("turn.hand", { turnId });
+    e.ok("turn.item", {
+      turnId,
+      itemId,
+      title: "clawtrate: computer",
+      kind: "tool_call",
+      engineTool: "computer",
+      status: "running",
+      input: { action: "type", text: "Type these words in the field." },
+    });
+    e.ok("turn.stop", { turnId });
+    e.ok("turn.end", { turnId, status: "stopped" });
+    const { port } = await serve(e.record());
+    const older = await app(dir, port, taskId);
+    await holding(older);
+    const before = await older.look((seen) => seen.runs.some((run) => run.state === "stopped"));
+    e.ok("turn.typing.stopped", { turnId, itemId, taskId, count: 16, unsure: true });
+    const seen = await details(older, (got) => got.calls.some((call) => !!call.typing));
+    expect(seen.thrown).toEqual([]);
+    expect(seen.calls).toMatchObject([{ typing: "Typing stopped after at least 16 characters." }]);
+    expect((await older.look(() => true)).runs).toEqual(before.runs);
+  });
+
   it("#6463: offers the task and Always allow without the yes for one run, and its yes is the task's", async () => {
     const dir = release(tag, commit);
     const e = engine();

@@ -4,6 +4,9 @@
 
 import {
   firstChoice,
+  readWorkInvitation,
+  isWorkInvitationText,
+  type WorkInvitation,
   GIVE_UP_MS,
   longRestartLine,
   loopbackHost,
@@ -66,14 +69,19 @@ import { JOIN_WORDS, waitingJoin } from "./join-words.ts";
 import { JoinButtons, JoinWaiting, OpenedLinkTaker } from "./JoinWait.tsx";
 import {
   KEY_FOUND,
+  whereToMakeCode,
+  keyByHand,
   MACHINE_WORDS,
   MACHINES_WORDS,
+  passphraseWords,
+  sshProblem,
   stopWords,
   type LinePart,
   type StopWords,
 } from "./setup/machine-words.ts";
 import { cannotMark, OWN_MARK_WORDS } from "./setup/own-mark-words.ts";
 import { problemLine, WIFI_WORDS } from "./ThisMacPhone.tsx";
+import { WorkConsent } from "./setup/WorkConsent.tsx";
 import { CodeFirst, WhereCode } from "./WhereCode.tsx";
 
 /** The device session that engine ended: revoked there, or unused for 30 days. */
@@ -101,9 +109,6 @@ export const OTHER_WORDS = {
   leadsThere: "It leads to the computer that made it.",
   thatComputer: "that computer",
   where: "Where do I get one?",
-  openThere: "Clawtrate is open on that computer",
-  openThereLine:
-    "On the other computer: Settings › Computers › This Mac or This PC › Connect a phone or computer, then Copy code.",
   phones: "Phones and other computers",
   phone: "Connect a phone or computer",
   phoneLine: (name: string) => `Makes a setup code for ${name}.`,
@@ -129,8 +134,8 @@ export const OTHER_WORDS = {
     `Check that it's awake with Clawtrate open, and on the same Wi-Fi as ${here}.`,
   /** The same, where macOS seems to hold the app back from that network; `button`: what to press then. */
   checkHeldBack: (button: string) =>
-    `Clawtrate may be switched off for your local network. Switch it on in System Settings › Privacy & Security › Local Network, then press ${button}.`,
-  openSettings: "Open System Settings",
+    `macOS may be blocking Clawtrate on your local network. Allow access, then press ${button}.`,
+  openSettings: "Open Local Network",
   /** Before a Mac's first connection to its local network, which macOS asks the person about. */
   asksForLan: (here: string) => `If ${here} asks to find devices on local networks, choose Allow.`,
   tryNow: "Try now",
@@ -139,6 +144,10 @@ export const OTHER_WORDS = {
   engineStopped: "Clawtrate's engine stopped responding",
   engineStoppedShort: "Engine stopped responding",
   restartEngine: "Restart engine",
+  /** A full disk keeps that engine closed: its host looks again by itself, and Try again at once. */
+  diskFull: "The disk is full",
+  diskFullOn: (name: string) => `The disk is full on ${name}`,
+  diskFullLine: "Make some room and your bots come back by themselves.",
   notResponding: "Not responding",
   /** The rail's own word for this state; and for a wait before its long stage. */
   trying: "Reconnecting…",
@@ -161,8 +170,8 @@ export const OTHER_WORDS = {
   problems: {
     invalid: "That isn't a setup code Clawtrate can use.",
     newer: "This code needs a newer Clawtrate. Update Clawtrate, then try again.",
-    expired: "This code has expired. Make a new one on that computer.",
-    used: "This code couldn't be used. It may have been used already. Make a new one on that computer.",
+    expired: "This code has expired.",
+    used: "This code couldn't be used. It may have expired or been used already.",
     phone: "Clawtrate couldn't make a code.",
   },
   /** A link another computer made for itself, which only a connection to that computer can use. */
@@ -184,9 +193,8 @@ export const OTHER_WORDS = {
   addedOffline: (name: string) => `${name} was added, but it's offline now.`,
   addedEnded: (name: string) =>
     `${name} was added, but it's no longer connected. To use it again, paste a new setup code.`,
-  /** The same of one added over SSH, which its page connects again. */
-  addedEndedSsh: (name: string) =>
-    `${name} was added, but it's no longer connected. Connect it again from its page in Computers.`,
+  /** A setup that finished before the computer ended its session. */
+  addedEndedSsh: (name: string) => `${name} was added, but it's no longer connected.`,
   retry: "Retry",
   failed: (name: string) => `Couldn't connect to ${name}.`,
   /** When Try now can't start a fresh connection (saved details gone, or refused for good). */
@@ -197,6 +205,8 @@ export const OTHER_WORDS = {
   /** In the chat of a kept view whose words weren't kept, until they come. */
   loadingMessages: "Loading messages…",
   away: "Can't reach this bot's computer right now.",
+  /** The same while this computer's own disk is full (`ConnectionState.diskFull`). */
+  awayDiskFull: "This bot can't answer until the disk has room.",
   /** The same while its engine is known to restart: it is back by itself, and so is Send. */
   awayRestarting: "You can keep writing. Sending works again after the restart.",
   holding: "You can send when this chat finishes syncing.",
@@ -246,10 +256,11 @@ export type SheetProblem = {
 export function addedNote(
   home: BotHome | undefined,
   name: string,
-): { line: string; press?: "retry" | "paste" } | null {
+): { line: string; press?: "retry" | "paste" | "setup" } | null {
   if (home === undefined) return { line: MACHINES_WORDS.gone(name) };
   if (home.connected) return null;
-  if (home.ended && home.kind === "ssh") return { line: OTHER_WORDS.addedEndedSsh(name) };
+  if (home.ended && home.kind === "ssh")
+    return { line: OTHER_WORDS.addedEndedSsh(name), press: "setup" };
   if (home.ended) return { line: OTHER_WORDS.addedEnded(name), press: "paste" };
   if (home.connecting) return { line: OTHER_WORDS.added(name) };
   return { line: OTHER_WORDS.addedOffline(name), press: "retry" };
@@ -278,6 +289,7 @@ export function AddedNote({
   return (
     <div className="other-added" data-testid="added-note">
       <p role="status">{note?.line}</p>
+      {note?.press === "setup" && home && <SetupAgain key={home.id} home={home} />}
       {note?.press === "retry" && home && (
         <RetryHome homeId={home.id} name={homeInside({ ...home, name: name! })} />
       )}
@@ -287,6 +299,60 @@ export function AddedNote({
         </button>
       )}
     </div>
+  );
+}
+
+/** Repeat the Add this sheet can follow, including its trust and join questions. */
+function SetupAgain({ home }: { home: BotHome }) {
+  const bridge = useBridge();
+  const { connection } = useClawtrateState();
+  const { busyLine, why, turnAway, clear } = useTurnedAway();
+  const [failed, setFailed] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const machine = connection.machine;
+  const entry = machine?.list?.find((each) => each.id === home.id);
+  const run = machine?.run;
+  if (
+    !entry?.revoked ||
+    entry.unfinished ||
+    entry.removal ||
+    home.replaced ||
+    run?.status !== "done" ||
+    run.opened !== false ||
+    run.again ||
+    run.name !== entry.target
+  )
+    return null;
+  const start = async () => {
+    if (starting) return;
+    // The saved computer or the add on screen could have changed before the press.
+    const current = bridge.getState().connection.machine;
+    if (current !== machine) return setFailed(true);
+    if (busyLine) return turnAway();
+    clear();
+    setFailed(false);
+    setStarting(true);
+    const result = await bridge
+      .invoke({ type: "machineAdd", name: entry.target, by: THIS_WINDOW })
+      .catch(() => null);
+    setStarting(false);
+    if (result?.state === "busy") turnAway();
+    else if (result?.state !== "started") setFailed(true);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        className="button"
+        data-size="sm"
+        aria-disabled={starting || undefined}
+        onClick={() => void start()}
+      >
+        Set up again
+      </button>
+      {why && <p role="alert">{why}</p>}
+      {failed && <p role="alert">{OTHER_WORDS.failed(homeInside(home))}</p>}
+    </>
   );
 }
 
@@ -338,7 +404,10 @@ export function connectProblem(
       return { line: MACHINES_WORDS.gone(again?.listed ?? "") };
     case "not-let-in": {
       if (answer.ended !== "nobody")
-        return { line: JOIN_WORDS.ended[answer.ended], reason: JOIN_WORDS.codeUsed };
+        return {
+          line: JOIN_WORDS.ended[answer.ended],
+          reason: `${JOIN_WORDS.codeUsed} ${whereToMakeCode(here)}`,
+        };
       const { title, line } =
         again?.thisMac || isOwnAddress(name)
           ? JOIN_WORDS.nobody.here
@@ -353,7 +422,7 @@ export function connectProblem(
         ...(answer.lan && lanCheck(answer.heldBack, here, OTHER_WORDS.connect)),
       };
     case "key":
-      return KEY_FOUND.sheet[answer.found](answer.name);
+      return KEY_FOUND.sheet[answer.found](answer.name, here);
     case "not-reached":
       return { line: OTHER_WORDS.notReached, reason: OTHER_WORDS.notReachedLine };
     case "added":
@@ -370,6 +439,9 @@ export function connectProblem(
         line: OTHER_WORDS.failed(answer.name),
         ...(answer.reason ? { reason: answer.reason } : {}),
       };
+    case "expired":
+    case "used":
+      return { line: `${OTHER_WORDS.problems[answer.kind]} ${whereToMakeCode(here)}` };
     default:
       return { line: OTHER_WORDS.problems[answer.kind] };
   }
@@ -431,10 +503,20 @@ export function waitStage(
   // It tries nothing more by itself, or only quietly: what stopped it, and Try again, at once;
   // never a try shown as under way. This computer's own engine, seen away past the host's limit.
   if (wait?.gaveUp || connection.status === "error") return "unreached";
+  // A full disk keeps this computer's own engine closed: its host looks again only now and then.
+  if (connection.diskFull) return "unreached";
   if (wait === undefined && connection.engine && seen.long) return "unreached";
   if (trying) return "trying";
   const slow = wait ? now - wait.since >= SLOW_MS : seen.slow;
   return slow ? "slow" : "opening";
+}
+
+/** What a full disk is said as: where the window lists several computers, with the name of this one. */
+export function diskFullTitle(homes: readonly BotHome[] | undefined): string {
+  const home = homes?.find((each) => each.current);
+  return home && homes!.length > 1
+    ? OTHER_WORDS.diskFullOn(homeInside(home))
+    : OTHER_WORDS.diskFull;
 }
 
 /** The card once the host stopped trying: the cause, and the one thing that fixes it. */
@@ -455,16 +537,11 @@ export type UnreachedWords = {
   key?: true;
   /** What that button says, in place of its own words. */
   button?: string;
+  checkSsh?: string;
+  byCode?: true;
   others?: StopWords["others"];
+  newKey?: StopWords["newKey"];
 };
-
-/** The same steps as when adding a computer with a passphrase on Windows. */
-export const passphraseWords = (name: string) => ({
-  title: MACHINE_WORDS.keyLocked(name),
-  line: [...MACHINE_WORDS.keyLockedLine],
-  code: MACHINE_WORDS.agentOn,
-  info: [...MACHINE_WORDS.keyLockedInfo],
-});
 
 /**
  * What the card says when the other machine in use is unreached: why the host stopped trying, by
@@ -496,13 +573,18 @@ export function unreachedWords(connection: ConnectionState): UnreachedWords | nu
         button: MACHINE_WORDS.connect,
       };
     case "key-not-kept":
-      return { title: MACHINE_WORDS.keyNotKept(name), line: [MACHINE_WORDS.keyNotKeptLine(host)] };
-    case "sign-in-failed":
-      if (gaveUp.passphrase) return passphraseWords(name);
       return {
-        title: MACHINE_WORDS.signInFailed(name),
-        line: [MACHINE_WORDS.check, { command: `ssh ${host}` }, MACHINE_WORDS.worksThen],
+        title: MACHINE_WORDS.keyNotKept(name),
+        line: [MACHINE_WORDS.keyNotKeptLine(host)],
+        info: [MACHINE_WORDS.keyNotKeptInfo(host)],
+        byCode: true,
       };
+    case "sign-in-failed":
+      if (gaveUp.passphrase) {
+        const words = passphraseWords(name, here);
+        return { ...words, button: MACHINE_WORDS[words.button] };
+      }
+      return sshProblem(MACHINE_WORDS.signInFailed(name), host);
     case "other-key": {
       // As a Connect again that stops at that key says it.
       const { title, line, others } = stopWords(
@@ -517,7 +599,7 @@ export function unreachedWords(connection: ConnectionState): UnreachedWords | nu
     }
     case "key": {
       const ssh = connection.machine?.kept?.current === true;
-      const { line, ...words } = KEY_FOUND.words(gaveUp.found, name, ssh, other.name);
+      const { line, ...words } = KEY_FOUND.words(gaveUp.found, name, ssh, other.name, here);
       return { ...words, line: [line], key: true };
     }
   }
@@ -960,6 +1042,37 @@ export function againOf(
 export const againLabel = (failed: StopWords | null) =>
   failed?.button ? MACHINE_WORDS[failed.button] : MACHINES_WORDS.connectAgain;
 
+/**
+ * Make a new key's question for a computer reached over SSH (`homeId`; without it, the one in use):
+ * its engine makes one there, and the app connects it again. Where that then fails, it closes, as
+ * the computer's page says why.
+ */
+export function MakeNewKeyThere({
+  name,
+  homeId,
+  ...rest
+}: {
+  name: string;
+  homeId?: string | undefined;
+} & Omit<Parameters<typeof MakeNewKey>[0], "here" | "there">) {
+  const bridge = useBridge();
+  const renew = async () => {
+    const { state } = await bridge.invoke({
+      type: "machineConnectAgain",
+      by: THIS_WINDOW,
+      newKey: true,
+      ...(homeId === undefined ? {} : { homeId }),
+    });
+    if (state === "done") return { kind: "made" } as const;
+    if (state === "no-new-key") return { kind: "failed" } as const;
+    if (state === "other-installation") return { kind: "replaced" } as const;
+    if (state === "key-unconfirmed")
+      return { line: `Couldn't check the key on ${name}. Check the connection and try again.` };
+    return state === "busy" ? { line: MACHINES_WORDS.busy } : null;
+  };
+  return <MakeNewKey here={name} there={{ name, renew }} {...rest} />;
+}
+
 /** What a person who knows why can do in Terminal: closed until it is asked for. */
 export function OtherWays({
   others: { line, code },
@@ -1152,6 +1265,46 @@ const SheetOpener = createContext<
 >(() => {});
 export const useOpenOtherComputer = () => useContext(SheetOpener);
 
+/** The window can reopen Add a computer with the saved SSH target filled in. */
+const CheckSsh = createContext<((target: string) => void) | undefined>(undefined);
+
+/**
+ * A code adds a connection of its own. An SSH entry is not a code session to renew. Without a
+ * `target` there is no name to check, and the code is the first way on.
+ */
+export function SshChoices({
+  target,
+  primaryCode = target === undefined,
+  onCheck,
+  onConnected,
+}: {
+  target?: string | undefined;
+  primaryCode?: boolean;
+  onCheck?: ((target: string) => void) | undefined;
+  onConnected?: (() => void) | undefined;
+}) {
+  const open = useOpenOtherComputer();
+  const add = useContext(CheckSsh);
+  const check = onCheck ?? add;
+  return (
+    <>
+      {check && target !== undefined && (
+        <button type="button" className="button" onClick={() => check(target)}>
+          {MACHINE_WORDS.checkSsh}
+        </button>
+      )}
+      <button
+        type="button"
+        className="button"
+        data-variant={primaryCode ? "primary" : undefined}
+        onClick={() => open("", onConnected)}
+      >
+        {MACHINE_WORDS.connectByCode}
+      </button>
+    </>
+  );
+}
+
 /**
  * Enter link: ends the wait for a yes that `cancel` ends and, once it is over, opens the sheet for
  * the link its command printed. No sheet when there was no wait any more, as one let in meanwhile.
@@ -1261,7 +1414,7 @@ export function SavePairing({ home, later }: { home: BotHome; later?: () => void
     >
       <div className="b-confirm">
         <h2 id="save-pair-title">Couldn’t save this connection</h2>
-        <p id="save-pair-line">{line} You can try again in Settings → Computers.</p>
+        <p id="save-pair-line">{line}</p>
         {problem}
         <div className="b-actions">
           <button type="button" className="button" onClick={later}>
@@ -1286,7 +1439,7 @@ export function OtherComputerSheetProvider({
   children,
 }: {
   here: string;
-  onSsh?: () => void;
+  onSsh?: (target?: string) => void;
   settingsOpen?: boolean;
   children: ReactNode;
 }) {
@@ -1426,7 +1579,9 @@ export function OtherComputerSheetProvider({
         <CodeLeftOver.Provider value={left}>
           <LinkEnterer.Provider value={enter}>
             <HeldChatLink.Provider value={held}>
-              <OpenedLinkTaker.Provider value={taker}>{children}</OpenedLinkTaker.Provider>
+              <OpenedLinkTaker.Provider value={taker}>
+                <CheckSsh.Provider value={onSsh}>{children}</CheckSsh.Provider>
+              </OpenedLinkTaker.Provider>
             </HeldChatLink.Provider>
           </LinkEnterer.Provider>
         </CodeLeftOver.Provider>
@@ -1519,6 +1674,8 @@ export function ConnectOtherSheet({
     why.current = busyLine;
   }, [busyLine]);
   const [text, setText] = useState(adding?.text ?? initial);
+  // Only an edit or Paste opens a work invitation. Never a link delivered by the system.
+  const [work, setWork] = useState<{ text: string; invitation: WorkInvitation } | null>(null);
   // What the host read, for the text it read: a read of older text is never shown.
   const [held, setRead] = useState<{ text: string; read: OtherComputerRead } | null>(null);
   const read = held?.text === text && text.trim() !== "" ? held.read : null;
@@ -1535,6 +1692,10 @@ export function ConnectOtherSheet({
   // The link is read by the host as it is pasted or typed; nothing dials until Connect.
   useEffect(() => {
     if (text.trim() === "") return;
+    if (isWorkInvitationText(text)) {
+      setRead({ text, read: { kind: "invalid" } });
+      return;
+    }
     let current = true;
     bridge.invoke({ type: "otherComputerRead", text }).then(
       (answer) => current && setRead({ text, read: answer }),
@@ -1595,19 +1756,40 @@ export function ConnectOtherSheet({
       },
     );
   };
-  // Only a setup link comes back from the clipboard, through the host; anything else is refused.
+  // A newer paste or an edit supersedes the clipboard read, including its error.
+  const pasteTurn = useRef(0);
+  const changeCode = (value: string) => {
+    if (busy) return;
+    pasteTurn.current++;
+    setProblem(null);
+    const invitation = readWorkInvitation(value);
+    if (invitation) {
+      setText("");
+      const platform = bridge.info.setup?.platform;
+      if ((platform && platform !== "darwin") || !bridge.joinWork)
+        return setProblem({
+          line: "Paste this code in Clawtrate on the Mac where the bots will work.",
+        });
+      setWork({ text: value, invitation });
+    } else setText(value);
+  };
+  // Only a setup link or work invitation comes back through the host.
   const notALink = { line: OTHER_WORDS.problems.invalid };
   const paste = () => {
     if (!bridge.pasteSetupLink) return document.getElementById(fieldId)?.focus();
+    const turn = ++pasteTurn.current;
     bridge.pasteSetupLink().then(
       (link) => {
+        if (turn !== pasteTurn.current) return;
         if (link === null) return setProblem(notALink);
-        setProblem(null);
-        setText(link);
+        changeCode(link);
       },
-      () => setProblem(notALink),
+      () => {
+        if (turn === pasteTurn.current) setProblem(notALink);
+      },
     );
   };
+  if (work) return <WorkConsent {...work} onClose={onClose} />;
   return (
     <Dialog kind="confirm" labelledBy="other-title" onClose={onClose} testId="other-computer">
       <ConnectOtherBody
@@ -1626,10 +1808,7 @@ export function ConnectOtherSheet({
           if (link) next.current = link;
           void bridge.invoke({ type: "otherComputerCancel" });
         }}
-        onText={(changed) => {
-          setText(changed);
-          setProblem(null);
-        }}
+        onText={changeCode}
         onPaste={paste}
         onConnect={connect}
         onWhere={() => setWhere(true)}
@@ -1738,6 +1917,7 @@ export function ConnectOtherBody({
           spellCheck={false}
           autoComplete="off"
           value={text}
+          readOnly={busy}
           data-b-focus
           onChange={(event) => onText(event.target.value)}
           onKeyDown={(event) => {
@@ -1748,7 +1928,7 @@ export function ConnectOtherBody({
             if (!event.repeat) onConnect();
           }}
         />
-        {text === "" && (
+        {text === "" && !busy && (
           <button type="button" className="button" onClick={onPaste}>
             {OTHER_WORDS.paste}
           </button>
@@ -1786,7 +1966,11 @@ export function ConnectOtherBody({
           {shown.settings && <LocalNetworkButton />}
         </div>
       )}
-      {adds ? <CodeFirst onSsh={onSsh} /> : where && <WhereCode onSsh={onSsh} />}
+      {adds ? (
+        <CodeFirst here={here} onSsh={onSsh} />
+      ) : (
+        where && <WhereCode here={here} onSsh={onSsh} />
+      )}
       <div className="b-actions other-sheet-foot">
         {!where && !adds && (
           <button
@@ -1964,17 +2148,19 @@ export function WaitCard({
   const stopped = stage === "stopped";
   const unreached = stage === "unreached" && checked === null ? unreachedWords(connection) : null;
   const infoId = useId();
-  const under = unreached?.settings || unreached?.code;
+  const choices = unreached?.checkSsh || unreached?.byCode;
+  const under = unreached?.settings || unreached?.code || choices;
   const restart = restarting && checked === null && unreached === null && !stopped;
   const press = (checked !== null || !stopped) && !restart && (
     <button
       type="button"
       className="button"
-      data-variant="primary"
+      data-variant={unreached?.byCode ? undefined : "primary"}
       aria-disabled={(checked === null && trying) || undefined}
       onClick={checked?.press ?? tryNow}
     >
-      {checked?.label ?? (unreached ? OTHER_WORDS.tryAgain : OTHER_WORDS.tryNow)}
+      {checked?.label ??
+        (unreached ? (unreached.button ?? OTHER_WORDS.tryAgain) : OTHER_WORDS.tryNow)}
     </button>
   );
   return (
@@ -2017,9 +2203,11 @@ export function WaitCard({
       {under && (
         <div className="settings-card-row other-actions">
           {unreached?.settings && <LocalNetworkButton />}
+          {choices && <SshChoices target={unreached?.checkSsh} />}
           {press}
         </div>
       )}
+      {unreached?.others && <OtherWays others={unreached.others} />}
       {nameRow}
     </div>
   );
@@ -2133,6 +2321,7 @@ export function EndedCard({
   check,
   tailscale,
   onAgain,
+  onNewKey,
   onInstall,
   nameRow,
 }: {
@@ -2148,6 +2337,8 @@ export function EndedCard({
   tailscale?: boolean | undefined;
   /** Connect again, or Paste a setup code, as its page presses it; else for the computer in use. */
   onAgain?: () => void;
+  /** Make a new key pressed, for one over SSH that has none to show. */
+  onNewKey: () => void;
   /** Sets it up again, once Clawtrate isn't there any more; the cover opens its page. */
   onInstall?: (() => void) | undefined;
   /** Its Name row, on its page. */
@@ -2179,11 +2370,15 @@ export function EndedCard({
   // Its window was cancelled, and it still waits for the OK the card asks for; or it stopped at
   // what the card says already.
   const said = last.failed?.asked ? keyed?.button : keyed?.title === last.failed?.title;
-  const failed = said ? null : last.failed;
+  // An inconclusive retry cannot clear a changed-key warning.
+  const gaveUp = connection?.wait?.gaveUp;
+  const changedKey =
+    gaveUp?.why === "other-key" || (gaveUp?.why === "key" && gaveUp.found === "other");
+  const failed = said || (keyed && changedKey && last.failed?.checkSsh) ? null : last.failed;
   // Its check that ended is what failed: said once, with Connect again's own button.
   const checked = failed === null ? line : null;
   const waits = connecting && checked === null;
-  const { code: command, others } = failed ?? (waits || checked ? null : keyed) ?? {};
+  const { code: command, others, newKey } = failed ?? (waits || checked ? null : keyed) ?? {};
   const connectAgain = () => {
     if (busyLine !== null) return turnAway();
     clear();
@@ -2277,12 +2472,18 @@ export function EndedCard({
               onEnter={(link) => enterLink("otherComputerCancel", link, itself)}
             />
           )}
+          {newKey && !waits && (
+            <button key={KEY_WORDS.make} type="button" className="button" onClick={onNewKey}>
+              {KEY_WORDS.make}
+            </button>
+          )}
+          {(failed?.checkSsh || failed?.byCode) && <SshChoices target={failed.checkSsh} />}
           {!waits && (
             <button
               key={label}
               type="button"
               className="button"
-              data-variant="primary"
+              data-variant={failed?.byCode ? undefined : "primary"}
               ref={main}
               onClick={press}
             >
@@ -2443,6 +2644,7 @@ export function OtherPhone({
             )}
           </div>
         )}
+        {noKey && !makesKey && <OtherWays others={keyByHand(other.name)} />}
       </div>
       {sharingOff}
       {askingKey && (
@@ -2491,6 +2693,8 @@ export function OtherComputerCover({
   const { now, trying, tryNow } = useWait(connection);
   // Only its own check: another computer's waits on that computer's page.
   const checked = useCheckLine(connection, ownCheck(connection));
+  /** Asked here, as the card goes while the computer is connected again. */
+  const [askingKey, setAskingKey] = useState(false);
   const view = machineView(state, now, trying);
   // While Tailscale's check holds a try, its line is the cover's.
   const unreached = view === "unreached" && checked === null ? unreachedWords(connection) : null;
@@ -2505,10 +2709,11 @@ export function OtherComputerCover({
             ssh={connection.machine?.kept?.current === true}
             connection={connection}
             check={ownCheck(connection)}
+            onNewKey={() => setAskingKey(true)}
             onInstall={onOpenMachine}
           />
         </div>
-      ) : unreached?.code ? (
+      ) : unreached?.code || unreached?.checkSsh || unreached?.byCode ? (
         <div className="other-screen-card">
           <WaitCard connection={connection} check={ownCheck(connection)} />
         </div>
@@ -2522,6 +2727,7 @@ export function OtherComputerCover({
           onOpenMachine={onOpenMachine}
         />
       )}
+      {askingKey && <MakeNewKeyThere name={other.name} onClose={() => setAskingKey(false)} />}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 // Beside a draft's words, the skill or command chosen from "/" for it, whose name is no longer among
 // the words: kept the same way and as long as they are, in the draft of its own task.
 import type { MenuRow } from "@clawtrate/core";
-import { onDropped } from "./kept-drafts.ts";
+import { carry, onCarried, onDropped } from "./kept-drafts.ts";
 
 /** Each draft's chips as last read or written here, and what storage held then. */
 const draftChips = new Map<string, { raw: string | null; chips: readonly MenuRow[] }>();
@@ -34,24 +34,38 @@ function parsed(raw: string | null): MenuRow[] {
 
 /**
  * The draft's chips, the same ones at every read until they are written again, here or in another
- * window on the same draft.
+ * window on the same draft. Then the other window's are read, and those chosen here that storage
+ * doesn't have, such as one it had no room for, stay beside them.
  */
 export function readDraftChips(key: string): readonly MenuRow[] {
   const raw = stored(key);
   const here = draftChips.get(key);
   if (here?.raw === raw) return here.chips;
-  const chips = parsed(raw);
+  const theirs = parsed(raw);
+  const known = new Set([...parsed(here?.raw ?? null), ...theirs].map(({ insert }) => insert));
+  const mine = here?.chips.filter(({ insert }) => !known.has(insert)) ?? [];
+  const chips = [...theirs, ...mine];
   draftChips.set(key, { raw, chips });
   return chips;
 }
 
+/** What is kept of `chips`. One on its way onto the task waits for an answer that only this page gets. */
+const keptOf = (chips: readonly MenuRow[]): string | null => {
+  const kept = chips
+    .filter((chip) => !chip.attach)
+    .map(({ kind, name, insert }) => ({ kind, name, insert }));
+  return kept.length > 0 ? JSON.stringify(kept) : null;
+};
+/** Lets go of the chips read here. Another window's stay, where storage had no room for these. */
+export function letGoChips(key: string): void {
+  if (keptOf(parsed(stored(key))) === keptOf(readDraftChips(key))) writeDraftChips(key, []);
+  else draftChips.delete(key);
+}
+
 export function writeDraftChips(key: string, chips: readonly MenuRow[]): void {
   try {
-    // One on its way onto the task waits for an answer that only this page gets.
-    const kept = chips
-      .filter((chip) => !chip.attach)
-      .map(({ kind, name, insert }) => ({ kind, name, insert }));
-    if (kept.length > 0) localStorage.setItem(keptAt(key), JSON.stringify(kept));
+    const kept = keptOf(chips);
+    if (kept !== null) localStorage.setItem(keptAt(key), kept);
     else localStorage.removeItem(keptAt(key));
   } catch {
     // Storage may be full or unavailable; the draft still lives for this page.
@@ -59,6 +73,7 @@ export function writeDraftChips(key: string, chips: readonly MenuRow[]): void {
   draftChips.set(key, { raw: stored(key), chips });
 }
 
+onCarried((from, to) => carry(draftChips, from, to));
 onDropped((which) => {
   for (const key of [...draftChips.keys()]) if (which(key)) draftChips.delete(key);
 });

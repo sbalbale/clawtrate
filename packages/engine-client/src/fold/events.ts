@@ -81,7 +81,7 @@ const isTargetState = (value: unknown): value is NonNullable<WorkItem["targetSta
   value === "open" || value === "archived" || value === "gone";
 
 const isTargetEnd = (value: unknown): value is NonNullable<WorkItem["targetEnd"]> =>
-  value === "replied" || value === "failed" || value === "stopped";
+  value === "replied" || value === "failed" || value === "stopped" || value === "no-reply";
 
 const isHandedEnd = (value: unknown): value is NonNullable<HandedTo["end"]> =>
   value === "failed" || value === "stopped" || value === "no-reply";
@@ -307,6 +307,12 @@ function callOf(value: unknown): Pick<Message, "call"> {
   return typeof id === "string" && id !== "" ? { call: { id } } : {};
 }
 
+/** On the bot's words, the thread they belong in, as the engine sent it. */
+const threadOf = (value: unknown): Pick<Message, "thread"> =>
+  typeof value === "object" && value !== null
+    ? { thread: value as NonNullable<Message["thread"]> }
+    : {};
+
 /** The record with the call an event names changed by `edit`; the same record for one it lacks. */
 function editCall(record: TaskRecord, event: StoredEvent, edit: (call: Call) => Call): TaskRecord {
   const calls = record.calls;
@@ -362,16 +368,41 @@ const retryNow = (record: TaskRecord, { payload }: StoredEvent, now: Partial<Tur
     turn.retry === undefined ? turn : { ...turn, retry: { ...turn.retry, ...now } },
   );
 
+// A slow connection can drop before the refreshed card follows the answer.
+function settled(request: AgentRequest): AgentRequest {
+  if (request.status === "open" || request.settledPrompt === undefined) return request;
+  const { settledPrompt, byOwner: _, ...rest } = request;
+  return { ...rest, prompt: settledPrompt };
+}
+
 const deliveryIn = ({ payload }: StoredEvent) =>
   payload.delivery as NonNullable<AgentRequest["delivery"]>;
 
-/** The record without the message. What was passed over above it now stands above the one after it. */
+/**
+ * The record without the message. What was passed over above it now stands above the one after it,
+ * or at the gap when it was the last above that.
+ */
 function withoutMessage(record: TaskRecord, messageId: string): TaskRecord {
   const at = record.messages.findIndex(({ id }) => id === messageId);
   if (at === -1) return record;
   const messages = record.messages.filter(({ id }) => id !== messageId);
   const above = record.skipped?.find(({ below }) => below === messageId);
   const next = messages[at]?.id;
+  const { gap } = record;
+  if (
+    above !== undefined &&
+    gap !== undefined &&
+    record.messages[at]!.ordinal <= gap.after &&
+    (messages[at]?.ordinal ?? Infinity) > gap.after
+  ) {
+    const passed = above.tooLarge && above.from;
+    return {
+      ...record,
+      messages,
+      skipped: record.skipped!.filter((each) => each !== above),
+      ...(passed && { gap: { ...gap, passed } }),
+    };
+  }
   if (above === undefined || next === undefined) return { ...record, messages };
   // With something passed over above that one too, the two are one place, from the older on.
   const tooLarge = record.skipped!.some(
@@ -406,7 +437,7 @@ const editRequest = (
     record.requests,
     (request) =>
       request.turnId === text(payload, "turnId") && request.id === text(payload, "requestId"),
-    edit,
+    (request) => settled(edit(request)),
   ),
 });
 
@@ -989,11 +1020,14 @@ export const PROJECT: Record<string, Projector> = {
         (request) =>
           request.turnId === turnId && request.status === "open" && request.kind === "approval",
         // As the engine marks it: an approval its restart closed says so.
-        (request) => ({
-          ...request,
-          status: "closed",
-          ...(payload.failureKind === "engine-restarted" ? { closedByRestart: true as const } : {}),
-        }),
+        (request) =>
+          settled({
+            ...request,
+            status: "closed",
+            ...(payload.failureKind === "engine-restarted"
+              ? { closedByRestart: true as const }
+              : {}),
+          }),
       ),
       messages: change(
         ended.messages,
@@ -1135,6 +1169,7 @@ export const PROJECT: Record<string, Projector> = {
       ...callsBeforeOf(payload.callsBefore ?? known?.callsBefore),
       // A reply's call is fixed by its first piece, and what was heard of it stays as told.
       ...callOf(known === undefined ? payload.call : known.call),
+      ...threadOf(known === undefined ? payload.thread : known.thread),
       ...(known?.heardUpTo === undefined ? {} : { heardUpTo: known.heardUpTo }),
       ...(known?.progress && { progress: true }),
       // As the engine's projector keeps it: a brief comes with the reply's first row, and stays.
@@ -1280,8 +1315,10 @@ export const PROJECT: Record<string, Projector> = {
         ...(payload.textCut === true ? { textCut: true as const } : {}),
         ...(payload.secret === true ? { secret: true as const } : {}),
         ...(payload.optionsOnly === true ? { optionsOnly: true as const } : {}),
+        ...(payload.several === true ? { several: true as const } : {}),
         ...(payload.stopAsking === "asked" ? { stopAsking: "asked" as const } : {}),
         ...(payload.byOwner === true ? { byOwner: true as const } : {}),
+        ...(typeof payload.settledPrompt === "string" && { settledPrompt: payload.settledPrompt }),
         ...(payload.t3Code === "send" || payload.t3Code === "start"
           ? { t3Code: payload.t3Code }
           : {}),

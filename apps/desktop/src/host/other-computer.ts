@@ -55,11 +55,11 @@ import {
   workFileForSave,
 } from "@clawtrate/engine-client";
 import { shownComputer } from "@clawtrate/engine/computer-name";
-import { isDeviceName, NO_PHONE_HOST } from "@clawtrate/engine/wire";
+import { isDeviceName, NO_PHONE_HOST, NO_SUCH_DEVICE } from "@clawtrate/engine/wire";
 import { createHash } from "node:crypto";
 import { readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
-import { cancelledDevices, NO_SUCH_DEVICE, revokeCancelled } from "./cancelled-devices.ts";
+import { cancelledDevices, revokeCancelled } from "./cancelled-devices.ts";
 import { asksForLan } from "./held-back.ts";
 import { showsKey } from "./key-way.ts";
 import { lanSocket, waysIn, type LanWays, type Missed } from "./lan-way.ts";
@@ -820,9 +820,13 @@ export function botHome(
   kind: NonNullable<BotHome["kind"]>,
   current: boolean,
   state: ClawtrateState,
+  gaveUp = false,
 ): BotHome {
   const { connection, discovery, engineUpdate, bots, cantMakeBots, tasksByBot, sidebar } = state;
   const connected = connection.status === "connected" && connection.gatewayId !== null;
+  // A restart no try waits for any more isn't said: the computer is offline, with Retry.
+  const unawaited =
+    engineUpdate?.phase === "restarting" && (gaveUp || connection.status === "error");
   const { tasksRead } = discovery;
   const read =
     tasksRead?.gatewayId === connection.gatewayId &&
@@ -835,8 +839,9 @@ export function botHome(
     connected,
     gatewayId: connection.gatewayId,
     ...(connected && read && { tasksRead: true as const }),
+    ...(connected && { canOperate: connection.canOperate }),
     ...(connected && connection.serverVersion && { engineVersion: connection.serverVersion }),
-    ...(engineUpdate && { engineUpdate }),
+    ...(engineUpdate && !unawaited && { engineUpdate }),
     ...(sidebar && { sidebar }),
     ...(cantMakeBots && { cantMakeBots }),
     bots: connected ? bots : bots.map(savedBot),
@@ -1120,9 +1125,13 @@ export async function pairByCode(options: {
       showsT3Code: true,
       showsDrafts: true,
       showsNeedsPlan: true,
+      showsWidgets: true,
       readsProgress: true,
+      showsLimit: true,
       showsServiceWaits: true,
       showsWorkspaces: true,
+      readsBack: true,
+      readsRoutineFiles: true,
       here,
       waits: true,
       pair: { code, name: deviceName },
@@ -1329,12 +1338,16 @@ export async function withOtherComputer(
   let writing: Promise<void> = Promise.resolve();
   /**
    * Pairings a new code for the same engine replaced, by their device ids, each still on its own
-   * connection until the new one ended it there (`endReplaced`). `over` says by which client, or
-   * null when it never will: a removal or a quit came first.
+   * connection until the new one ended it there (`endReplaced`), or, where that engine had ended it
+   * before, until the new one could ask (`askAfter`). `over` says by which client, or null when it
+   * never will: a removal or a quit came first.
    */
-  // Bound: one per fresh code whose session isn't connected yet; its first connection, its removal
-  // or a quit takes them out.
-  const replaced = new Map<string, { client: EngineClient; over(by: EngineClient | null): void }>();
+  // Bound: one per fresh code whose session isn't connected yet; its first connection, its removal,
+  // a quit or the join's wait takes them out.
+  const replaced = new Map<
+    string,
+    { homeId: string; client: EngineClient; over(by: EngineClient | null): void }
+  >();
   /** Lets go of a replaced session's client: it was ended by `by`, or never will be. */
   const letGo = (deviceId: string, by: EngineClient | null) => {
     const old = replaced.get(deviceId);
@@ -1353,6 +1366,16 @@ export async function withOtherComputer(
     client.replacedBy(async (...sent) => (await promise)?.holds(...sent) ?? null);
     return resolve;
   };
+  /** Whether `deviceId` has no session there any more, once `client` ended it or found it gone. */
+  const endedBy = (client: EngineClient, deviceId: string) =>
+    client.call("device.revoke", { deviceId }).then(
+      () => true,
+      (error: unknown) => {
+        // Refused: it is gone there already, or this one may not end it. Asking again won't help.
+        if (error instanceof EngineRefusal) return error.reason === NO_SUCH_DEVICE;
+        throw error;
+      },
+    );
   /**
    * Ends each session `remote` took the place of, over its own: a dead connection can't say it is.
    * Only once the file holds the new one, so the next launch never reads one already ended. What
@@ -1366,15 +1389,7 @@ export async function withOtherComputer(
     remote.ending = true;
     try {
       for (const deviceId of ids) {
-        const ended = await client.call("device.revoke", { deviceId }).then(
-          () => true,
-          (error: unknown) => {
-            // Refused: it is gone there already, or this one may not end it. Asking again won't help.
-            if (error instanceof EngineRefusal) return error.reason === NO_SUCH_DEVICE;
-            throw error;
-          },
-        );
-        letGo(deviceId, ended ? client : null);
+        letGo(deviceId, (await endedBy(client, deviceId)) ? client : null);
       }
       const done = ({ toEnd: _, ...rest }: KeptComputer): KeptComputer => rest;
       remote.kept = done(remote.kept);
@@ -1520,6 +1535,7 @@ export async function withOtherComputer(
           "code",
           remote === focused,
           own,
+          remote.wait?.gaveUp !== undefined,
         ),
         ownName: ownName(remote.kept),
         ...(own.connection.gatewayId === null && engineId !== undefined && { engineId }),
@@ -1718,9 +1734,13 @@ export async function withOtherComputer(
       showsT3Code: true,
       showsDrafts: true,
       showsNeedsPlan: true,
+      showsWidgets: true,
       readsProgress: true,
+      showsLimit: true,
       showsServiceWaits: true,
       showsWorkspaces: true,
+      readsBack: true,
+      readsRoutineFiles: true,
       liveness: true,
     });
     const remote: Remote = {
@@ -1762,9 +1782,11 @@ export async function withOtherComputer(
         // Kept, here and on disk, as not connected: only its own entry changes, while it is there.
         // One in use stays so until it is left, and the next launch opens on this computer.
         remote.stop();
-        client.stop();
         remote.kept = endedOf(remote.kept);
         const { replaced } = remote.kept;
+        // One that engine ended dials no more. A message on its way waits for a new code (#8754),
+        // or its own time.
+        if (replaced) client.stop();
         const over = (each: KeptComputer) => ({ ...endedOf(each), ...(replaced && { replaced }) });
         if (!replaced) options.left?.(remote.kept, "there");
         void keep((list) => list.map((each) => (isOf(remote)(each) ? over(each) : each))).catch(
@@ -1921,8 +1943,11 @@ export async function withOtherComputer(
   });
   await atLaunch.within(listWaitMs);
 
-  /** Once `client` is connected, or can't be yet: its error, or the join's wait gone by. */
-  const settled = (client: EngineClient) =>
+  /**
+   * Once `client` is connected, and with `reads` has its engine's list too, or can't be yet: its
+   * error, or the join's wait gone by.
+   */
+  const settled = (client: EngineClient, reads = false) =>
     new Promise<void>((resolve) => {
       let stop = () => {};
       const end = () => {
@@ -1931,13 +1956,27 @@ export async function withOtherComputer(
         resolve();
       };
       const check = () => {
-        const { status } = client.state.connection;
-        if (status === "connected" || status === "error" || closed) end();
+        const { connection, discovery } = client.state;
+        const isIn = connection.status === "connected" && (!reads || discovery.botsRead != null);
+        if (isIn || connection.status === "error" || closed) end();
       };
       const timer = setTimeout(end, joinWaitMs);
       stop = client.store.subscribe(check);
       check();
     });
+
+  /**
+   * Lets go of `gone`, whose session had ended, once `by` can say what became of its messages. On
+   * an engine with a team a new code may be another person's, so its session asks nothing.
+   */
+  const askAfter = async (gone: Remote, by: EngineClient) => {
+    const { id } = gone.kept.device;
+    await settled(by, true);
+    const { connection, discovery } = by.state;
+    const asks =
+      connection.status === "connected" && discovery.botsRead != null && !connection.ownersAlone;
+    letGo(id, asks && (await endedBy(by, id).catch(() => false)) ? by : null);
+  };
 
   /**
    * A setup code's add. The pairing there comes first; then its one write, which adds its entry
@@ -2048,7 +2087,13 @@ export async function withOtherComputer(
       if (toEnd.length > 0) kept.toEnd = toEnd;
     }
     // From now on, not from the write: its connection may be found gone meanwhile.
-    const over = before === null || ended(before) ? null : replacing(before.client);
+    // One whose session had ended was found by its engine's id: its messages are asked about only
+    // where that shows the key kept for it, or without one is where it was.
+    const asks = before !== null && ended(before);
+    const known = before?.kept.lan?.pin ?? before?.kept.key;
+    const isIts = (its: Remote) =>
+      known === undefined ? at(its) : known === (lan?.pin ?? kept.key);
+    const over = before === null || (asks && !isIts(before)) ? null : replacing(before.client);
     let wasCurrent = false;
     try {
       await keep((list) => {
@@ -2084,10 +2129,11 @@ export async function withOtherComputer(
       // The new one takes its place in the list, by its id.
       gone.stop();
       if (over === null) gone.client.stop();
-      else replaced.set(gone.kept.device.id, { client: gone.client, over });
+      else replaced.set(gone.kept.device.id, { homeId: gone.id, client: gone.client, over });
     } else over?.(null);
     const added = startRemote({ ...kept, current: wasCurrent }, true);
     if (last === null || last === gone) last = added;
+    if (gone && asks && over !== null) void askAfter(gone, added.client);
     if (before === null) first?.(added.id, added.client);
     if (gone && focused === gone) focus(added);
     else refresh();
@@ -2232,8 +2278,7 @@ export async function withOtherComputer(
         apply(command) {
           if (command.type === "openSession") {
             if (command.preview !== true) held.reading = command.key;
-            // Left, and kept only for the way back.
-            else if (command.spare && held.reading === command.key) held.reading = null;
+            else if (held.reading === command.key) held.reading = null;
           } else if (command.type === "closeSession" && held.reading === command.key)
             held.reading = null;
           return held.inner.apply(command);
@@ -2259,7 +2304,7 @@ export async function withOtherComputer(
         ? local.workFile(stamp, file)
         : workFileForSave(current(), stamp, file),
     reattach: (engine) => local.reattach(engine),
-    detach: () => local.detach(),
+    detach: (diskFull) => local.detach(diskFull),
     async stop() {
       stop();
       await runtime.written();
@@ -2355,7 +2400,8 @@ export async function withOtherComputer(
           free();
           refresh();
           const { toEnd = [], device } = remote.kept;
-          for (const deviceId of toEnd) letGo(deviceId, null);
+          for (const [deviceId, old] of replaced)
+            if (old.homeId === remote.id) letGo(deviceId, null);
           if (ended(remote)) remote.client.stop();
           else await revoke(remote.client, ...toEnd, device.id);
           return REMOVED;
