@@ -3959,6 +3959,11 @@ export interface ShellAgent {
    */
   launcherRefused?: true;
   /**
+   * With `unchecked` only: the program is there and doesn't start, not even to say its version.
+   * One that Windows doesn't start at all is `launcherRefused`.
+   */
+  doesntStart?: true;
+  /**
    * With `unknown` only: the program isn't signed in, and all it can run are its own models.
    * `chosen` once the person said to use them (`settings.freeModels`); until then `offered`.
    */
@@ -3994,7 +3999,8 @@ export interface ShellAgent {
   updateFrom?: string;
   /**
    * With `programNeeds`, on Windows: the last look found the very copy the one before it found, the
-   * same file saying the same version. Never where it is: that is a path of the person's.
+   * same file saying the same version. Never where it is: that is a path of the person's. With one
+   * that doesn't start, on any system: the same file, not changed since.
    */
   sameCopy?: true;
   /** Update was pressed, and waits for the bots at work on the program here to finish. */
@@ -4685,6 +4691,8 @@ export interface HelpProgram {
   state: AgentState;
   /** With `not-found` (`ShellAgent.launcherRefused`); absent from an engine before it. */
   launcherRefused?: true;
+  /** The program is there and doesn't start (`ShellAgent.doesntStart`), whatever `state` a bot's own is in. */
+  doesntStart?: true;
   version?: string;
   /** The command a person runs to sign in, where it is the program's own; null otherwise. */
   signInCommand: string | null;
@@ -5153,6 +5161,8 @@ export interface ShellMove {
    * go once it is taken out.
    */
   cantGo?: string;
+  /** Where the unfinished copy is, for someone who can manage this move. */
+  unfinished?: { engineId: string; botId: string; createdAt: number };
 }
 
 /**

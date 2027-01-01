@@ -113,6 +113,7 @@ function accountOf(
     programNeeds: needs,
     programUntried: untried,
     launcherRefused: refused,
+    doesntStart,
   } = (found?.state === "looking" ? own : found) ?? {};
   // The plan is reported only while ready: a look under way keeps the title it had.
   const max =
@@ -169,6 +170,7 @@ function accountOf(
     ...(found?.asksNotYet === true && { asksNotYet: true as const }),
     ...(untried === undefined ? {} : { programUntried: untried }),
     ...(refused === true && { launcherRefused: true as const }),
+    ...(doesntStart === true && { doesntStart: true as const }),
     ...(subscription.out
       ? {
           out: {
