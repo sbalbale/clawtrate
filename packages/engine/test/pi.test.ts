@@ -322,6 +322,17 @@ describe("#6986: pi, offered", () => {
     );
   });
 
+  it("#6986: a run with pi's thinking off keeps off among its details, as pi ran it", async () => {
+    const { peer } = await engineOnFake();
+    await shellWith(peer, settled);
+    const { taskId } = await botOn(peer, { model: "fake/deep", effort: "off" });
+    expect(await send(peer, "command", "message.send", { taskId, text: "Hello" })).toMatchObject({
+      ok: true,
+    });
+    const { end } = await untilEnded(peer, taskId);
+    expect(end).toMatchObject({ status: "finished", ranModel: "fake/deep", ranEffort: "off" });
+  });
+
   it("#6986: a run refused for want of a sign-in to its model's provider names that provider and pi's command for it", async () => {
     // Ready in Settings by its made-up provider, and signed out of the other one the bot runs on.
     const { peer } = await engineOnFake();

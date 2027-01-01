@@ -3920,7 +3920,7 @@ export function runReport(
       ? { ranModel: model }
       : {}),
     ...(typeof effort === "string" &&
-    /^(none|minimal|low|medium|high|xhigh|max|ultra)$/i.test(effort)
+    /^(off|none|minimal|low|medium|high|xhigh|max|ultra)$/i.test(effort)
       ? { ranEffort: effort }
       : {}),
   };
