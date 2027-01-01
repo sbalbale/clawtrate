@@ -4345,8 +4345,11 @@ describe("#4760: the window the person closes on a Mac is put away", () => {
 
   it("#7266: once a page has gone with its window, the app keeps the Dock's number, and a new window takes it over", async () => {
     const window = await shown();
-    const badge = recorded.handlers.get("clawtrate:badge")!;
-    badge({ sender: window.webContents }, 0);
+    const handler = recorded.handlers.get("clawtrate:badge")!;
+    // Each count comes from a window's own page.
+    const badge = (page: FakeWindow, count: number) =>
+      handler({ sender: page.webContents, senderFrame: page.webContents.mainFrame }, count);
+    badge(window, 0);
     const stamp = { gatewayId: "engine-1", target: 1, connectedAt: 1 };
     const waiting = (...keys: string[]) =>
       recorded.store!.update((state) => ({
@@ -4362,11 +4365,11 @@ describe("#4760: the window the person closes on a Mac is put away", () => {
     window.close();
     expect(window.closed).toBe(true);
     expect(recorded.badges).toEqual([0, 1]);
-    badge({ sender: window.webContents }, 0);
+    badge(window, 0);
     waiting("one", "two");
     await vi.waitFor(() => expect(recorded.badges).toEqual([0, 1, 2]));
     emit("activate", {}, false);
-    badge({ sender: recorded.windows[1]!.webContents }, 2);
+    badge(recorded.windows[1]!, 2);
     expect(recorded.badges).toEqual([0, 1, 2, 2]);
   });
 
