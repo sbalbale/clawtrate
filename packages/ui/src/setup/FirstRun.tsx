@@ -356,12 +356,13 @@ function useAgentUpdate(row: EngineAgent | undefined, setNotSent: (value: boolea
 
 // Only the maker's page, never an address or a command from the engine. OpenCode 2
 // can't run a bot yet, so point to the same release as the engine's installer.
-const DOWNLOADS: Record<EngineAgentKind, string> = {
+export const DOWNLOADS: Readonly<Record<EngineAgentKind, string>> = {
   claude: "https://code.claude.com/docs/en/setup",
   codex: "https://developers.openai.com/codex/cli/",
   opencode: "https://github.com/anomalyco/opencode/releases/tag/v1.19.6",
   kiro: "https://kiro.dev/cli/",
   copilot: "https://github.com/github/copilot-cli/releases/latest",
+  pi: "https://pi.dev/download",
 };
 
 /** One fresh look on return, only while the same computer's row still needs it. */
@@ -2244,6 +2245,8 @@ export function FirstRun({
             </a>{" "}
             {W.afterNode(facts.maker)}
           </>
+        ) : agent === "pi" && signedOut ? (
+          W.piSignIn(shell)
         ) : (
           W.runCommand(facts.maker, shell)
         )));

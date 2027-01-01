@@ -247,6 +247,9 @@ export const FIRST_RUN_WORDS = {
   otherWays: "Other ways",
   runCommand: (maker: string, shell: string) =>
     `Run ${maker}'s command in ${shell}, then press Check again.`,
+  /** pi's sign-in, above its command, which starts pi's own screen: it signs in to one provider. */
+  piSignIn: (shell: string) =>
+    `Run this in ${shell}, type /login and choose a provider, then press Check again.`,
   /** In its place for npm's command (`usesNpm`): this, `nodeSite`, then `afterNode`. */
   needsNode: "If you don't have Node.js, install it from",
   nodeSite: "nodejs.org",

@@ -18,7 +18,11 @@ import {
 } from "@clawtrate/agents";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { tempDir } from "../../../test/temp-dir.ts";
-import { signedInBy, signInNeededLine } from "../src/agents/installers.ts";
+import {
+  providerSignInCommand,
+  signedInBy,
+  signInNeededLine,
+} from "../src/agents/installers.ts";
 import { startEngine, type ShellAgent } from "../src/index.ts";
 import { realAgents } from "../src/real.ts";
 import { ASKS_FIRST_TEXT } from "../src/situation.ts";
@@ -143,11 +147,10 @@ describe("#6986: pi, offered", () => {
     const { peer } = await engineOnFake();
     const row = rowOf(await shellWith(peer, settled))!;
     expect(row).toMatchObject({ state: "ready", canAskFirst: false });
-    expect(row.signInCommand).toBe("pi auth login <provider>");
+    // Whole as it is copied: pi's own screen, where /login chooses a provider.
+    expect(row.signInCommand).toBe("pi");
     expect(signedInBy("pi")).toBe("person");
-    expect(signInNeededLine("pi")).toBe(
-      "pi isn't signed in. Sign in to it in Settings, then try again.",
-    );
+    expect(signInNeededLine("pi")).toBe("pi isn't signed in.");
     // pi asks before nothing, so no slash command could turn its asking off.
     expect(SLASH_COMMAND_LINES).not.toHaveProperty("pi");
   });
@@ -169,7 +172,7 @@ describe("#6986: pi, offered", () => {
     const { peer, starts } = await engineOnFake("");
     const row = rowOf(await shellWith(peer, settled))!;
     expect(row.state).toBe("not-signed-in");
-    expect(row.signInCommand).toBe("pi auth login <provider>");
+    expect(row.signInCommand).toBe("pi");
     expect(starts().some((args) => args.includes("--list-models"))).toBe(true);
   });
 
@@ -301,10 +304,14 @@ describe("#6986: pi, offered", () => {
     expect(end).toMatchObject({
       status: "failed",
       failureKind: "auth-required",
-      failureMessage:
-        "pi isn't signed in to other. Run pi auth login other in a terminal, then try again.",
+      failureMessage: `pi isn't signed in to other. To sign in, run ${providerSignInCommand("other", process.platform)} in a terminal.`,
     });
-    // With no provider to name, the line points to Settings, where pi's row shows its command.
+    // The command is whole, as each system runs it.
+    expect(providerSignInCommand("other", "linux")).toBe("pi auth login other");
+    expect(signInNeededLine("pi", "other/model-1", "win32")).toBe(
+      `pi isn't signed in to other. To sign in, run cmd /c "set NoDefaultCurrentDirectoryInExePath=1& pi auth login other" in a terminal.`,
+    );
+    // With no provider to name, the plain line, with Sign in beside it where the app has one.
     expect(signInNeededLine("pi", "not a model")).toBe(signInNeededLine("pi"));
     expect(signInNeededLine("kiro", "other/model-1")).toBe(signInNeededLine("kiro"));
   });
