@@ -828,6 +828,20 @@ export function useServiceLinks({
       {asking ? SERVICE_WORDS.linkChannelAsking(service) : SERVICE_WORDS.linkChannel}
     </button>
   );
+  // Without it there is no way to link a channel either. One that is listed has its own way back.
+  const direct = group.links.some((each) => each.direct && each.by === null);
+  const linkDirect = !direct && yours.length > 0 && service === "slack" && (
+    <button
+      type="button"
+      className="button"
+      data-size="sm"
+      data-link-direct=""
+      disabled={busy || waiting || linkable.length === 0}
+      onClick={() => start(service)}
+    >
+      {SERVICE_WORDS.linkDirect}
+    </button>
+  );
   const asked = (id: string) => group.links.find((each) => each.id === id);
 
   const set = (which: "use" | "read", linkId: string, on: boolean) =>
@@ -1164,7 +1178,7 @@ export function useServiceLinks({
               </SettingsCard>
             </SettingsGroup>
           )}
-          <SettingsGroup heading={SERVICE_WORDS.links} action={linkMore}>
+          <SettingsGroup heading={SERVICE_WORDS.links} action={linkMore ?? linkDirect}>
             <SettingsCard testId="service-links">{group.links.map(linkRow)}</SettingsCard>
             {answerLine}
           </SettingsGroup>
