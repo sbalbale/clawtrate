@@ -4,6 +4,8 @@
 import { type Page, test } from "@playwright/test";
 import type { BridgeCommand, ClawtrateBridge } from "../packages/core/src/bridge.ts";
 import type { ClawtrateState } from "../packages/core/src/types.ts";
+import { PAGE_ENGINE_UPDATE, PAGE_UPDATE } from "../packages/core/src/page-merge.ts";
+import { timesSaid, watchLiveRegions } from "./live-regions.ts";
 import { BUDGET } from "../tools/budget-page.ts";
 import { contextFor, expect, openFixture, OTTO_DISK, settle, SIZES } from "./fixture.ts";
 
@@ -37,6 +39,46 @@ for (const size of SIZES.filter((each) => each.phone || each.name === "1440"))
         else await expect(inside(page).getByRole("img", { name: /^Squat, one-rep/ })).toBeVisible();
         await settle(page);
         await expect(page).toHaveScreenshot(`app-${scene}-dark-${size.name}.png`);
+      });
+
+    for (const target of ["app", "engine"] as const)
+      test(`#8666: a saved page keeps the change when the ${target} needs an update`, async ({
+        page,
+      }) => {
+        await openFixture(page, ALONE("filled", "app-budget"));
+        const toggle = inside(page).getByRole("switch", { name: BUDGET.toggle });
+        await expect(toggle).toBeChecked();
+        await page.evaluate(
+          ({ why, engine }) => {
+            const { clawtrateFixture: fixture } = window as unknown as {
+              clawtrateFixture: {
+                setState(change: (state: ClawtrateState) => ClawtrateState): void;
+                invoke(command: { type: string }): Promise<unknown>;
+              };
+            };
+            const invoke = fixture.invoke.bind(fixture);
+            fixture.invoke = async (command) =>
+              command.type === "setAppValues" ? { outcome: "refused", why } : invoke(command);
+            fixture.setState((state) => ({
+              ...state,
+              connection: { ...state.connection, pageEdits: !engine, computer: "Studio" },
+            }));
+          },
+          { why: target === "app" ? PAGE_UPDATE : PAGE_ENGINE_UPDATE, engine: target === "engine" },
+        );
+        await toggle.uncheck();
+        const bar = page.getByRole("group", { name: "1 entry not saved" });
+        await expect(bar).toContainText(
+          target === "app"
+            ? "The Clawtrate app on this device needs an update"
+            : "The engine on Studio needs an update",
+        );
+        await expect(toggle).not.toBeChecked();
+        await expect(bar.getByRole("button", { name: "Try again" })).toHaveCount(
+          target === "app" ? 1 : 0,
+        );
+        await settle(page);
+        await expect(page).toHaveScreenshot(`saved-page-${target}-needed-dark-${size.name}.png`);
       });
 
     test("#6634: a set's weight and reps are typed, and its form lines up with the page", async ({
@@ -82,6 +124,17 @@ for (const size of SIZES.filter((each) => each.phone || each.name === "1440"))
 
 test.describe("Apps, what isn't in", () => {
   test.use(contextFor(SIZES[0]!));
+
+  test("#8427: Save to Apps says it saved once and keeps the keyboard on Open in Apps", async ({
+    page,
+  }) => {
+    await openFixture(page, `${CHAT}&apps=chat`);
+    const card = page.getByTestId("app-card");
+    await watchLiveRegions(page);
+    await card.getByRole("button", { name: "Save to Apps" }).press("Enter");
+    await expect(card.getByRole("button", { name: "Open in Apps" })).toBeFocused();
+    await expect.poll(() => timesSaid(page, "Saved to Apps")).toBe(1);
+  });
 
   test("#6634: a set logged offline goes in once on reconnect without a press", async ({
     page,
@@ -305,9 +358,10 @@ test.describe("Apps, what isn't in", () => {
   });
 
   test("#6634: discarding a saved page change puts the switch back too", async ({ page }) => {
-    await openFixture(page, ALONE("offline", "app-budget"));
+    await openFixture(page, ALONE("filled", "app-budget"));
     const toggle = inside(page).getByRole("switch", { name: BUDGET.toggle });
     await expect(toggle).toBeChecked();
+    await connected(page, false);
     await toggle.uncheck();
     await surface(page).getByRole("button", { name: "Discard" }).click();
     await expect(toggle).toBeChecked();
@@ -325,9 +379,7 @@ test.describe("Apps, what isn't in", () => {
     expect(await sent(page)).toEqual([]);
   });
 
-  test("#7032: a page in a chat isn't offered as an app, to who writes there or who only reads", async ({
-    page,
-  }) => {
+  test("#7032: a writer can save a page as an app and a reader cannot", async ({ page }) => {
     await openFixture(page, `scene=page-budget&${OTTO_DISK}&access=admin&panel=closed&apps=none`);
     const sheet = page.getByTestId("interactive-page");
     const save = page.getByRole("button", { name: "Save as app" });
@@ -335,7 +387,7 @@ test.describe("Apps, what isn't in", () => {
     const toggle = sheet.frameLocator("iframe").getByRole("switch", { name: BUDGET.toggle });
     await toggle.check();
     await expect(sheet.getByRole("button", { name: "Restart page" })).toBeVisible();
-    await expect(save).toHaveCount(0);
+    await expect(save).toBeVisible();
     await page.evaluate(() => {
       const { clawtrateFixture } = window as unknown as {
         clawtrateFixture: { setState(change: (state: ClawtrateState) => ClawtrateState): void };
@@ -354,7 +406,7 @@ test.describe("Apps, what isn't in", () => {
     await expect(toggle).toBeChecked();
   });
 
-  test("#7032: a page saved as an app earlier opens with what was set on it, and keeps a change", async ({
+  test("#7032: a page saved as an app opens with what was set on it, and keeps a change", async ({
     page,
   }) => {
     await openFixture(page, `${CHAT}&scene=page-budget&apps=none`.replace("scene=main&", ""));
@@ -362,24 +414,7 @@ test.describe("Apps, what isn't in", () => {
     await sheet.frameLocator("iframe").getByRole("switch", { name: BUDGET.toggle }).check();
     await expect(sheet.frameLocator("iframe").locator("#left")).toHaveText(BUDGET.left.on);
     await expect(page).toHaveScreenshot("app-from-page-dark-1440.png");
-    // No screen offers it, so the command itself makes the page an app.
-    await page.evaluate(async () => {
-      const { clawtrateFixture: bridge } = window as unknown as {
-        clawtrateFixture: ClawtrateBridge;
-      };
-      const { connection, transcripts } = bridge.getState();
-      const { gatewayId, target } = connection;
-      for (const [key, { items }] of Object.entries(transcripts))
-        for (const { artifactId, mimeType } of items.flatMap((item) => item.files ?? []))
-          if (artifactId && mimeType === "application/vnd.clawtrate.page")
-            await bridge.invoke({
-              type: "savePageAsApp",
-              key,
-              artifactId,
-              values: [["deposit", "on"]],
-              stamp: { gatewayId, target },
-            });
-    });
+    await sheet.getByRole("button", { name: "Save as app" }).click();
     const card = page.getByTestId("app-card");
     await expect(card.getByText("In Apps")).toBeVisible();
     await expect(sheet).toHaveCount(0);
@@ -390,7 +425,7 @@ test.describe("Apps, what isn't in", () => {
       .poll(() => sent(page))
       .toMatchObject([
         { type: "savePageAsApp", values: [["deposit", "on"]] },
-        { type: "setAppValues", values: [["deposit", "off"]] },
+        { type: "setAppValues", was: [["deposit", "on"]], set: [["deposit", "off"]] },
       ]);
   });
 });

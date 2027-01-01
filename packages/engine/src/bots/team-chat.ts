@@ -2,27 +2,21 @@
 // lead asks the others with `message_bot`, so every task its work starts is under the chat, as the
 // hand-offs kept it. This is where a chat is made, which one a task belongs to, and its one Stop.
 import type { DatabaseSync } from "node:sqlite";
-import {
-  handoffStop,
-  lineIn,
-  nextOrdinal,
-  setAside,
-  stopTurn,
-  targetEnded,
-} from "../turns/commands.ts";
-import { cancelled } from "../turns/retry.ts";
+import { lineIn, nextOrdinal, stopTeamRuns } from "../turns/commands.ts";
+import { stmt } from "../statements.ts";
+import { LAST_SAID } from "../tasks/shown.ts";
 import { allowedNow, speakerFrom, stoppedBy, type Speaker } from "../turns/speaker.ts";
-import { isChatNote, latestAttempt, toTurn, TURNS } from "../turns/state.ts";
+import {
+  HANDED_REPLY,
+  isChatNote,
+  latestAttempt,
+  saidWords,
+  toTurn,
+  TURNS,
+} from "../turns/state.ts";
+import { STILL_ASKS } from "../turns/still-asks.ts";
 import { REPLY_GIVEN, unknownSince } from "../turns/task-result.ts";
-import type {
-  ChatNote,
-  Decider,
-  KeptChatNote,
-  NewEffect,
-  NewEvent,
-  Projector,
-  StateView,
-} from "../types.ts";
+import type { ChatNote, Decider, KeptChatNote, NewEvent, Projector, StateView } from "../types.ts";
 import {
   BOT_TEAM_ASKED_MAX,
   type BotTeamAsked,
@@ -36,8 +30,9 @@ import {
   type Turn,
 } from "../wire/frames.ts";
 import { whyNotReady } from "./record.ts";
-import { endedIn, stoppedIn } from "./team-stop.ts";
-import { BOT_TEAM_GONE, BOT_TEAM_LEAD_GONE } from "./teams.ts";
+import { leadOnly } from "./lead-only.ts";
+import { endedIn, teamHoldsTask } from "./team-stop.ts";
+import { anyHelperPaused, BOT_TEAM_GONE, BOT_TEAM_LEAD_GONE } from "./teams.ts";
 
 export const BOT_TEAM_CHAT_GONE = "That isn't a bot team's chat.";
 
@@ -55,11 +50,16 @@ export interface BotTeamChat {
   members: Pick<BotTeamMember, "botId" | "role">[];
   /** A bot asked from it is given what was said there (`turns/chat-note.ts`), since it began. */
   open?: true;
+  planFirst?: true;
 }
 
 export interface BotTeamChatView {
   /** Undefined for a task of no team's chat, and once the team is removed. */
   botTeamChat(taskId: string): BotTeamChat | undefined;
+  /** Entries written to the lead alone while a team was removed. */
+  leadOnlyInChat(taskId: string, id: string): boolean;
+  /** For a message search hit, the chat that received these words from its helper. */
+  teamAnswerIn(messageId: string): string | null | undefined;
   /** Every task started from the task, however deep, that is still there, in the order started. */
   tasksUnder(taskId: string): string[];
   /**
@@ -91,7 +91,7 @@ export interface BotTeamChatView {
   ): (Speaker & { own: boolean; byClient: boolean; unknown: boolean })[];
   /** The line `messageId`, when it says its bot is given an open chat. */
   chatNote(messageId: string): KeptChatNote | undefined;
-  /** The bots asked from the chat, the newest `limit` requests, oldest first. */
+  /** The newest `limit` requests and any still waiting, oldest first. */
   askedInChat(chatId: string, limit: number): BotTeamAsked[];
   /** The line in the task that says its bot is given an open chat, if there is one. */
   chatNoteIn(taskId: string): string | undefined;
@@ -139,13 +139,14 @@ const said = (among: boolean) => `(
     WHERE s.task_id = ?1 AND h.source_task_id = ?1 AND h.tool = 'message_bot'
       AND h.reply_back = ${REPLY_GIVEN} AND h.given_at IS NOT NULL
       AND h.bot_id <> ?2
-  ) WHERE id NOT IN ${LIST(3)}`;
+  ) AS candidate WHERE id NOT IN ${LIST(3)} AND NOT ${leadOnly("candidate.id")}`;
 
 /** The newest ?4 of it. */
 const newestSaid = (among: boolean) =>
   `SELECT id, at FROM ${said(among)} ORDER BY at DESC, n DESC LIMIT ?4`;
 const SAID_IN_CHAT = newestSaid(false);
 const SAID_AMONG = newestSaid(true);
+const LEAD_ONLY_ENTRY = `SELECT 1 WHERE ${leadOnly("?2")}`;
 const ANY_SAID_IN_CHAT = `SELECT 1 FROM ${said(false)} LIMIT 1`;
 
 /** ?1 the chat, ?2 what is left out. */
@@ -163,17 +164,29 @@ export const ASKED_AT = `coalesce((SELECT created_at FROM messages WHERE id = h.
         WHERE turn_id = h.source_turn_id AND started_task_id = h.task_id), 0)`;
 
 /** ?1 the chat, ?2 how many. A question left open by a run that ended is no run's wait. */
-export const ASKED_IN_CHAT = `SELECT h.task_id, h.bot_id, h.source_turn_id, h.source_message_id, h.stop,
+export const ASKED_IN_CHAT = `WITH pending AS (
+    SELECT old.rowid AS n FROM handoffs old
+      CROSS JOIN requests ON requests.task_id = old.task_id AND requests.status = 'open'
+      JOIN turns active ON active.id = requests.turn_id
+    WHERE old.source_task_id = ?1 AND old.tool IN ('message_bot', 'person')
+      AND requests.turn_id = ${latestAttempt("old")}
+      AND (active.status = 'running' OR (requests.kind = 'question' AND ${STILL_ASKS}))
+  )
+  SELECT h.task_id, h.bot_id, h.source_turn_id, h.source_message_id, h.stop,
     t.id IS NULL AS gone, run.id AS turn_id,
     ${ASKED_AT} AS asked_at,
-    EXISTS (SELECT 1 FROM requests r WHERE r.turn_id = run.id AND r.status = 'open') AS waits,
-    EXISTS (SELECT 1 FROM messages m WHERE m.task_id = h.task_id AND m.turn_id = run.id AND m.role = 'bot'
-      AND (trim(m.text) <> '' OR m.file_json IS NOT NULL)) AS spoke,
+    h.rowid IN pending AS waits,
+    CASE WHEN h.tool = 'person' THEN ${HANDED_REPLY}
+      ELSE ${saidWords("h.task_id", "run.id")} END AS answered,
     (SELECT count(*) FROM items i WHERE i.turn_id = run.id AND i.kind <> 'thinking') AS actions
   FROM handoffs h LEFT JOIN tasks t ON t.id = h.task_id
     LEFT JOIN turns run ON run.id = ${latestAttempt("h")}
-  WHERE h.source_task_id = ?1 AND h.tool IN ('message_bot', 'person')
-  ORDER BY h.rowid DESC LIMIT ?2`;
+  WHERE h.rowid IN (
+    SELECT n FROM (SELECT rowid AS n FROM handoffs WHERE source_task_id = ?1
+      AND tool IN ('message_bot', 'person') ORDER BY rowid DESC LIMIT ?2)
+    UNION
+    SELECT n FROM pending
+  ) ORDER BY h.rowid DESC`;
 
 const stateOf = (row: Record<string, unknown>, run: Turn | undefined): BotTeamAskedState => {
   if (run === undefined) return row.gone === 1 && row.stop !== "cancelled" ? "gone" : "stopped";
@@ -183,7 +196,7 @@ const stateOf = (row: Record<string, unknown>, run: Turn | undefined): BotTeamAs
     case "running":
       return row.waits === 1 ? "waiting" : "working";
     case "finished":
-      return row.spoke === 1 ? "answered" : "no-reply";
+      return row.answered === 1 ? "answered" : "no-reply";
     case "stopped":
       // One the engine's restart or a limit ended was stopped by nobody.
       return run.stopReason === null && run.failureKind === null ? "stopped" : "failed";
@@ -212,6 +225,7 @@ function askedIn(db: DatabaseSync, chatId: string, limit: number): BotTeamAsked[
         botId: String(row.bot_id),
         asked: askedBy(row),
         state: stateOf(row, turn),
+        openQuestion: row.waits === 1 && turn?.status !== "running",
         actions: Number(row.actions),
         run: turn ?? null,
       };
@@ -228,7 +242,29 @@ const toNote = (row: Record<string, unknown>): KeptChatNote => ({
   chatId: String(row.from_task),
 });
 
+/** A call that waited received the answer directly. Otherwise it must have come back as a message. */
+export const CAME_BACK = `(h.reply_back = ${REPLY_GIVEN} OR EXISTS (SELECT 1 FROM messages back
+    WHERE back.task_id = h.source_task_id AND back.from_task = h.task_id
+      AND back.role = 'person' AND back.line_json IS NULL))`;
+
+// Match the answer in botTeam.entries, never a progress note or a later turn in the helper task.
+const TEAM_ANSWER = `SELECT CASE WHEN run.status = 'finished' AND run.id = ${latestAttempt("h")}
+    AND ${CAME_BACK}
+    AND (m.progress IS NOT 1 OR NOT EXISTS (SELECT 1 FROM messages answer
+      WHERE answer.task_id = m.task_id AND answer.turn_id = m.turn_id
+        AND answer.role = 'bot' AND answer.progress IS NOT 1 AND trim(answer.text) <> ''))
+    THEN h.source_task_id END AS chat
+  FROM messages m JOIN handoffs h ON h.task_id = m.task_id
+    JOIN bot_team_chats c ON c.task_id = h.source_task_id
+    JOIN bot_teams team ON team.id = c.team_id AND team.removed_at IS NULL
+    JOIN turns run ON run.id = m.turn_id
+  WHERE m.id = ? AND m.role = 'bot' AND h.tool IN ('message_bot', 'person')`;
+
 export const botTeamChatView = (db: DatabaseSync): BotTeamChatView => ({
+  teamAnswerIn(messageId) {
+    const row = stmt(db, TEAM_ANSWER).get(messageId);
+    return row === undefined ? undefined : row.chat === null ? null : String(row.chat);
+  },
   botTeamChat(taskId) {
     const row = db
       .prepare(
@@ -261,6 +297,7 @@ export const botTeamChatView = (db: DatabaseSync): BotTeamChatView => ({
       ...(row.route === "open" && { open: true }),
     };
   },
+  leadOnlyInChat: (taskId, id) => stmt(db, LEAD_ONLY_ENTRY).get(taskId, id) !== undefined,
   saidInChat: ({ taskId, leadBotId }, without, limit, among) =>
     db
       .prepare(among ? SAID_AMONG : SAID_IN_CHAT)
@@ -330,25 +367,61 @@ export function withTeamChats(db: DatabaseSync, state: StateView, tasks: ShellTa
   const chats = new Map(
     db
       .prepare(
-        `SELECT chat.task_id, chat.team_id, chat.route, chat.members_json FROM bot_team_chats AS chat
-           JOIN bot_teams AS team ON team.id = chat.team_id AND team.removed_at IS NULL`,
+        `SELECT chat.task_id, chat.team_id, chat.route, chat.members_json,
+             said.id, said.role, said.from_bot, said.check_in_id
+           FROM bot_team_chats AS chat
+           JOIN bot_teams AS team ON team.id = chat.team_id AND team.removed_at IS NULL
+           JOIN tasks ON tasks.id = chat.task_id AND tasks.archived_at IS NULL
+           LEFT JOIN messages AS said ON said.task_id = tasks.id AND said.ordinal = ${LAST_SAID}
+             AND json_extract(said.line_json, '$.kind') IS NOT 'run-unfinished'`,
       )
       .all()
       .map((row) => [String(row.task_id), row]),
   );
   if (chats.size === 0) return tasks;
+  // A later message in the helper's own task belongs there, even if the team started it.
+  const asked = new Map(
+    db
+      .prepare(
+        `SELECT h.task_id, h.source_task_id FROM json_each(?) AS one
+           CROSS JOIN handoffs h ON h.task_id = one.value
+           CROSS JOIN bot_team_chats c ON c.task_id = h.source_task_id
+           WHERE h.tool IN ('person', 'message_bot') AND ${latestAttempt("h")} =
+             (SELECT id FROM turns WHERE task_id = h.task_id ORDER BY rowid DESC LIMIT 1)`,
+      )
+      .all(JSON.stringify(tasks.map((task) => task.id)))
+      .map((row) => [String(row.task_id), String(row.source_task_id)]),
+  );
   const busy = new Set<string>();
+  const paused = anyHelperPaused(db);
+  const held = new Set<string>();
   // From the tasks at work, as the shell is made again after each change: never all runs there were.
   const running = db.prepare(AT_WORK).all();
   for (const row of running) {
     const taskId = String(row.task_id);
     const chatId = state.botTeamChat(taskId)?.taskId;
-    if (chatId === undefined || busy.has(chatId)) continue;
+    if (chatId === undefined) continue;
+    if (paused && chatId !== taskId && teamHoldsTask(state, taskId)) held.add(taskId);
+    if (busy.has(chatId)) continue;
     if (endedIn(state, chatId, taskId).some((turn) => !turn.stopRequested)) busy.add(chatId);
   }
   return tasks.map((task) => {
     const chat = chats.get(task.id);
-    if (chat === undefined) return task;
+    if (chat === undefined) {
+      const source = asked.get(task.id);
+      const linked = source && chats.has(source) ? { ...task, askedFromChat: source } : task;
+      return held.has(task.id) ? { ...linked, teamHeld: true } : linked;
+    }
+    const previewBy =
+      chat.check_in_id != null
+        ? { routine: true as const }
+        : chat.from_bot != null
+          ? { botId: String(chat.from_bot) }
+          : chat.role === "bot"
+            ? { botId: task.botId }
+            : chat.role === "person"
+              ? { messageId: String(chat.id) }
+              : undefined;
     const began = JSON.parse(String(chat.members_json)) as BotTeamChat["members"];
     const teamChat = {
       teamId: String(chat.team_id),
@@ -358,12 +431,12 @@ export function withTeamChats(db: DatabaseSync, state: StateView, tasks: ShellTa
         .toSorted((a, b) => Number(b === task.botId) - Number(a === task.botId)),
       atWork: busy.has(task.id),
     };
-    return { ...task, teamChat };
+    return { ...task, teamChat, ...(previewBy && { teamPreviewBy: previewBy }) };
   });
 }
 
 /**
- * The line a Stop leaves in an open chat: the runs it stopped (`found`), and the bots that had
+ * The line a Stop leaves in an open chat: the runs it asked to stop (`found`), and the bots that had
  * answered what was asked in the same round, since the last message that came to the lead from a
  * person or a routine before the first of those runs was asked for.
  */
@@ -395,7 +468,7 @@ function stoppedLine(
       : [],
   );
   const chatStopped: ChatStopped = { kind: "team-chat-stopped", runs: [...found, ...answered] };
-  const text = "Everyone at work in this chat was stopped.";
+  const text = "Everyone at work in this chat was asked to stop.";
   return {
     kind: "message.sent",
     taskId: chatId,
@@ -426,45 +499,16 @@ export const BOT_TEAM_CHAT_DECIDERS: Record<string, Decider> = {
    * Stops everyone at work in the chat `taskId`: the lead's run, and each run in the tasks started
    * from it, however deep and from whichever run, one that waits for an approval too. What waits to
    * run is taken back, and so is a retry; an answer or a reply that waits is kept, and given to the
-   * next run there. A message the person has waiting still runs, as after `turn.stop`, and so does
-   * what they started by themselves in a helper's task, with all it led to (`ownWork`). With a team
-   * of people, the chat gets one line that says who stopped it, as after `turn.stop`.
+   * next run there. A run that had begun and waits to go again ends as stopped, and its message or
+   * request stays. A message the person has waiting that hasn't begun still runs, and so does what
+   * they started by themselves in a helper's task, with all it led to (`ownWork`). With a team of
+   * people, the chat gets one line that says who stopped it, as after `turn.stop`.
    */
-  "botTeam.stop"(state, { payload, from: sender }, newId) {
+  "botTeam.stop"(state, { payload, at: now, from: sender }, newId) {
     const chatId = typeof payload.taskId === "string" ? payload.taskId : "";
     const chat = state.botTeamChat(chatId);
     if (chat?.taskId !== chatId) return { refused: BOT_TEAM_CHAT_GONE };
-    const events: NewEvent[] = [];
-    const effects: NewEffect[] = [];
-    const found: ChatStopped["runs"] = [];
-    let under: Turn | undefined;
-    for (const { taskId, retries, runs } of stoppedIn(state, chatId)) {
-      const inChat = taskId === chatId;
-      const handoff = inChat ? undefined : state.handoffOf(taskId);
-      // Not a person's doing in a helper's task, which stays read or unread.
-      const from = (event: NewEvent): NewEvent =>
-        inChat ? event : { ...event, payload: { ...event.payload, stoppedFrom: chatId } };
-      events.push(...retries.map((retry) => from(cancelled(retry, "stop"))));
-      for (const { turn, kept } of runs) {
-        const queued = turn.status === "queued";
-        const stopped = kept ? { events: [setAside(turn)], effects: [] } : stopTurn(turn);
-        if (!queued && stopped.events.length > 0) under ??= turn;
-        events.push(...stopped.events.map(from));
-        effects.push(...stopped.effects);
-        if (stopped.events.length > 0 && !kept) {
-          const waits = state.openRequests(taskId).some(({ turnId }) => turnId === turn.id);
-          const was = queued ? "queued" : waits ? "waiting" : "working";
-          found.push({ botId: state.task(taskId)!.botId, taskId, turnId: turn.id, was });
-        }
-        // What it did is told where the run was asked for.
-        if (stopped.events.length === 0 || handoff?.turnId !== turn.id) continue;
-        if (handoff.tool === "message_bot" && handoff.stop === null) {
-          events.push(handoffStop(handoff, queued ? "cancelled" : "pending"));
-        } else if (handoff.tool === "person" && queued) {
-          events.push(...targetEnded(state, handoff, "stopped"));
-        }
-      }
-    }
+    const { events, effects, found, under } = stopTeamRuns(state, chatId, "stop", now, newId);
     const by = under && stoppedBy(state, under.id, sender);
     if (by !== undefined) events.push(lineIn(state, chatId, by, newId()));
     if (chat.open && found.length > 0) {

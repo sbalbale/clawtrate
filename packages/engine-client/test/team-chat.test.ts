@@ -8,6 +8,7 @@ import type { BridgeResultFor, TeamEntry } from "@clawtrate/core";
 import { describe, expect, it } from "vitest";
 import type { EngineClient } from "../src/client.ts";
 import { exchangedFile, holdShown, MAX_SHOWN_FILES } from "../src/commands/exchange.ts";
+import { handedForSave } from "../src/commands/handed.ts";
 import { NotAvailable } from "../src/index.ts";
 import { bot, engine, peer, SECRET, stamp, until, type Peer } from "./engine.ts";
 
@@ -102,6 +103,34 @@ const childOf = (me: Peer, botId: string, key: string) => {
 };
 
 describe("a bot team's open chat in the app", () => {
+  it("#8692: a message stopped before the lead had it goes again once, and the old run offers it no more", async () => {
+    const which: ScriptStep = { type: "ask", id: "q", kind: "question", prompt: "Which street?" };
+    const { me, key } = await talking({ pip: [[which], [say("It has shade.")]] });
+    const { id: runId } = await until(me.client, (state) => {
+      const run = state.transcripts[key]?.runs[0];
+      return run?.pendingCards.length === 1 && run;
+    });
+    const { messageId } = await me.apply({
+      ...{ type: "sendMessage", key, text: "And the yard?", mode: "queue", attachmentIds: [] },
+    });
+    const runOf = (id: string) =>
+      me.client.state.transcripts[key]?.runs.find((run) => run.anchorItemId === id);
+    const waits = await until(me.client, () => runOf(messageId));
+    await me.apply({ type: "stopRun", key, runId: waits.id });
+    await until(me.client, () => runOf(messageId)?.notGiven);
+
+    const press = { type: "sendAgain", key, messageId } as const;
+    const [first, second] = await Promise.all([me.apply(press), me.apply(press)]);
+    expect(second).toEqual(first);
+    await until(me.client, () => runOf(messageId)?.sentAgain);
+    await me.apply({ type: "stopRun", key, runId });
+    await until(me.client, () => runOf(first.messageId)?.state === "completed");
+    const said = me.client.record(key)!.messages.filter(({ role }) => role === "person");
+    expect(said.map(({ text }) => text)).toEqual([
+      ...["Is it a fair price?", "And the yard?", "And the yard?"],
+    ]);
+  });
+
   it("#4322: the files it knows of have a limit, the oldest go first, and those of an open chat stay", () => {
     const state = { transcripts: { chat: {} } as Record<string, object> };
     const client = { state } as unknown as EngineClient;
@@ -167,6 +196,15 @@ describe("a bot team's open chat in the app", () => {
       stamp: stamp(me.client),
     });
     expect(file.status).toBe("content");
+    // From the chat that shows it, the one open here, it is read and saved all the same (#7158).
+    expect([...me.session.openTasks()]).toEqual([key]);
+    const { artifactId } = answer.files[0]!;
+    const here = { key, artifactId: artifactId!, stamp: stamp(me.client) };
+    expect((await me.apply({ type: "readChatFile", ...here })).status).toBe("content");
+    const saved: Uint8Array[] = [];
+    const whole = handedForSave(me.client, here.stamp, key, here.artifactId);
+    for await (const piece of whole.pieces()) saved.push(piece);
+    expect(Buffer.concat(saved).toString()).toBe("street,price\n");
 
     expect((await stands(me, key)).map(({ botId, state }) => [botId, state])).toEqual([
       [june, "answered"],

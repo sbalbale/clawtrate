@@ -5,6 +5,7 @@
 
 import {
   changedFields,
+  filesIn,
   sameSchedule,
   MAX_ENGINE_ROUTINE_TEXT_BYTES,
   utf8Bytes,
@@ -26,6 +27,7 @@ import {
   zonedTime,
   type Cron as ParsedCron,
 } from "./schedule.ts";
+import { nextRunWords, PAUSED, previewTime } from "./words.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -136,6 +138,8 @@ export type Draft = {
   from: { key: string; schedule: RoutineSchedule } | null;
   /** The files the person confirmed, and those the routine has; absent for none yet. */
   files?: RoutineFile[];
+  /** With no `files`: the ids of those the routine has, until they are read. */
+  fileIds?: string[];
   /** Names the instruction has that the person left out, in lower case. */
   without?: string[];
 };
@@ -222,7 +226,7 @@ export function usualZone(routines: Routine[], botId: string, complete = true): 
  * files are of the bot it leaves, so they go.
  */
 export function forBot(draft: Draft, botId: string, routines: Routine[], complete = true): Draft {
-  const { files: _files, without: _without, ...rest } = draft;
+  const { files: _files, fileIds: _ids, without: _without, ...rest } = draft;
   return {
     ...(botId === draft.botId ? draft : rest),
     botId,
@@ -268,7 +272,7 @@ function readDraft(routine: Routine, now: number): Draft {
     delivery: routine.delivery,
     tz: routine.schedule.tz ?? "auto",
     tzChosen: true,
-    ...(routine.files === undefined ? {} : { files: routine.files }),
+    ...filesIn(routine),
   };
   const { schedule } = routine;
   if (routine.gated) return { ...base, locked: schedule };
@@ -382,6 +386,13 @@ export function scheduleOf(draft: Draft): RoutineSchedule {
   return schedule({ expr: `${minute ?? 0} ${hour ?? 0} * * ${days}`, tz });
 }
 
+/** A day on Calendar can end in a repeated hour. Keep the suggested instant until edited. */
+export function onceAt(base: Draft, at: Date): Draft {
+  const draft: Draft = { ...base, when: "once", ...wall(at.getTime(), viewerZone()) };
+  const once = schedule({ kind: "at", at: at.toISOString() });
+  return { ...draft, from: { key: scheduleKey(draft), schedule: once } };
+}
+
 export function fieldsOfDraft(draft: Draft): RoutineFields {
   return {
     name: draft.name.trim(),
@@ -389,7 +400,7 @@ export function fieldsOfDraft(draft: Draft): RoutineFields {
     schedule: scheduleOf(draft),
     target: draft.target,
     delivery: draft.delivery,
-    ...(draft.files === undefined ? {} : { files: draft.files }),
+    ...filesIn(draft),
   };
 }
 
@@ -518,9 +529,40 @@ export function problems(draft: Draft, now: number, engine = false): Problems {
 /** Only an edit can keep a recorded run. Creates and receipt checks calculate it independently. */
 export type PreviewEdit = { original: RoutineFields; current: Routine };
 
+export function skipPreview(
+  edit: PreviewEdit | undefined,
+  schedule: RoutineSchedule,
+  now: number,
+  clearsSkip: boolean,
+) {
+  if (!edit || edit.current.skipAction !== "undo" || edit.current.skipAt === undefined) return null;
+  const { current, original } = edit;
+  // Save mine anyway writes only fields changed since opening. A name-only edit
+  // keeps the other device's schedule and its pending skip.
+  if (!sameSchedule(current.schedule, schedule) && !sameSchedule(original.schedule, schedule))
+    return {
+      line: clearsSkip
+        ? "Saving this schedule clears the skip."
+        : "Undo the skip before changing the schedule.",
+    };
+  const next = current.enabled ? current.nextRunAt : null;
+  return {
+    next: `Next run · ${next === null ? nextRunWords(current, now) : previewTime(current, next, now)}`,
+    line: `Skipping · ${previewTime(current, edit.current.skipAt, now)}`,
+  };
+}
+
 /** The next three runs of what the draft writes, using the connected scheduler's clock rules. */
 export function nextRuns(draft: Draft, now: number, engine = false, edit?: PreviewEdit): number[] {
   const schedule = scheduleOf(draft);
+  // A save leaves unchanged timing alone. Keep the engine's next run across clock
+  // changes and use it as the starting point for intervals too.
+  const current =
+    engine && edit && sameSchedule(edit.original.schedule, schedule) ? edit.current : null;
+  const saved =
+    current?.enabled && !current.gated && sameSchedule(current.schedule, schedule)
+      ? current.nextRunAt
+      : null;
   if (schedule.kind === "cron") {
     try {
       const tz = schedule.tz ?? viewerZone();
@@ -536,18 +578,7 @@ export function nextRuns(draft: Draft, now: number, engine = false, edit?: Previ
       const runs: number[] = [];
       if (engine) {
         const timed = { kind: "cron", expression: schedule.expr!, timeZone: tz } as const;
-        // A save sends only fields changed from the original. Searching again after a clock
-        // change can skip a run the engine already scheduled for later today.
-        const current =
-          edit && sameSchedule(edit.original.schedule, schedule) ? edit.current : null;
-        let at =
-          current?.enabled &&
-          !current.gated &&
-          current.nextRunAt !== null &&
-          current.nextRunAt >= now &&
-          sameSchedule(current.schedule, schedule)
-            ? current.nextRunAt
-            : nextRun(timed, now);
+        let at = saved !== null && saved >= now ? saved : nextRun(timed, now);
         while (at !== null && at < end && runs.length < 3) {
           runs.push(at);
           at = nextRun(timed, at);
@@ -581,7 +612,7 @@ export function nextRuns(draft: Draft, now: number, engine = false, edit?: Previ
     enabled: true,
     gated: false,
     schedule,
-    nextRunAt: schedule.kind === "every" ? now + schedule.everyMs! : null,
+    nextRunAt: schedule.kind === "every" ? (saved ?? now + schedule.everyMs!) : null,
   } as Routine;
   return occurrences(probe, now, now + 400 * DAY).slice(0, 3);
 }
@@ -592,19 +623,24 @@ export function whenWords(fields: RoutineFields): string {
   return fields.schedule.tz ? `${words}, ${zoneCity(fields.schedule.tz)}` : words;
 }
 
+/** A draft or its fields with the files it has, once they are read. */
+export function withFiles<T extends Pick<Draft, "files" | "fileIds">>(of: T, files: RoutineFile[]) {
+  const { fileIds: _, ...rest } = of;
+  return { ...rest, files };
+}
+
 /** The other version, with only the fields the person changed from their base put back. */
 export function mineOver(theirs: Draft, mine: { draft: Draft; base: RoutineFields }): Draft {
   const changed = changedFields(mine.base, fieldsOfDraft(mine.draft));
   const { when, time, days, count, unit, date, tz, cron, locked } = mine.draft;
   return {
-    ...theirs,
+    ...(changed.includes("files") ? withFiles(theirs, mine.draft.files ?? []) : theirs),
     ...(changed.includes("name") ? { name: mine.draft.name } : {}),
     ...(changed.includes("text") ? { text: mine.draft.text } : {}),
     ...(changed.includes("schedule")
       ? { when, time, days, count, unit, date, tz, cron, locked }
       : {}),
     ...(changed.includes("delivery") ? { delivery: mine.draft.delivery } : {}),
-    ...(changed.includes("files") ? { files: mine.draft.files ?? [] } : {}),
   };
 }
 
@@ -620,7 +656,10 @@ export function mineSince(
   const since = changedFields(shown.base, fieldsOfDraft(shown.draft));
   return {
     draft: mineOver(kept.draft, shown),
-    base: { ...kept.base, ...Object.fromEntries(since.map((key) => [key, shown.base[key]])) },
+    base: {
+      ...(since.includes("files") ? withFiles(kept.base, shown.base.files ?? []) : kept.base),
+      ...Object.fromEntries(since.map((key) => [key, shown.base[key]])),
+    },
   };
 }
 
@@ -682,7 +721,7 @@ export function schedulePreview(
  * The desktop editor's line under the schedule: its next run, short ("Next run · Tue Nov 17 at
  * 8:00 AM"), with the viewer's time, and day where it differs, beside it when the routine keeps
  * another zone. With no next run, what it does in words, as `schedulePreview` says it. `engine` as
- * for `nextRuns`.
+ * for `nextRuns`. A paused routine (`edit`) stays paused when it is saved, so it is promised none.
  */
 export function nextRunLine(
   draft: Draft,
@@ -696,6 +735,7 @@ export function nextRunLine(
   const viewer = viewerZone();
   const schedule = scheduleOf(draft);
   if (next === undefined) return schedulePreview(draft, now, on, engine, edit);
+  if (edit && !edit.current.enabled) return { text: PAUSED, hasNext: true };
   const zone = schedule.kind === "every" ? viewer : tz;
   const day = new Intl.DateTimeFormat("en-US", {
     timeZone: zone,
