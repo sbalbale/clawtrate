@@ -225,7 +225,7 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
 
 /** The id of what is said of a message once: the same each time, also after a restart. */
 const fixedId = (
-  what: "card" | "last" | "new chat" | "result",
+  what: "card" | "last" | "lost chat" | "new chat" | "result",
   { eventId, linkId }: Sign,
 ): string => createHash("sha256").update(`${what} ${linkId} ${eventId}`).digest("hex");
 const addressOf = ({ eventId, linkId, reply, threadId }: Sign) => ({
@@ -716,7 +716,16 @@ export class ChatServices {
     if (checked?.what.kind === "removed") this.#over(linkId, checked.what.why);
   }
 
-  #take({ direct, eventId, linkId, place, reply, sentAt, what }: Delivered): ChatGot["result"] {
+  #take({
+    direct,
+    eventId,
+    follows,
+    linkId,
+    place,
+    reply,
+    sentAt,
+    what,
+  }: Delivered): ChatGot["result"] {
     switch (what.kind) {
       case "removed":
         return "gone";
@@ -744,7 +753,7 @@ export class ChatServices {
         const carries = what.files.some((file) => !file.unreadable);
         if (what.kind === "message" && !carries && wantsNewChat(what.text))
           return this.#asksNew(eventId, linkId, place, reply);
-        const came = { linkId, eventId, place, sentAt, reply, direct };
+        const came = { linkId, eventId, place, sentAt, reply, direct, ...(follows && { follows }) };
         return this.#receive(came, text, files, others);
       }
     }
@@ -754,6 +763,7 @@ export class ChatServices {
     {
       direct,
       eventId,
+      follows,
       linkId,
       place,
       reply,
@@ -773,6 +783,7 @@ export class ChatServices {
       files,
       others,
       direct,
+      ...(follows && { follows }),
       sentAt,
       ahead: this.#ahead,
       ...(reply && { replyUntil: reply.until, alone: true }),
@@ -785,6 +796,10 @@ export class ChatServices {
       const { threadId } = place;
       const sign = { linkId, threadId, eventId, ...(reply && { reply: reply.token }) };
       this.#signs.set(received.seq, sign);
+      if (received.lost) {
+        const line = `Your last chat was ${received.lost} in Clawtrate, so this is a new one.`;
+        queueMicrotask(() => this.#tell(sign, true, eventId, line, fixedId("lost chat", sign)));
+      }
       this.#db.prepare("INSERT INTO chat_signs (seq) VALUES (?)").run(received.seq);
       // Its sign took the place of one there that waits for its person in Clawtrate.
       if (!reply)
