@@ -36,6 +36,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Caller } from "../devices/devices.ts";
 import type { EngineRecord } from "../record.ts";
+import { readMeta } from "../schema.ts";
 import type { DirectCall, ServerClock } from "../server.ts";
 import { stateView } from "../state.ts";
 import { SERVICE_NAMES, type From } from "../turns/speaker.ts";
@@ -51,6 +52,7 @@ import type {
   Turn,
 } from "../wire/frames.ts";
 import {
+  calledAt,
   Chat,
   EVENTS_KEPT_MS,
   isRead,
@@ -76,7 +78,7 @@ import {
   type Delivered,
 } from "./service-in.ts";
 import { chatKey, type ChatKey } from "./service-key.ts";
-import { CHAT_HOLD_MS, ChatOut, postedOf, type ReplyToken } from "./service-out.ts";
+import { CHAT_HOLD_MS, ChatOut, headOf, postedOf, type ReplyToken } from "./service-out.ts";
 import {
   ChatSocket,
   type ChatCallResult,
@@ -362,6 +364,7 @@ export class ChatServices {
         if (changes > 0) this.#options.changed();
       },
       written: (seq) => this.#written(seq),
+      head: (seq) => this.#head(seq),
     });
     // An address at Discord is in memory alone, so an answer that would need a yes to go there no
     // longer can. Whoever looks at it reads that, in place of a Post that fails.
@@ -669,8 +672,9 @@ export class ChatServices {
     }
   }
 
-  #nameOf(botId: string): string {
-    const name = this.#state.bot(botId)?.name ?? "";
+  /** `then`: what it was called, where that is kept. */
+  #nameOf(botId: string, then?: string): string {
+    const name = then ?? this.#state.bot(botId)?.name ?? "";
     return (
       name
         .replace(/[\p{Cc}\p{Cf}<>&]/gu, "")
@@ -987,7 +991,8 @@ export class ChatServices {
       const reply = this.#tokens.get(seq)?.token;
       const to: Sign = { linkId: link.id, threadId, ...(reply !== undefined && { reply }) };
       if (sign.eventId !== undefined) to.eventId = sign.eventId;
-      const card = cardOf(link.service, { digest, files, text }, this.#written(seq));
+      const answer = { digest, files, text };
+      const card = cardOf(link.service, answer, this.#written(seq), this.#head(seq));
       // Never a part of the words, or of what goes with them: what is pressed is exactly what is
       // posted.
       const long =
@@ -1033,6 +1038,25 @@ export class ChatServices {
       )
       .get(seq);
     return of === undefined ? "" : writtenAfter(of, named(row?.place));
+  }
+
+  /** What stands over an answer that others in Discord read; empty for any other. */
+  #head(seq: number): string {
+    const row = this.#db
+      .prepare(
+        `SELECT e.message_id, e.others FROM chat_events e JOIN chat_links l ON l.id = e.link_id
+         WHERE e.seq = ? AND l.service = 'discord' AND l.audience = 'shared'`,
+      )
+      .get(seq);
+    const message = row && this.#state.message(String(row.message_id));
+    const task = message && this.#state.task(message.taskId);
+    if (task === undefined) return "";
+    // A mention stands there itself, and what someone else wrote is not what was asked.
+    const unseen = this.#alone(seq) && row!.others === 0;
+    return headOf(
+      this.#nameOf(task.botId, readMeta(this.#db, calledAt(seq))),
+      unseen ? message!.text : "",
+    );
   }
 
   /** Takes back each card that is settled, and each whose copy ran out with no answer. */
@@ -1163,7 +1187,8 @@ export class ChatServices {
     this.#copies.set(seq, [...(this.#copies.get(seq) ?? []), { ...reply, sendId: randomUUID() }]);
     this.#db.prepare("UPDATE chat_cards SET until = ? WHERE seq = ?").run(reply.until, seq);
     const to = { linkId, threadId: asked.place.threadId ?? "", reply: reply.token };
-    void this.#send(to, cardOf(link.service, asked, this.#written(seq))).then((sent) => {
+    const shows = cardOf(link.service, asked, this.#written(seq), this.#head(seq));
+    void this.#send(to, shows).then((sent) => {
       if (this.#closed || this.chat.outcome(seq) !== undefined) return;
       // Something has to stand where they pressed.
       if (sent !== "unsent" && sent.outcome === "failed") this.#say(to, "waiting");
@@ -1892,7 +1917,7 @@ export class ChatServices {
       ...(reply &&
         posted && {
           reply: {
-            text: posted.text,
+            text: this.#head(seq) + posted.text,
             files: reply.files,
             stay: posted.stay.map(({ id }) => id),
             digest: reply.digest,
@@ -2079,14 +2104,20 @@ function notGiven(files: readonly ChatServiceFile[]): string {
   return `[${names} ${files.length === 1 ? "is" : "are"} someone else's, so the bot isn't given ${files.length === 1 ? "it" : "them"}.]`;
 }
 
-/** The card for a reply: its exact words, as they are posted, and what goes with them. */
+/** The card for a reply: its exact words and head, as they are posted, and what goes with them. */
 function cardOf(
   service: ChatService,
   { digest, files, text }: { digest: string; files: readonly TaskFile[]; text: string },
   written: string,
+  head: string,
 ) {
   const note = [written, noteOf(service, files)].filter(Boolean).join(" ");
-  return { as: "card", card: digest, text: withoutTables(text), ...(note && { note }) } as const;
+  return {
+    as: "card",
+    card: digest,
+    text: head + withoutTables(text),
+    ...(note && { note }),
+  } as const;
 }
 
 /** What a card says of the answer's files. */
