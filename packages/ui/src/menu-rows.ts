@@ -3,7 +3,7 @@
 // field, and what a message with a chip sends. Core reads the rows (`composer-menus.ts`); the
 // desktop's composer and the iPhone's both draw them by these rules.
 
-import type { MenuRow } from "@clawtrate/core";
+import { trimTyped, type MenuRow } from "@clawtrate/core";
 
 /** The tag each kind of "/" or "@" row carries (F-071, F-070): whose a skill is, in words. */
 export const TAG: Record<MenuRow["kind"], string> = {
@@ -43,8 +43,12 @@ export const shown = (row: MenuRow) =>
     ? row.name
     : row.insert;
 
+// Not a comment: code pasted with one first is words.
+const commandStart = /^\s*\/[^\s/*]/;
+
 /** The words as a message sends them: each chosen chip's text in front, then what was typed. */
 export function sentText(chips: readonly MenuRow[], words: string): string {
+  if (chips.length === 0) return commandStart.test(words) ? words.trim() : trimTyped(words);
   return [...chips.map((chip) => chip.insert), words.trim()].filter(Boolean).join(" ");
 }
 
@@ -60,8 +64,8 @@ export function leadingCommand(
 ): { line: string; rest: string; kind: MenuRow["kind"] | "unknown" } | null {
   if (chips.length > 0)
     return { line: chips.map((chip) => chip.insert).join(" "), rest: words, kind: chips[0]!.kind };
+  if (!commandStart.test(words)) return null;
   const typed = words.trimStart();
-  if (!/^\/\S/.test(typed)) return null;
   const end = typed.indexOf("\n");
   const line = (end < 0 ? typed : typed.slice(0, end)).trimEnd();
   const [first = "", second] = line.split(/\s+/);
@@ -97,6 +101,14 @@ export function tasksRefusal(
 export const TASK_COMMAND_REFUSED =
   "This command doesn't take tasks. Remove the command or the tasks to send it.";
 
+/**
+ * What an "@" may follow: a space, or a character of a script that writes its words without one
+ * (Thai, Chinese and Japanese, with their punctuation but not their wide Latin letters).
+ */
+const BEFORE_AT = String.raw`(^|[\s\u0e00-\u0e7f\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff01-\uff0f\uff1a-\uff1f\uff3b-\uff40\uff5b-\uff9f])`;
+const AT_WORD = new RegExp(String.raw`${BEFORE_AT}[@＠]([^\s/@＠]*)$`);
+const AT_PHRASE = new RegExp(String.raw`${BEFORE_AT}[@＠]([^\r\n/@＠]*[^\S\r\n][^\r\n/@＠]*)$`);
+
 /** A menu the words before the caret open: its trigger, what follows it, and where it starts. */
 export type MenuAt = { trigger: "/" | "@"; query: string; start: number };
 
@@ -112,29 +124,31 @@ export function menuAt(
   chosen: boolean,
   continues?: (phrase: string, start: number) => boolean,
 ): MenuAt | null {
-  const found = /(^|\s)([/@])([^\s/@]*)$/.exec(before);
-  if (!found) {
-    const phrase = /(^|\s)@([^\r\n/@]*[^\S\r\n][^\r\n/@]*)$/.exec(before);
-    if (!phrase || continues === undefined) return null;
-    const start = before.length - phrase[2]!.length - 1;
-    return continues(phrase[2]!, start) ? { trigger: "@", query: phrase[2]!, start } : null;
-  }
-  const trigger = found[2] as "/" | "@";
-  const start = before.length - found[3]!.length - 1;
-  if (trigger === "/" && (before.slice(0, start).trim() !== "" || chosen)) return null;
-  return { trigger, query: found[3]!, start };
+  const command = /^\s*\/([^\s/@]*)$/.exec(before)?.[1];
+  if (command !== undefined)
+    return chosen
+      ? null
+      : { trigger: "/", query: command, start: before.length - command.length - 1 };
+  const word = AT_WORD.exec(before)?.[2];
+  const query = word ?? AT_PHRASE.exec(before)?.[2];
+  if (query === undefined) return null;
+  const start = before.length - query.length - 1;
+  return word !== undefined || continues?.(query, start) ? { trigger: "@", query, start } : null;
 }
+
+/** Words as they are searched: case aside, and an accent one with its letter, as a Mac may not save it. */
+export const folded = (words: string) => words.normalize("NFC").toLowerCase();
 
 /**
  * Whether a row matches what was typed after the trigger: by what it shows or inserts. A thread
  * only by its title: its link holds a session key no one sees. A file only by its name.
  */
 export function matches(row: MenuRow, query: string): boolean {
-  const typed = query.toLowerCase();
+  const typed = folded(query);
   return (
     !typed ||
-    row.name.toLowerCase().includes(typed) ||
-    (row.kind !== "thread" && row.kind !== "file" && row.insert.toLowerCase().includes(typed))
+    folded(row.name).includes(typed) ||
+    (row.kind !== "thread" && row.kind !== "file" && folded(row.insert).includes(typed))
   );
 }
 

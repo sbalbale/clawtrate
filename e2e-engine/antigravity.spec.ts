@@ -44,7 +44,8 @@ async function makeBot(
 
 /** Its maker's own install line for macOS and Linux. */
 const INSTALL = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
-const NEEDS = "Needs a Google account, free or paid.";
+/** Above its command, under Other ways. */
+const RUN = "Run Google's command in Terminal, then press Check again.";
 const SLASH = "Antigravity bots don't take slash commands. Start your message with a word.";
 /** What the made-up program answers, on the model and in the mode it ran in. */
 const ran = (model: string) => `On ${model}, in auto.`;
@@ -68,8 +69,9 @@ test("#6989: not on the computer, Antigravity is folded under More agents with i
     const row = first.locator('[data-agent="antigravity"]');
     await expect(row).toHaveAttribute("data-state", "not-found");
     await expect(row.getByText("Antigravity", { exact: true })).toBeVisible();
-    await expect(row).toContainText(NEEDS);
-    await expect(row).toContainText("Install it with this command, then press Check again.");
+    // Its maker's page first, then its command under Other ways.
+    await expect(row.getByRole("button", { name: "Get Antigravity" })).toBeVisible();
+    await expect(row).toContainText(RUN);
     await expect(row.locator("code")).toHaveText(INSTALL);
     // The engine installs nothing of it: the line is the person's to run.
     await expect(row.getByRole("button", { name: "Set up" })).toHaveCount(0);
@@ -95,9 +97,8 @@ test("#6989: signed out, Antigravity's row shows its own sign-in, `agy login`, t
     await engine.open(page);
     const row = page.getByTestId("first-run").locator('[data-agent="antigravity"]');
     await expect(row).toHaveAttribute("data-state", "not-signed-in");
-    await expect(row).toContainText(
-      `${NEEDS} Not signed in yet. Sign in with this command, then press Check again.`,
-    );
+    await expect(row).toContainText("Clawtrate can't start Antigravity's sign-in here.");
+    await expect(row).toContainText(RUN);
     await expect(row.locator("code")).toHaveText("agy login");
     // The sign-in is the person's: the engine starts none.
     await expect(row.getByRole("button", { name: "Sign in" })).toHaveCount(0);

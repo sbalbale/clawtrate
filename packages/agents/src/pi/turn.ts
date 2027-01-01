@@ -20,6 +20,9 @@ export const PI_TITLE_MAX_CHARS = 200;
 /** A tool call's work item, by its turn and pi's id for the call. */
 export const piToolItemId = (turnId: string, callId: string): string => `${turnId}:tool:${callId}`;
 
+/** How pi says a reply was cut off (`StopReason` in pi's `packages/ai/src/types.ts`). */
+const CUT_OFF: ReadonlySet<string> = new Set(["aborted", "error", "length"]);
+
 /** What pi counts costs in: its price list is in US dollars. */
 const COST_UNIT = "USD";
 
@@ -174,6 +177,14 @@ export class PiTurnEvents {
       const kind = type === "text_end" ? "text" : "thinking";
       const whole = text(update.content);
       const block = this.#blocks.get(index);
+      // Words stay open until their reply ends, which says whether the model's limit cut them off.
+      if (kind === "text") {
+        if (block?.kind !== "text")
+          return [...this.#close(index), ...this.#open(index, kind, whole ?? "")];
+        if (whole !== undefined)
+          this.#blocks.set(index, { kind, event: { ...block.event, text: whole } });
+        return [];
+      }
       if (block?.kind !== kind) return [...this.#close(index), ...this.#given(index, kind, whole)];
       return this.#close(index, whole);
     }
@@ -245,6 +256,18 @@ export class PiTurnEvents {
     return words === "" ? [] : [{ ...block.event, detail: words, status: "completed" }];
   }
 
+  /** Ends the block at `index` as cut off: its words unfinished, its thinking interrupted. */
+  #cut(index: number): AgentEvent[] {
+    const block = this.#blocks.get(index);
+    if (block === undefined) return [];
+    this.#blocks.delete(index);
+    if (block.kind === "text")
+      return block.event.text === ""
+        ? []
+        : [{ ...block.event, streaming: false, unfinished: true }];
+    return block.event.detail ? [{ ...block.event, status: "interrupted" }] : [];
+  }
+
   #closeAll(): AgentEvent[] {
     return [...this.#blocks.keys()].flatMap((index) => this.#close(index));
   }
@@ -268,23 +291,22 @@ export class PiTurnEvents {
       stopReason: text(message.stopReason),
       errorMessage: text(message.errorMessage),
     };
-    // A reply cut off by a stop or a failure closes nothing as done: what it showed is left open,
-    // for the turn's end to settle as unfinished.
-    const cut = this.#last.stopReason === "aborted" || this.#last.stopReason === "error";
-    const closing = cut
-      ? []
-      : [...this.#blocks.entries()].flatMap(([index, block]) =>
-          this.#close(index, wordsOf(content[index], block.kind)),
-        );
+    // A reply cut off by a stop, a failure or the model's output limit closes nothing as done: what
+    // it showed ends unfinished, its thinking interrupted.
+    const cut = CUT_OFF.has(this.#last.stopReason ?? "");
+    const closing = [...this.#blocks.entries()].flatMap(([index, block]) =>
+      cut ? this.#cut(index) : this.#close(index, wordsOf(content[index], block.kind)),
+    );
     const unstreamed = content.flatMap((given, index) => {
       if (this.#opened.has(index) || !isRecord(given)) return [];
       const kind = given.type === "text" ? "text" : given.type === "thinking" ? "thinking" : null;
       if (kind === null) return [];
       const words = wordsOf(given, kind);
       if (!cut) return this.#given(index, kind, words);
-      return words ? this.#open(index, kind, words) : [];
+      if (!words) return [];
+      this.#open(index, kind, words);
+      return this.#cut(index);
     });
-    if (cut) this.#blocks.clear();
     this.#opened.clear();
     return [...closing, ...unstreamed, ...this.#counted(message.usage)];
   }

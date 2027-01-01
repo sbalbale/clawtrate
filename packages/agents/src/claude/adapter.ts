@@ -1,5 +1,6 @@
 // Claude Code, driven through Anthropic's Agent SDK on the person's own installed `claude`.
 
+import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "node:crypto";
 import type {
   AgentAdapter,
@@ -18,14 +19,17 @@ import type {
   SignInInput,
 } from "../adapter.ts";
 import { COULD_NOT_LOOK } from "../adapter.ts";
-import { ASK_DEADLINE_MS, fieldsOf, questionLines } from "../ask.ts";
+import { ASK_DEADLINE_MS, askPrompt, fieldsOf, questionLines } from "../ask.ts";
 import type { Clock } from "../clock.ts";
 import { SYSTEM_CLOCK } from "../codex/rpc.ts";
 import {
   CantAnswerOnlyError,
   CantAskEveryTimeError,
+  notingLauncher,
   ProgramNeedsError,
   programNeedsLine,
+  THESE_FILES,
+  type WindowsFiles,
 } from "../find.ts";
 import { MODELS_READ_MS } from "../models.ts";
 import {
@@ -51,6 +55,8 @@ import {
   connectedAsks,
   findClaude,
   hasManagedToolServers,
+  limitedQueryOptions,
+  startedLimited,
   loadQuery,
   modelsQueryOptions,
   NO_SESSION_PERSISTENCE_REFUSED,
@@ -61,6 +67,7 @@ import {
   type RunQuery,
 } from "./launch.ts";
 import { notAsked, notHeldLine, RulesNotHeldError } from "../rules.ts";
+import { AsyncQueue } from "./queue.ts";
 import { readClaudeLimits } from "./limits.ts";
 import { readClaudeModels } from "./models.ts";
 import { folderLook, FolderSettingsError, type FolderSetup, heldFolder } from "./plain.ts";
@@ -105,6 +112,8 @@ export interface ClaudeAdapterOptions {
   readonly engineTickets?: boolean;
   /** The system the look's checks run on; tests give their own. */
   readonly platform?: NodeJS.Platform;
+  /** What the look reads of the files on Windows; tests give made-up ones. */
+  readonly files?: WindowsFiles;
 }
 
 /** Only content from the model counts. Setup, block headers and empty deltas do not. */
@@ -333,8 +342,13 @@ export class ClaudeAdapter implements AgentAdapter {
    * limits when `readLimits` says so. Signed out on macOS, the keychain list too.
    */
   async look(input: LookInput): Promise<AgentLook> {
-    const executable = await findClaude(input.env, this.#options.claudePath).catch(() => undefined);
-    if (executable === undefined) return { found: false };
+    const { claudePath, platform, files } = this.#options;
+    const noted = notingLauncher("claude", files ?? THESE_FILES);
+    const executable = await findClaude(input.env, claudePath, platform, noted.files).catch(
+      () => undefined,
+    );
+    if (executable === undefined)
+      return { found: false, ...(noted.met() && { launcherRefused: true }) };
     const start = this.#options.startProgram ?? spawnProgram;
     const env = claudeEnv(input.env, input.home);
     const stamp = stampOf(executable);
@@ -445,6 +459,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const program = "Claude Code";
     const limits = { deadlineMs: input.deadlineMs ?? ASK_DEADLINE_MS, signal: input.signal };
     return withDeadline(program, limits, async (signal) => {
+      if (input.skillSample) return this.#sample(input, signal);
       let first = input.onFirstOutput;
       let ended: AskOnceAnswer | undefined;
       let cut = false;
@@ -485,6 +500,116 @@ export class ClaudeAdapter implements AgentAdapter {
       if (ended === undefined && result.code !== 0) throw new Error(`${program} gave no answer`);
       return ended ?? { failure: { kind: "incomplete" } };
     });
+  }
+
+  // Only the skill page needs this start. The designer keeps its print-mode call.
+  async #sample(input: AskOnceInput, signal: AbortSignal): Promise<AskOnceAnswer> {
+    let refused: AskOnceAnswer = { failure: { kind: "other", notLimited: true } };
+    const prompt = new AsyncQueue<SDKUserMessage>();
+    let query: QueryLike | undefined;
+    const stop = Promise.withResolvers<undefined>();
+    const cancel = () => stop.resolve(undefined);
+    signal.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(cancel, 5000);
+    try {
+      if (await hasManagedToolServers(this.#options.managedToolServersPath)) return refused;
+      const executable = await findClaude(input.env, this.#options.claudePath);
+      const run = this.#options.run ?? (await loadQuery());
+      if (signal.aborted) return refused;
+      const options = limitedQueryOptions(
+        { ...input, instructions: "Answer only from the question." },
+        executable,
+        () => {},
+      );
+      query = run({ prompt, options });
+      // system/init can come with the first turn. Before giving the SDK even one word,
+      // check this process through control requests alone. An early turn is unexpected.
+      const messages = query[Symbol.asyncIterator]();
+      const first = messages.next();
+      const checked = await Promise.race([
+        stop.promise,
+        first.then(() => undefined),
+        Promise.all([
+          query.initializationResult?.(),
+          query.mcpServerStatus?.(),
+          query.getContextUsage?.({ detail: "summary" }),
+          query.getHooksListing?.(),
+        ]),
+      ]);
+      if (!checked || signal.aborted) return refused;
+      const [init, servers, context, listing] = checked;
+      const none = (items: unknown) => Array.isArray(items) && items.length === 0;
+      if (
+        !init ||
+        !answersOnlyOn(init.claude_code_version) ||
+        !Array.isArray(init.commands) ||
+        !init.commands.every((row) => row.builtin === true && typeof row.name === "string") ||
+        !none(servers) ||
+        !context ||
+        !none(context.memoryFiles) ||
+        !none(context.agents) ||
+        !none(context.mcpTools) ||
+        !none(context.systemTools) ||
+        (context.deferredBuiltinTools !== undefined && !none(context.deferredBuiltinTools)) ||
+        (context.mcpInstructions !== undefined && !none(context.mcpInstructions)) ||
+        // Managed hooks can run without appearing in the list, even with disableAllHooks.
+        !none(listing?.hooks) ||
+        listing?.policy?.policyHookCount !== 0 ||
+        listing.policy.managedOnly !== false ||
+        listing.policy.policyUnreadable !== undefined ||
+        (context.skills !== undefined &&
+          (context.skills.totalSkills !== 0 || !none(context.skills.skillFrontmatter)))
+      )
+        return refused;
+      clearTimeout(timer);
+      prompt.push({
+        type: "user",
+        parent_tool_use_id: null,
+        client_composed: true,
+        message: { role: "user", content: askPrompt(input.prompt, input.schema) },
+      });
+      // From here the program may have received the sample. Never say it was withheld.
+      refused = { failure: { kind: "other" } };
+      const frame = await Promise.race([first, stop.promise]);
+      if (
+        !frame ||
+        frame.done ||
+        frame.value.type !== "system" ||
+        frame.value.subtype !== "init" ||
+        !startedLimited(frame.value, init.commands)
+      )
+        return refused;
+      while (!signal.aborted) {
+        const next = await Promise.race([messages.next(), stop.promise]);
+        if (!next || next.done) break;
+        const message = next.value;
+        if (message.type === "result") return claudeAskOf(fieldsOf(message));
+        if (message.type === "rate_limit_event") continue;
+        if (message.type === "system") {
+          // A retry or thinking update can precede the answer. A second start or action cannot.
+          if (
+            /^(init$|hook_|task_|background_tasks_|local_command_|plugin_|memory_|files_|elicitation_|permission_)/.test(
+              message.subtype,
+            )
+          )
+            return refused;
+          continue;
+        }
+        if (
+          message.type !== "assistant" ||
+          message.message.content.some((block) => block.type.endsWith("tool_use"))
+        )
+          return refused;
+      }
+      return refused;
+    } catch {
+      return refused;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      prompt.end();
+      query?.close();
+    }
   }
 
   /**

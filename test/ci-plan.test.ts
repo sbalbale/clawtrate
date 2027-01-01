@@ -381,11 +381,19 @@ describe("the plan", () => {
       typecheck: false,
       engine: true,
     });
-    expect(pr([".github/workflows/site.yml"])).toEqual({
-      ...UNIT_ONLY,
-      code: true,
-      typecheck: false,
-    });
+    for (const path of [
+      ".github/dependabot.yml",
+      ".github/scripts/windows-trial-build.sh",
+      ".github/workflows/engine-real-update.yml",
+      ".github/workflows/full-checks.yml",
+      ".github/workflows/site.yml",
+      ".github/workflows/testflight.yml",
+      ".github/workflows/windows-beta-trial.yml",
+      ".github/workflows/windows-beta.yml",
+    ]) {
+      expect(pr([path]), path).toEqual({ ...UNIT_ONLY, code: true, typecheck: false });
+      expect(pr([path, ".github/workflows/ci.yml"]), path).toEqual(ALL);
+    }
     expect(pr(["visual/credits.visual.spec.ts"])).toEqual({
       ...UNIT_ONLY,
       code: true,
@@ -806,6 +814,7 @@ describe("what the skipped jobs run", () => {
       !excluded.includes(file) && matches.some((match) => match(file));
     for (const file of [
       "apps/mobile/test/new.test.ts",
+      "packages/engine-client/test/link.test.ts",
       "test/parity.test.ts",
       "test/ci-ios-gate.test.ts",
       "test/ios-jobs.test.ts",
@@ -1257,13 +1266,17 @@ describe("ci.yml", () => {
       const actual: string[] = [];
       for (const [id] of group) {
         const job = workflow.jobs[id]! as Job & {
-          strategy?: { matrix: { include: { target: string }[] } };
+          strategy?: { matrix: { include: { target: string; runner: string }[] } };
         };
         if (job.strategy) {
           const matrix = job.strategy.matrix;
           expect(Object.keys(matrix)).toEqual(["include"]);
-          for (const { target } of matrix.include)
-            actual.push(job.name!.replace("${{ matrix.target }}", target));
+          for (const { target, runner } of matrix.include)
+            actual.push(
+              job
+                .name!.replace("${{ matrix.target }}", target)
+                .replace("${{ matrix.runner }}", runner),
+            );
         } else actual.push(job.name ?? id);
         // Only the PR build can opt out of a target or use fast compression.
         const definition = JSON.stringify(job)
@@ -1356,7 +1369,7 @@ describe("ci.yml", () => {
     });
   });
 
-  it("#2761: every run checks the types of every project from nothing", () => {
+  it("#2761: the type job checks every project from nothing", () => {
     const steps = workflow.jobs.typecheck!.steps;
     expect(steps.at(-1)).toEqual({ run: "pnpm typecheck" });
     expect(JSON.stringify(steps)).not.toContain("actions/cache/");
@@ -1546,6 +1559,7 @@ describe("ci.yml", () => {
 
   it("#3202: only shards that exercise the real private preview start system Chrome", () => {
     const unit = (file: string) => needsChrome("unit", "2/8", "", () => [file]);
+    expect(unit("packages/engine/test/app-check.test.ts")).toBe(true);
     expect(unit("packages/engine/test/tools.test.ts")).toBe(true);
     expect(unit("packages/engine/test/page-preview-recovery.test.ts")).toBe(true);
     // The slow-start check uses a stand-in browser.

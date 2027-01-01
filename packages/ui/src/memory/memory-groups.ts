@@ -3,17 +3,31 @@
 
 import {
   engineRowTitle,
+  type ClawtrateState,
   type ImportProduct,
   type MemoryEntry,
   type MemoryFile,
+  type PersonShown,
 } from "@clawtrate/core";
 import { PRODUCT_NAMES } from "../engine-lines.ts";
 import { daysAgo, listDay, rowTime } from "../format.ts";
+import { botListStamp } from "../stamp.ts";
 
 export const ABOUT_YOU = "About you";
 export const ABOUT_YOU_LINE = "Shared with every bot that uses your profile.";
+/** To anyone but the owner, over a text they typed there: it can't be saved. */
+export const ABOUT_YOU_OWNERS =
+  "Only the owner can save here. Your text stays until you cancel it.";
+export const ABOUT_YOU_ROW_LINE = "What your bots remember across chats.";
+export const factsWord = (count: number) =>
+  count === 0 ? "None yet" : count === 1 ? "1 fact" : `${count} facts`;
+export const ABOUT_YOU_FOOT = "A detail meant for just one bot belongs in its own memory.";
+export const ABOUT_YOU_CHANGED = "This changed while you were editing. Your text is kept here.";
+export const ADD_FACT = "Add fact";
+export const NOTHING_SAVED = "Nothing saved yet.";
 export const remembersGroup = (bot: string) => `${bot} remembers`;
-export const botGroupLine = (bot: string) => `Only ${bot} sees these.`;
+export const botGroupLine = (bot: string) =>
+  `Clawtrate gives these only to ${bot}, except the ones you share.`;
 export const THIS_CONVERSATION = "This conversation";
 export const conversationLine = (bot: string) =>
   `Only ${bot} sees these, and only in the conversation they're from.`;
@@ -27,23 +41,26 @@ export const notesLine = (bot: string, notes: readonly MemoryFile[] = []) =>
     : `Files ${bot} wrote for itself.`;
 export const BACK_TO_MEMORY = "Back to memory";
 export const USES_PROFILE = "Uses your profile";
+/** The same to anyone but the owner, whose profile it is. */
+export const USES_OWNERS_PROFILE = "Uses the owner's profile";
 /** What a forgotten item's Undo stands beside: "Forgot “…”", cut at 60 characters. */
 export const forgotLine = (text: string) =>
   `Forgot “${text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text}”`;
 /** Under an item that stands in place of its Forget, before its file's name. */
 export const TOO_LARGE_TO_FORGET =
   "This note is too large to forget here. Edit the original file to remove it.";
-export const usesProfileLine = (bot: string, on = true) =>
-  `${bot} ${on ? "gets" : "doesn't get"} what you've shared in About you.`;
+export const usesProfileLine = (bot: string, on = true, yours = true) =>
+  `${bot} ${on ? "gets" : "doesn't get"} what ${yours ? "you've" : "the owner"} shared in About you.`;
 
 /** Over the page of a memory longer than a turn is given, beside Preview context. */
 export const tooLongLine = (bot: string) =>
-  `This is too long for ${bot} to read at once. It reads the first part and misses the rest.`;
-/** After the last memory the bot is given whole. */
+  `This is too long for ${bot} to read at once. The lines below show what it reads.`;
+/** Between a memory the bot is given and one it isn't, and the other way round. */
 export const readsToHere = (bot: string) => `${bot} reads up to here.`;
+export const readsFromHere = (bot: string) => `${bot} reads from here.`;
 
 export type MemoryGroups = {
-  /** Null while the bot doesn't use the person's profile. */
+  /** Null while the bot doesn't use the profile, or it isn't this person's. */
   personal: MemoryEntry[] | null;
   bot: MemoryEntry[];
   /** Each conversation's notes, in the order the engine lists them. */
@@ -54,7 +71,9 @@ export function memoryGroups(items: readonly MemoryEntry[], usesProfile: boolean
   const tasks = new Map<string, MemoryEntry[]>();
   for (const item of items) {
     if (item.scope !== "task" || item.taskId === undefined) continue;
-    tasks.set(item.taskId, [...(tasks.get(item.taskId) ?? []), item]);
+    const group = tasks.get(item.taskId);
+    if (group) group.push(item);
+    else tasks.set(item.taskId, [item]);
   }
   return {
     personal: usesProfile ? items.filter((item) => item.scope === "personal") : null,
@@ -64,36 +83,63 @@ export function memoryGroups(items: readonly MemoryEntry[], usesProfile: boolean
 }
 
 /**
- * The items the bot's reading stops before: the first one left out of About you, and of its own
- * memory, or of each conversation's notes when it gets all of its own.
+ * The items the bot's reading stops before, and those it starts at again, in each group: with too
+ * much memory it mostly misses the oldest, at the top.
  */
-export function readingStops({ personal, bot, tasks }: MemoryGroups): ReadonlySet<MemoryEntry> {
-  const stop = (items: readonly MemoryEntry[]) => items.filter((item) => item.leftOut).slice(0, 1);
-  const own = stop(bot);
-  return new Set([
-    ...stop(personal ?? []),
-    ...(own.length > 0 ? own : tasks.flatMap(({ items }) => stop(items))),
-  ]);
+export function readingTurns({
+  personal,
+  bot,
+  tasks,
+}: MemoryGroups): ReadonlyMap<MemoryEntry, "stops" | "starts"> {
+  const turns = new Map<MemoryEntry, "stops" | "starts">();
+  for (const items of [personal ?? [], bot, ...tasks.map((task) => task.items)]) {
+    const none = items.every((item) => item.leftOut);
+    items.forEach((item, at) => {
+      const before = at === 0 ? !none && !!item.leftOut : !!items[at - 1]!.leftOut;
+      if (!!item.leftOut !== before) turns.set(item, item.leftOut ? "stops" : "starts");
+    });
+  }
+  return turns;
 }
 
 const fromApp = (product: ImportProduct) => `From ${PRODUCT_NAMES[product]}`;
 
-/** A bot's name and a conversation's name, by id; null for one the app no longer has. */
+type Writer = Extract<MemoryEntry["source"], { by: "person" }> & PersonShown;
+
+/** A recorded writer takes precedence over what we know about the engine now. */
+export function memoryWriter(source: Writer, alone = false): string {
+  if (source.unknown) return "A person";
+  if (source.you) return "You";
+  return source.name?.trim() || (source.owner ? "The owner" : alone ? "You" : "A person");
+}
+
+const soleWriter = (source: Writer) => memoryWriter(source, true);
+
+/** Only the shell on this connection can tell us the reader is the only person here. */
+export function memoryWriterFor(state: ClawtrateState) {
+  return state.hasTeam === false && botListStamp(state.connection, state.discovery)
+    ? soleWriter
+    : memoryWriter;
+}
+
+/** The writer, and a bot and conversation by id. A missing bot or conversation gives null. */
 export type MemoryNames = {
+  person?: (source: Writer) => string;
   bot: (botId: string) => string | null;
   task: (taskId: string) => string | null;
 };
 
 /**
- * "You", "Pip in Plan the week" or "Earlier", then when it last changed: "You · 5:36 PM". One brought
- * over says from where and that the time is when it came: "From OpenClaw · Brought over 5:36 PM".
+ * Who saved a note and when it last changed, as in "A person · 5:36 PM", "Pip in Plan the week" or
+ * "Earlier". One brought over says from where and that the time is when it came: "From OpenClaw ·
+ * Brought over 5:36 PM".
  */
 export function memorySourceLine(entry: MemoryEntry, names: MemoryNames, now = Date.now()): string {
   const { source, broughtFrom } = entry;
   if (broughtFrom !== undefined)
     return `${fromApp(broughtFrom)} · Brought over ${rowTime(entry.updatedAt, now)}`;
   let who: string;
-  if (source.by === "person") who = "You";
+  if (source.by === "person") who = names.person?.(source) ?? "You";
   else if (source.by === "earlier") who = "Earlier";
   else {
     const bot = names.bot(source.botId) ?? "A removed bot";

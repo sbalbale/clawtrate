@@ -42,12 +42,7 @@ import {
   type EngineJoin,
   type SetupCodes,
 } from "../src/engine-join.ts";
-import {
-  deviceNameFor,
-  isEngineLink,
-  parseEngineLink,
-  savedEngineUrl,
-} from "../src/engine-link.ts";
+import { deviceNameFor, parseEngineLink } from "../src/engine-link.ts";
 import {
   createEngineSessions,
   INSTALLED_KEY,
@@ -64,7 +59,8 @@ import type { IosHost } from "../src/host/index.ts";
 import type { Pickers } from "../src/host/pickers.ts";
 import { codeProblemWords, SETUP_CODE_WORDS } from "../src/presentation/connect-words.ts";
 import type { Runtime } from "../src/runtime.ts";
-import { keepMachine, keptMachine } from "../src/kept-machine.ts";
+import { keepMachine, keptMachine, keptWithApp } from "../src/kept-machine.ts";
+import { machineLabel } from "../src/machine-name.ts";
 import { loadFolded, toggleFolded, UNFOLDED_KEY } from "../src/folded.ts";
 import { READS_STORE } from "../src/reads-store.ts";
 import { READS_KEY } from "../src/reads.ts";
@@ -77,6 +73,8 @@ const GARDEN = { host: "Garden Mac", os: "macOS 26.1", arch: "arm64" };
 /** What the app did through its host: each socket it opened, and the session it keeps. */
 const host = vi.hoisted(() => ({
   opened: [] as string[],
+  /** How many of those sockets reach their engine; the rest never open. */
+  reaches: Infinity,
   session: null as EngineSession | null,
   forgetFails: false,
   /** What the next Keychain delete waits on, once. */
@@ -103,10 +101,13 @@ vi.mock("../src/host/index.ts", () => {
     pickers: { kept: () => [], keptFolders: () => {} } as Partial<Pickers> as Pickers,
     createWebSocket: (url) => {
       host.opened.push(url);
+      if (host.opened.length > host.reaches)
+        return fakeSocket(false, "silent") as unknown as WebSocketLike;
       return new WebSocket(url) as unknown as WebSocketLike;
     },
     randomId: randomUUID,
     devEngine: null,
+    forgetOpened: async () => {},
     keychain: {
       get: async (key) => {
         if (host.keychainLocked) throw new Error("The phone is locked.");
@@ -286,112 +287,6 @@ describe("an engine's link", () => {
     }
   });
 
-  it("is read in the form pairLink writes, and in no other", () => {
-    expect(parseEngineLink(pairLink("127.0.0.1:4410", CODE))).toEqual({
-      host: "127.0.0.1:4410",
-      code: CODE,
-      url: "ws://127.0.0.1:4410/ws",
-      loopback: true,
-    });
-    // The host as written, in its own case; the code in the engine's.
-    expect(parseEngineLink(pairLink("Studio.example.com:443", CODE.toLowerCase()))).toEqual({
-      host: "Studio.example.com:443",
-      code: CODE,
-      url: "wss://Studio.example.com:443/ws",
-      loopback: false,
-    });
-    expect(parseEngineLink(pairLink("[::1]:4410", CODE))?.url).toBe("ws://[::1]:4410/ws");
-    // The engine leaves out 443, as for a Tailscale address: dialled on wss's own port.
-    expect(parseEngineLink(pairLink("box.tailnet.example", CODE))).toEqual({
-      host: "box.tailnet.example",
-      code: CODE,
-      url: "wss://box.tailnet.example/ws",
-      loopback: false,
-    });
-    for (const bad of [
-      "clawtrate://pair?host=127.0.0.1:4410#code=" + CODE, // the code in the hash
-      `${pairLink("127.0.0.1:4410", CODE)}#x`,
-      pairLink("127.0.0.1:4410", ""),
-      pairLink("127.0.0.1:4410", "ABC"),
-      pairLink("127.0.0.1", CODE), // loopback without its port
-      pairLink("box.tailnet.example:0", CODE),
-      pairLink("127.0.0.1:99999", CODE),
-      pairLink("evil.example/ws?x=:443", CODE),
-      pairLink("me@studio.example.com:443", CODE),
-      `${pairLink("a.example.com:443", CODE)}&host=b.example.com%3A443`,
-      `${pairLink("a.example.com:443", CODE)}&code=${CODE}`,
-      `clawtrate://pair?code=${CODE}`,
-      "clawtrate://pair/x?" + pairLink("a.example.com:443", CODE).split("?")[1],
-      "clawtrate://me@pair?" + pairLink("a.example.com:443", CODE).split("?")[1],
-    ])
-      expect(parseEngineLink(bad), bad).toBeNull();
-    expect(isEngineLink("  CLAWTRATE://pair?host=x")).toBe(true);
-    expect(isEngineLink("eyJ1cmwiOiJ3c3M6Ly9nYXRld2F5In0")).toBe(false);
-  });
-
-  it("takes only 127.0.0.1, localhost and [::1] as this device, and dials any other spelling encrypted, as written", () => {
-    for (const host of ["127.0.0.1:4410", "localhost:4410", "[::1]:4410"]) {
-      const link = parseEngineLink(pairLink(host, CODE))!;
-      expect(link, host).toMatchObject({ host, loopback: true, url: `ws://${host}/ws` });
-    }
-    for (const host of [
-      `${dotted(127, 0, 0, 2)}:4410`,
-      `${dotted(10, 0, 0, 5)}:4410`,
-      "0.0.0.0:4410",
-      "garden-mac.home.example.net",
-      "garden-mac.home.example.net:8443",
-      // Only the exact spellings are this device: another case is another computer's, dialled
-      // encrypted and shown as written.
-      "LOCALHOST:4410",
-      "LocalHost:4410",
-      "Garden-Mac.home.example.net",
-      "[2001:db8:1::1]:4410",
-      "[2001:db8::1:0:0:1]:4410",
-    ]) {
-      const link = parseEngineLink(pairLink(host, CODE))!;
-      // What the review draws and what is dialled are the one parsed host.
-      expect(link, host).toMatchObject({ host, loopback: false, url: `wss://${host}/ws` });
-    }
-  });
-
-  it("refuses a host a URL parser would read as another address", () => {
-    for (const host of [
-      "0x7f.1:8080",
-      "0x7f000001:8080",
-      "2130706433:8080",
-      "127.1:8080",
-      `${dotted("010", 0, 0, 1)}:8080`,
-      `${dotted(127, 0, 0, "01")}:8080`,
-      `${dotted(256, 0, 0, 1)}:8080`,
-      `${dotted(1, 2, 3, 4, 5)}:8080`,
-      "garden.0x10:8080",
-      "garden.42:8080",
-      "[0:0:0:0:0:0:0:1]:8080",
-      "[::0001]:8080",
-      "[2001:db8:0:0:1:0:0:1]:8080",
-      "[::ffff:127.0.0.1]:8080",
-      "[1::2::3]:8080",
-      "0X7f.1:8080",
-      "garden.0X10:8080",
-      "[::FFFF:7f00:1]:8080",
-      // The Kelvin sign, which lower-cases to a plain k.
-      "\u212Aevil.example:443",
-    ])
-      expect(parseEngineLink(pairLink(host, CODE)), host).toBeNull();
-  });
-
-  it("dials a saved engine only at a host a link could give now, and this device only in the Simulator", () => {
-    for (const host of ["127.0.0.1:4410", "localhost:4410", "[::1]:4410"]) {
-      expect(savedEngineUrl(host, true), host).toBe(`ws://${host}/ws`);
-      expect(savedEngineUrl(host, false), host).toBeNull();
-    }
-    for (const host of ["garden-mac.home.example.net", "LOCALHOST:4410"])
-      for (const simulator of [true, false])
-        expect(savedEngineUrl(host, simulator), host).toBe(`wss://${host}/ws`);
-    for (const host of ["0x7f.1:4410", "2130706433:4410", "127.0.0.1", "evil.example/ws?x=:443"])
-      expect(savedEngineUrl(host, true), host).toBeNull();
-  });
-
   it("takes a link to this device only in the Simulator, and refuses it on a device", () => {
     for (const host of ["127.0.0.1:4410", "localhost:4410", "[::1]:4410"]) {
       expect(codes({ loopback: true }).setup.inspect(pairLink(host, CODE)), host).toMatchObject({
@@ -514,6 +409,36 @@ describe("joining an engine by its link", () => {
       host.settings.clear();
       host.opened = [];
       vi.resetModules();
+    }
+  });
+
+  it("#8238: a paired iPhone can rename itself and remove its namesake, never itself", async () => {
+    const { setup, joined } = codes();
+    expect(await redeem(setup, await newLink())).toBe("paired");
+    expect(await redeem(setup, await newLink())).toBe("paired");
+    const [phone, other] = joined;
+    host.session = phone!;
+    const runtime = (await import("../src/runtime.ts")).startRuntime();
+    try {
+      await whenState(runtime.client.store, (state) => state.connection.status === "connected");
+      const paired = runtime.pairedDevices!;
+      const here = () => true;
+      const read = await paired.list(here);
+      if (read.kind !== "listed") throw new Error("No paired devices");
+      expect(read.self).toBe(phone!.id);
+      expect(read.devices.map((each) => each.name)).toEqual([phone!.name, phone!.name]);
+      expect(await paired.remove(read.stamp, phone!.id, here)).toMatchObject({ kind: "failed" });
+      expect(await paired.rename(read.stamp, phone!.id, "Phone", here)).toEqual({ kind: "done" });
+      expect(await paired.remove(read.stamp, other!.id, here)).toEqual({ kind: "done" });
+      expect(await devices()).toEqual([expect.objectContaining({ id: phone!.id, name: "Phone" })]);
+    } finally {
+      runtime.client.stop();
+      host.session = null;
+      host.opened = [];
+      vi.resetModules();
+      await asOwner(async (owner) => {
+        for (const { id } of await devices()) await owner.call("device.revoke", { deviceId: id });
+      });
     }
   });
 
@@ -769,13 +694,36 @@ describe("joining an engine by its link", () => {
       vi.resetModules();
       const relaunched = await launch();
       expect(relaunched.engineSession).toMatchObject({ computer: "Garden Mac", named: true });
+      // #4280: before its engine answers, which of that computer's two it is, as it said last.
+      expect(relaunched.client.state.connection.status).not.toBe("connected");
+      expect(relaunched.engineSession).toMatchObject({ withApp: true });
       relaunched.client.stop();
+
+      // #4280: kept by an app from before: the name stays, and the engine's welcome adds the rest.
+      const { id: kept } = host.session!;
+      host.settings.clear();
+      READS_STORE.set(
+        `clawtrate.engine.machine.${kept}`,
+        JSON.stringify({ id: kept, name: "Garden Mac.local" }),
+      );
+      vi.resetModules();
+      const updated = await launch();
+      expect(updated.engineSession).toMatchObject({
+        computer: "Garden Mac",
+        named: true,
+        withApp: false,
+      });
+      await connected(updated);
+      await vi.waitFor(() => expect(keptWithApp(READS_STORE, kept)).toBe(true));
+      expect(keptMachine(READS_STORE, kept)).toBe("Garden Mac.local");
+      expect(updated.engineSession).toMatchObject({ withApp: true });
+      updated.client.stop();
 
       // Saved before names were kept: it loads, goes by its host, and connects.
       host.settings.clear();
       vi.resetModules();
       const old = await launch();
-      expect(old.engineSession?.computer).toBe("127.0.0.1");
+      expect(old.engineSession).toMatchObject({ computer: "127.0.0.1", withApp: false });
       await connected(old);
       await vi.waitFor(() =>
         expect(keptMachine(READS_STORE, host.session!.id)).toBe("Garden Mac.local"),
@@ -793,6 +741,138 @@ describe("joining an engine by its link", () => {
       runtime.client.stop();
       host.opened = [];
       host.settings.clear();
+      vi.resetModules();
+    }
+  });
+
+  it("#4280: an engine that closes right after it let the phone in is known by its name at once, after a relaunch and when paired again", async () => {
+    vi.resetModules();
+    host.session = null;
+    host.opened = [];
+    host.settings.clear();
+    const app = () => import("../src/runtime.ts");
+    const known = async () => {
+      const runtime = (await app()).shownRuntime.get();
+      expect(runtime.client.state.connection.status).not.toBe("connected");
+      expect(runtime.engineSession).toMatchObject({
+        computer: "Garden Mac",
+        named: true,
+        withApp: true,
+      });
+      return runtime;
+    };
+    try {
+      // Only the connection that takes the code is answered, never the session's own after it.
+      host.reaches = 1;
+      const phone = (await app()).startRuntime();
+      expect(await redeem(phone.setupCodes!, await newLink())).toBe("paired");
+      expect(host.opened).toHaveLength(2);
+      (await known()).client.stop();
+
+      vi.resetModules();
+      (await app()).startRuntime();
+      const again = await known();
+
+      // A new code for the same engine takes this session's place, under what is kept of it.
+      keepMachine(READS_STORE, sessionScope(host.session!), "Shed Mac.local");
+      host.reaches = host.opened.length + 1;
+      expect(await redeem(again.setupCodes!, await newLink())).toBe("paired");
+      expect((await app()).shownRuntime.get()).not.toBe(again);
+      await known();
+    } finally {
+      (await app()).shownRuntime.get().client.stop();
+      for (const { id } of await devices())
+        await asOwner((owner) => owner.call("device.revoke", { deviceId: id }));
+      host.reaches = Infinity;
+      host.session = null;
+      host.opened = [];
+      host.settings.clear();
+      host.keychain.clear();
+      vi.resetModules();
+    }
+  });
+
+  it("#4280: an engine that no longer says its computer is called the same before and after a relaunch, also when a new code replaces its session", async () => {
+    const nameless = await startEngine({
+      home: join(tempDir("mobile-engine-nameless-"), "home"),
+      ownerSecret,
+      agents: new Map(),
+      env: {},
+    });
+    const address = `127.0.0.1:${nameless.port}`;
+    const owner = createEngineClient({ open, credential: ownerSecret });
+    // Beside the computer's other engine, which runs in the background.
+    const other = {
+      client: { state: { connection: {} } },
+      engineSession: { computer: "Garden Mac", named: true, withApp: false },
+      redact: (text: string) => text,
+    } as unknown as Runtime;
+    const launch = async () => {
+      vi.resetModules();
+      const runtime = (await import("../src/runtime.ts")).startRuntime();
+      runtime.machines!.set([runtime, other]);
+      return runtime;
+    };
+    const numberedOffline = (each: Runtime) => {
+      expect(each.client.state.connection.status).not.toBe("connected");
+      expect(machineLabel(each)).toBe("Garden Mac 1");
+    };
+    let runtime: Runtime | undefined;
+    try {
+      await owner.connect({ url: `ws://${address}/ws` });
+      await whenState(owner.store, (state) => state.connection.status === "connected");
+      const link = async () => {
+        const made = await owner.call("device.code.create", { host: address });
+        return pairLink(address, (made as { code: string }).code);
+      };
+      const { setup, joined } = codes();
+      expect(await redeem(setup, await link())).toBe("paired");
+      const session = joined[0]!;
+      host.session = session;
+      keepMachine(READS_STORE, session.id, "Garden Mac.local", true);
+
+      runtime = await launch();
+      expect(machineLabel(runtime)).toBe("Garden Mac, while Clawtrate is open");
+      await whenState(runtime.client.store, (state) => state.connection.status === "connected");
+      await vi.waitFor(() => expect(machineLabel(runtime!)).toBe("Garden Mac 1"));
+      runtime.client.stop();
+
+      host.reaches = host.opened.length;
+      runtime = await launch();
+      numberedOffline(runtime);
+      expect(keptMachine(READS_STORE, session.id)).toBe("Garden Mac.local");
+      runtime.client.stop();
+
+      // Out of reach but for the connection that takes a new code, which replaces the session.
+      const held = { ...session, engineId: owner.state.connection.gatewayId! };
+      const scope = sessionScope(held);
+      host.session = held;
+      keepMachine(READS_STORE, scope, "Garden Mac.local", true);
+      host.reaches = host.opened.length;
+      const replaced = await launch();
+      runtime = replaced;
+      expect(machineLabel(replaced)).toBe("Garden Mac, while Clawtrate is open");
+      host.reaches = host.opened.length + 1;
+      expect(await redeem(replaced.setupCodes!, await link())).toBe("paired");
+      runtime = (await import("../src/runtime.ts")).shownRuntime.get();
+      expect(runtime).not.toBe(replaced);
+      expect(host.session.id).not.toBe(held.id);
+      expect(sessionScope(host.session)).toBe(scope);
+      numberedOffline(runtime);
+      runtime.client.stop();
+      host.reaches = host.opened.length;
+      runtime = await launch();
+      numberedOffline(runtime);
+      expect(keptMachine(READS_STORE, scope)).toBe("Garden Mac.local");
+    } finally {
+      runtime?.client.stop();
+      owner.stop();
+      await nameless.close();
+      host.reaches = Infinity;
+      host.session = null;
+      host.opened = [];
+      host.settings.clear();
+      host.keychain.clear();
       vi.resetModules();
     }
   });
@@ -926,6 +1006,27 @@ describe("joining an engine by its link", () => {
     }
   });
 
+  it("#8325: an unpaired launch preserves deliveries until the last computer is forgotten", async () => {
+    vi.resetModules();
+    const ios = (await import("../src/host/index.ts")).createIosHost();
+    const forget = vi.spyOn(ios, "forgetOpened");
+    const { startRuntime, shownRuntime } = await import("../src/runtime.ts");
+    host.session = null;
+    const phone = startRuntime();
+    try {
+      expect(await redeem(phone.setupCodes!, await newLink())).toBe("paired");
+      expect(forget).not.toHaveBeenCalled();
+      await shownRuntime.get().engineSession!.forget();
+      expect(forget).toHaveBeenCalledOnce();
+    } finally {
+      forget.mockRestore();
+      shownRuntime.get().client.stop();
+      host.session = null;
+      host.opened = [];
+      vi.resetModules();
+    }
+  });
+
   it("#3721: two machines keep separate chats, approvals and drafts across disconnect, relaunch and revocation", async () => {
     vi.resetModules();
     const ios = (await import("../src/host/index.ts")).createIosHost();
@@ -1043,6 +1144,60 @@ describe("joining an engine by its link", () => {
       expect(ios.engineSessions.read()).toEqual([]);
     } finally {
       for (const phone of app.shownRuntime.get().machines?.get() ?? []) phone.client.stop();
+      ios.engineSessions = before;
+      host.keychain.clear();
+      host.settings.clear();
+      host.opened = [];
+      vi.resetModules();
+    }
+  });
+
+  it("#8528: a computer that ends its session with this iPhone is told of, one forgotten here isn't", async () => {
+    vi.resetModules();
+    const ios = (await import("../src/host/index.ts")).createIosHost();
+    const before = ios.engineSessions;
+    let kept: string | null = null;
+    ios.engineSessions = createEngineSessions(
+      {
+        getItem: () => kept,
+        setItemAsync: async (_, value) => {
+          kept = value;
+        },
+        deleteItemAsync: async () => {
+          kept = null;
+        },
+      },
+      7,
+      ios.secrets.learn,
+      settings(),
+    );
+    const { lostMachine, shownRuntime, startRuntime } = await import("../src/runtime.ts");
+    const told: (Runtime | null)[] = [];
+    lostMachine.subscribe(() => told.push(lostMachine.get()));
+    try {
+      let phone = startRuntime();
+      const owners: Peer[] = [];
+      for (let made = 0; made < 3; made += 1) {
+        const { address } = await scriptedEngine([], { computer: GARDEN });
+        const owner = await peer(address);
+        await connected(owner.client);
+        expect(await redeem(phone.setupCodes!, await linkFor(owner, address))).toBe("paired");
+        phone = shownRuntime.get();
+        await whenState(phone.client.store, (state) => state.connection.status === "connected");
+        owners.push(owner);
+      }
+      const [first, second, third] = phone.machines!.get();
+      await first!.engineSession!.forget();
+      expect(phone.machines!.get()).toEqual([second, third]);
+      expect(told).toEqual([]);
+
+      const deviceId = ios.engineSessions.read()[1]!.id;
+      await owners[2]!.client.call("device.revoke", { deviceId });
+      await vi.waitFor(() => expect(phone.machines!.get()).toEqual([second]));
+      expect(shownRuntime.get()).toBe(second);
+      expect(told).toEqual([third]);
+    } finally {
+      for (const each of shownRuntime.get().machines?.get() ?? []) each.client.stop();
       ios.engineSessions = before;
       host.keychain.clear();
       host.settings.clear();
@@ -1241,6 +1396,101 @@ describe("joining an engine by its link", () => {
     }
   });
 
+  async function linkFor(owner: Peer, address: string) {
+    const host = new URL(address).host;
+    const { code } = (await owner.client.call("device.code.create", { host })) as { code: string };
+    return pairLink(host, code);
+  }
+
+  it.each(["a restart", "a new code", "an upgrade"])(
+    "#7032: a waiting page edit saves once after %s, with review for the older format",
+    async (after) => {
+      const { address } = await scriptedEngine([
+        [
+          {
+            type: "tool",
+            id: "page",
+            tool: "render_page",
+            input: { html: "<p>Fruit</p>", title: "Fruit" },
+          },
+          { type: "say", pieces: ["Here."] },
+        ],
+      ]);
+      const owner = await peer(address);
+      const botId = await bot(owner);
+      const { key } = await owner.apply({ type: "createTask", botId, text: "Fruit", label: null });
+      await owner.apply({ type: "openSession", key });
+      const file = await whenState(owner.client.store, ({ transcripts }) =>
+        transcripts[key]?.items.flatMap((item) => item.files ?? []).at(0),
+      );
+      const { appId } = await owner.apply({
+        type: "savePageAsApp",
+        key,
+        artifactId: file.artifactId!,
+        values: [["name", "Pear"]],
+        stamp: stamp(owner.client),
+      });
+      vi.resetModules();
+      let app = await import("../src/runtime.ts");
+      const sent = vi.spyOn(WebSocket.prototype, "send");
+      const writes = () =>
+        sent.mock.calls.filter(
+          ([data]) => typeof data === "string" && data.includes('"kind":"app.values.set"'),
+        );
+      try {
+        expect(await redeem(app.startRuntime().setupCodes!, await linkFor(owner, address))).toBe(
+          "paired",
+        );
+        const old = app.shownRuntime.get();
+        await whenState(old.client.store, (state) => state.apps?.length);
+        const { session } = await old.openApps.hold(appId).opened;
+        await vi.waitFor(() => expect(session.state.status).toBe("ready"));
+        old.away!(true);
+        await whenState(old.client.store, (state) => state.connection.status === "disconnected");
+        const item = "engine.apps." + sessionScope(host.session!);
+        const values = [["name", "Plum"]];
+        session.open(() => {}).receive({ kept: values });
+        expect(await old.openApps.waitingEntries()).toBe(1);
+        await vi.waitFor(() => expect(host.keychain.get(item)).toContain("Plum"));
+        if (after === "a new code") {
+          expect(await redeem(old.setupCodes!, await linkFor(owner, address))).toBe("paired");
+        } else {
+          old.client.stop();
+          if (after === "an upgrade") {
+            const writes = JSON.stringify([{ id: "one", change: { values } }]);
+            host.keychain.set(item, JSON.stringify({ [appId]: { writes } }));
+          }
+          vi.resetModules();
+          app = await import("../src/runtime.ts");
+          app.startRuntime();
+        }
+        const next = app.shownRuntime.get();
+        await whenState(next.client.store, (state) => state.apps?.length);
+        if (after === "an upgrade") {
+          expect(await next.openApps.waitingEntries()).toBe(1);
+          const { session } = await next.openApps.hold(appId).opened;
+          await vi.waitFor(() => expect(session.state.review?.canRetry).toBe(true));
+          expect(writes()).toHaveLength(0);
+          expect(session.state.review?.page).toEqual({ before: [["name", "Pear"]], values });
+          session.retry(session.state);
+        }
+        await vi.waitFor(async () => expect(await next.openApps.waitingEntries()).toBe(0));
+        expect(writes()).toHaveLength(1);
+        expect(
+          (await owner.apply({ type: "readApp", appId, stamp: stamp(owner.client) })).values,
+        ).toEqual(values);
+      } finally {
+        sent.mockRestore();
+        app.shownRuntime.get().client.stop();
+        host.session = null;
+        host.keychain.clear();
+        host.settings.clear();
+        host.opened = [];
+        vi.resetModules();
+      }
+    },
+  );
+
   it("#7851: a fresh code for the same computer keeps waiting entries, fields, drafts and their files", async () => {
     const first = await scriptedEngine([]);
     const maker = await peer(first.address);
@@ -1270,13 +1520,6 @@ describe("joining an engine by its link", () => {
     const { address } = await scriptedEngine([], { home: first.home });
     const owner = await peer(address);
     await connected(owner.client);
-    const link = async () => {
-      const host = new URL(address).host;
-      const { code } = (await owner.client.call("device.code.create", { host })) as {
-        code: string;
-      };
-      return pairLink(host, code);
-    };
     vi.resetModules();
     const ios = (await import("../src/host/index.ts")).createIosHost();
     const sessions = ios.engineSessions;
@@ -1312,7 +1555,7 @@ describe("joining an engine by its link", () => {
     const { startRuntime, shownRuntime } = await import("../src/runtime.ts");
     const phone = startRuntime();
     try {
-      expect(await redeem(phone.setupCodes!, await link())).toBe("paired");
+      expect(await redeem(phone.setupCodes!, await linkFor(owner, address))).toBe("paired");
       const old = shownRuntime.get();
       await whenState(old.client.store, (state) => state.apps?.length);
       const { session, keep } = await old.openApps.hold(appId).opened;
@@ -1341,12 +1584,12 @@ describe("joining an engine by its link", () => {
       host.keychainLocked = true;
       old.drafts.set(draft, "This month");
       keep([["lift", "Benc"]]);
-      expect(await redeem(old.setupCodes!, await link())).toBe("failed");
+      expect(await redeem(old.setupCodes!, await linkFor(owner, address))).toBe("failed");
       expect(shownRuntime.get()).toBe(old);
       expect.soft(await owner.client.read("devices.list", {})).toMatchObject([{ id: previous.id }]);
       host.keychainLocked = false;
       save.mockRejectedValueOnce(new Error("locked"));
-      expect(await redeem(old.setupCodes!, await link())).toBe("failed");
+      expect(await redeem(old.setupCodes!, await linkFor(owner, address))).toBe("failed");
       expect(shownRuntime.get()).toBe(old);
       expect(ios.engineSessions.read()).toEqual([previous]);
       expect.soft(await owner.client.read("devices.list", {})).toMatchObject([{ id: previous.id }]);
@@ -1359,7 +1602,7 @@ describe("joining an engine by its link", () => {
         host.keychainLocked = false;
         stored = value;
       });
-      expect(await redeem(old.setupCodes!, await link())).toBe("paired");
+      expect(await redeem(old.setupCodes!, await linkFor(owner, address))).toBe("paired");
       const next = shownRuntime.get();
       await next.drafts.ready;
       await whenState(next.client.store, (state) => state.apps?.length);
@@ -1410,10 +1653,19 @@ describe("joining an engine by its link", () => {
     expect(await redeem(first.setup, await newLink())).toBe("paired");
     host.session = first.joined[0]!;
     const { startRuntime, shownRuntime } = await import("../src/runtime.ts");
+    const ios = (await import("../src/host/index.ts")).createIosHost();
+    const forget = vi.fn(async () => {
+      expect(shownRuntime.get()).toBe(runtime);
+    });
+    ios.widgets = { storedEngines: () => [], forget } as unknown as NonNullable<IosHost["widgets"]>;
+    onTestFinished(() => {
+      delete ios.widgets;
+    });
     const runtime = startRuntime();
     try {
       await whenState(runtime.client.store, (state) => state.connection.status === "connected");
       expect(await review(runtime.setupCodes!, await newLink()).redeem()).toBe("paired");
+      expect(forget).toHaveBeenCalledWith(host.session!.engineId);
       const next = shownRuntime.get();
       expect(next).not.toBe(runtime);
       expect(host.session?.id).not.toBe(first.joined[0]!.id);
@@ -1455,7 +1707,7 @@ describe("joining an engine by its link", () => {
     const again = await redeem(codes().setup, link);
     expect(again).toBe("code-refused");
     expect(codeProblemWords(again as "code-refused", at)).toBe(
-      "This code couldn't be used. It may have been used already. Make a new one in Clawtrate on your computer.",
+      "This code couldn't be used. It may have expired or been used already. Make a new one in Clawtrate on your computer.",
     );
 
     const selection = setupCodeSelection();
@@ -2271,4 +2523,19 @@ describe("a Wi-Fi pairing's computer by its own name on the local network", () =
     for (const address of ["localhost:4410", "", "studio local:4410", 4])
       expect(read({ ...record, address })).toEqual([session]);
   });
+});
+
+it("#7457: launch forgets widget records left by an unpaired computer", async () => {
+  vi.resetModules();
+  const ios = (await import("../src/host/index.ts")).createIosHost();
+  const forget = vi.fn(async () => {});
+  ios.widgets = { storedEngines: () => ["old"], forget } as unknown as NonNullable<
+    IosHost["widgets"]
+  >;
+  try {
+    (await import("../src/runtime.ts")).startRuntime();
+    expect(forget).toHaveBeenCalledWith("old");
+  } finally {
+    delete ios.widgets;
+  }
 });

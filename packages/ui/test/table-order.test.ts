@@ -118,6 +118,100 @@ describe("F-631: sorting by a column", () => {
   });
 });
 
+describe("#8915: sorting amounts as a sheet shows them", () => {
+  const sorted = (cells: string[]) =>
+    sortRows(
+      cells.map((cell) => [cell]),
+      { column: 0, direction: "descending" },
+    ).flat();
+
+  it("#8915: a column of amounts sorts by amount, not by the digits before a comma", () => {
+    expect(sorted(["1,234", "950", "12,000", "", "-3,100"])).toEqual([
+      "12,000",
+      "1,234",
+      "950",
+      "-3,100",
+      "",
+    ]);
+    expect(sorted(["$950.00", "$(1,234.50)", "$12,000.00", "$-", "-$20.00", "$1,234.50"])).toEqual([
+      "$12,000.00",
+      "$1,234.50",
+      "$950.00",
+      "$-",
+      "-$20.00",
+      "$(1,234.50)",
+    ]);
+    expect(sorted(["1.25%", "10%", "1.5%", "(3.00%)"])).toEqual([
+      "10%",
+      "1.5%",
+      "1.25%",
+      "(3.00%)",
+    ]);
+    expect(sorted(["950.00 USD", "1,234.00 USD"])).toEqual(["1,234.00 USD", "950.00 USD"]);
+    expect(sorted(["950.00 €", "1,234.00 €"])).toEqual(["1,234.00 €", "950.00 €"]);
+  });
+
+  it("#8915: amounts in different units, dates, versions and ranges stay text", () => {
+    for (const cells of [
+      ["$5", "€4"],
+      ["10%", "0.3"],
+      ["9 MB", "1 GB"],
+      ["2026-11-30", "2026-12-01"],
+      ["1.2.3", "1.10.0"],
+      ["1-5", "6-10"],
+      ["(5", "6"],
+      ["-", ""],
+    ])
+      expect(
+        isNumberColumn(
+          cells.map((cell) => [cell]),
+          0,
+        ),
+        cells.join(),
+      ).toBe(false);
+  });
+});
+
+describe("#9013: numbers with a decimal comma", () => {
+  const column = (cells: string[]) => cells.map((cell) => [cell]);
+  const sorted = (cells: string[]) =>
+    sortRows(column(cells), { column: 0, direction: "descending" }).flat();
+
+  it("#9013: a column written with decimal commas sorts by amount", () => {
+    expect(sorted(["9,5", "12,25", "", "-3,1"])).toEqual(["12,25", "9,5", "-3,1", ""]);
+    expect(sorted(["950,00 €", "1.234,50 €", "12.000,00 €"])).toEqual([
+      "12.000,00 €",
+      "1.234,50 €",
+      "950,00 €",
+    ]);
+    // A point between thousands is one all down the column, also where a cell has no comma.
+    expect(sorted(["1.500", "2,5", "900"])).toEqual(["1.500", "900", "2,5"]);
+    expect(sorted(["950,00", "1 234,50", "12\u202f000,00"])).toEqual([
+      "12\u202f000,00",
+      "1 234,50",
+      "950,00",
+    ]);
+  });
+
+  it("#9013: a filter keeps the column's own reading, and dates and mixed forms stay text", () => {
+    const all = column(["1.500", "900", "2,5"]);
+    const shown = all.slice(0, 2);
+    expect(sortRows(shown, { column: 0, direction: "descending" }, all).flat()).toEqual([
+      "1.500",
+      "900",
+    ]);
+    expect(sorted(["1,234", "950"])).toEqual(["1,234", "950"]);
+    for (const cells of [
+      ["31.12.2026", "1.1.2027"],
+      ["1.2.3", "1,5"],
+      ["1,5", "2.25"],
+      ["1,5 €", "2,5 $"],
+      ["1,5", "1 2345"],
+    ])
+      expect(isNumberColumn(column(cells), 0), cells.join()).toBe(false);
+  });
+});
+
 describe("F-631: sorting long whole numbers", () => {
   it("F-631: whole numbers too long to hold apart as numbers still sort exactly, both ways", () => {
     const big = [["9007199254740993"], ["9007199254740992"], ["+9007199254740994"], ["-1"]];

@@ -4,6 +4,7 @@
 // docs/research/grok-bot-flows.md §5.6. Every function here is pure apart from
 // the raw table, which keeps the exact gateway payloads off the state snapshots.
 
+import { widgetCall } from "./widgets.ts";
 import type {
   ApprovalAccess,
   ApprovalCard,
@@ -86,6 +87,24 @@ export const TERMINAL_RUN_STATES: readonly RunState[] = [
 
 export function isTerminal(state: RunState): boolean {
   return TERMINAL_RUN_STATES.includes(state);
+}
+
+export function widgetsByRun(runs: Run[]): Map<string, string[]> {
+  const placed = new Set<string>();
+  const byRun = new Map<string, string[]>();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]!;
+    if (!isTerminal(run.state)) continue;
+    for (const { engineTool, engineTitle, status } of run.steps) {
+      if (engineTool !== "make_widget" && engineTool !== "update_widget") continue;
+      if (status !== "done" || !engineTitle) continue;
+      const { id } = widgetCall(engineTitle);
+      if (!id || placed.has(id)) continue;
+      placed.add(id);
+      byRun.set(run.id, [...(byRun.get(run.id) ?? []), id]);
+    }
+  }
+  return byRun;
 }
 
 /** A run that is doing or about to do work: running, waiting or stopping. */
@@ -250,10 +269,11 @@ export type Step = {
     files?: MessageFile[];
     /**
      * `waiting` while the call runs; `refused` when the engine sent the message to no bot. Once the
-     * bot was given it: its run `failed` or was `stopped`, or the call failed (`timed-out`) or was
-     * ended with its run (`cut-off`) before a reply came. Absent once it is sent with no more said.
+     * bot was given it: its run `failed`, was `stopped` or finished with nothing said (`no-reply`),
+     * or the call failed (`timed-out`) or was ended with its run (`cut-off`) before a reply came.
+     * Absent once it is sent with no more said.
      */
-    outcome?: "waiting" | "refused" | "failed" | "stopped" | "timed-out" | "cut-off";
+    outcome?: "waiting" | "refused" | "failed" | "stopped" | "no-reply" | "timed-out" | "cut-off";
     /** With `refused`, for its files: why, as the person reads it. The call's result is the bot's. */
     refusal?: string;
     /**
@@ -473,7 +493,8 @@ export type RunError = {
   /**
    * On the engine, for an `auth-required` run: the model choice the agent said needs signing in.
    * It is about that choice alone; no subscription is signed out by it. For a `model-refused` run:
-   * the model the run asked its agent for, by the agent's id for it.
+   * the model the run asked its agent for, by the agent's id for it. For a `usage-limit` run,
+   * the weekly window when the engine confirmed a single model family reached its limit.
    */
   choice?: string;
   /** On the engine, for an `other` run: a rule of the bot's that its agent can't be held to stopped it. */
@@ -675,10 +696,19 @@ export type Run = {
   stopError: string | null;
   /** With `stopError`: when it came. A person dismisses that one, never the next in the same words. */
   stopErrorAt?: number;
-  /** With `stopError`: no answer came to that Stop, so the run may be stopped all the same. */
+  /** With `stopError`: no answer came to that Stop, or it isn't saved: the run may be stopped or not. */
   stopUnconfirmed?: true;
   /** On the engine: the run's message went again, from any device, and that one is in its task. */
   sentAgain?: true;
+  /** On the engine: stopped before its message was given to the bot's program, as the record says. */
+  notGiven?: true;
+  /**
+   * On the engine: how many of the person's messages Try again sends, when more than one. 0: maybe
+   * more than one, as those after it aren't all loaded.
+   */
+  sendsAgain?: number;
+  /** The other computer the failed run ran on, even when its error doesn't name one. */
+  failedOn?: string;
   /** Highest per-run `agent` event seq seen, for gap detection. */
   lastSeq: number | null;
   /** The terminal lifecycle or chat event's structured fields, when it carried any. */
@@ -857,8 +887,9 @@ export type Run = {
    */
   turnLimit?: number;
   /**
-   * The gateway is retrying the model request by itself (`run_status` `retrying`): which attempt
-   * of how many, and why (`rate_limit`, …). Absent once the model answers again (F-082).
+   * The bot's program is retrying the model request by itself (`task.trying-again`, or a gateway's
+   * `run_status` `retrying`): which attempt of how many, and why (`rate_limit`, …). Absent once the
+   * model answers again (F-082).
    */
   retry?: { attempt: number; of: number; reason: string | null };
   /** Paths of fields cut to their bound; a cut `text` is not extended by later deltas. */
@@ -4229,9 +4260,15 @@ function gatewayAuthored(message: RawRecord): boolean {
 export const UNCONFIRMED_ERROR =
   "The gateway accepted this message, but its history does not show it. It may not have been delivered.";
 
-/** On a message the gateway says was stopped before it ran (#1299): Not sent, to send again or not. */
-export const STOPPED_BEFORE_IT_REACHED =
-  "Stopped before it reached the bot. Send it again if you still want it.";
+/** Of a message stopped before the bot had it: alone where the person can't send it again. */
+export const NEVER_REACHED = "Stopped before it reached the bot.";
+/** After `NEVER_REACHED`, where they can. */
+export const SEND_IT_AGAIN = "Send it again if you still want it.";
+/**
+ * On a message the gateway says was stopped before it ran (#1299): Not sent, to send again or not.
+ * On the engine, on a run stopped before its message was given (`Run.notGiven`).
+ */
+export const STOPPED_BEFORE_IT_REACHED = `${NEVER_REACHED} ${SEND_IT_AGAIN}`;
 
 /** Shown on a message no answer came for and history does not hold. */
 export const UNKNOWN_ERROR =

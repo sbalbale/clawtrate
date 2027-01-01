@@ -140,7 +140,8 @@ export const AGENT_LOGOS: Readonly<Record<AgentLogoKey, AgentLogo>> = {
   },
   antigravity: {
     viewBox: "0 0 207 207",
-    // Google gives it in near-black and in white.
+    // Google gives it in near-black and in white, and names no other colour: `agent-logo.css` draws
+    // it in the one that fits the theme, not in the theme's text colour.
     oneColour: true,
     shapes: [
       {

@@ -4,6 +4,7 @@ import {
   mentionRows,
   computerOn,
   isPersonsOwn,
+  isDrawnPictureSize,
   isSpeechService,
   isStopNow,
   jsonTextLength,
@@ -11,6 +12,7 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_MENU_QUERY_CHARS,
   MAX_MENU_ROWS,
+  menuRowsOf,
   MAX_SHOWN,
   parseThreadLinkMarkdown,
   UNTITLED_THREAD,
@@ -32,13 +34,15 @@ import {
   refusedTaskId,
   refusedWeekLimit,
   takenBackSend,
+  trimTyped,
   unansweredSend,
   unsureSend,
   type AttachmentInfo,
   type BridgeResultByType,
+  type ClawtrateBridge,
   type LinkedThread,
-  type ThreadLink,
   type Bot,
+  type ClawtrateState,
   type MenuRow,
   type MeantFor,
   type OutgoingMessage,
@@ -67,16 +71,28 @@ import {
   type ReactNode,
 } from "react";
 import { useBridge, useClawtrateSelector, useClawtrateState } from "./bridge.tsx";
-import { requireKeptEdit } from "./edit-waiting.ts";
+import { NO_ROOM_TO_SETTLE, requireKeptEdit } from "./edit-waiting.ts";
+import {
+  beginEdit,
+  draftBelow,
+  editing,
+  endEdit,
+  onEditing,
+  openedEdit,
+  underEdit,
+} from "./editing.ts";
 import { Avatar } from "./Avatar.tsx";
 import { readDraftChips, writeDraftChips } from "./draft-chips.ts";
 import { useAnswerMask } from "./answer-mask.tsx";
+import { DraftReturn } from "./draft-return.ts";
 import { useDraftsFull } from "./draft-copy.ts";
+import { arrivedAt, draftHome } from "./draft-home.ts";
 import { NextRun } from "./NextRun.tsx";
 import {
   givenBack,
   HAND_TO_WORDS,
   handToOf,
+  keptHandTo,
   readDraftHandTo,
   sentHere,
   writeDraftHandTo,
@@ -88,6 +104,7 @@ import { checkDictated, endWhy, moveWhy, onWhy, sayWhy, whyBack, type Why } from
 import { Glyph } from "./cards/parts.tsx";
 import { answersOf, typedDraft } from "./cards/question-draft.ts";
 import { pressQuestion } from "./cards/question-press.ts";
+import { STILL_MS } from "./cards/still.ts";
 import {
   earlierWords,
   isMixed,
@@ -107,39 +124,41 @@ import {
   type Written,
 } from "./secret-draft.ts";
 import { toldApartFiles } from "./same-name-files.ts";
-import { shownStamp } from "./stamp.ts";
+import { sameShown, screenStamp, shownStamp, type ShownStamp } from "./stamp.ts";
+import { collectPieces } from "./reduced-picture.ts";
+import { collectBytes } from "./work/content.ts";
 import {
+  carry,
   draftAnew,
   draftArrived,
+  draftChoices,
+  drawnNoMore,
   isSecretDraft,
   keepHere,
   keptAfterAll,
   keptDraft,
+  keptEntry,
   letGoTyped,
   showsWords,
   markArrived,
+  finishMove,
   moveKept,
   needsRecipient,
+  keptNeedsRecipient,
+  typedHere,
   readDraft,
   readDraftApp,
   returnDraftApp,
+  takeOver,
   writeDraftApp,
+  onCarried,
   onUnkept,
   unkeptDrafts,
   writeEntry,
 } from "./kept-drafts.ts";
 import { asPressed, cameBack, inOrder } from "./came-back.ts";
 import { pastedFrom } from "./pasted.ts";
-import {
-  awayLine,
-  dismissedLinks,
-  dismissLinks,
-  keepDismissed,
-  LINK_OFFER,
-  linksAway,
-  linksIn,
-  onlyLink,
-} from "./pasted-links.ts";
+import { LINK_OFFER, onlyLink, usePastedLinks } from "./pasted-links.ts";
 import {
   attachedAs,
   heldOf,
@@ -147,16 +166,28 @@ import {
   isHere,
   isOnlyHere,
   keepFiles,
+  keepRefused,
   keepsFilesAway,
+  holdsFile,
   keptFilesOf,
   letGoFiles,
   letGoIds,
   limitPreviews,
+  mayHaveLeft,
+  moveStuck,
   onFilesChanged,
+  onStuckFiles,
+  refusedFilesOf,
+  restoredReading,
   savingFile,
   type Attached,
   storeFilesAgain,
+  stuckFilesOf,
+  sureOfFiles,
+  takesOff,
+  unsureFilesOf,
 } from "./kept-files.ts";
+import { ENGINE_FILES, storedAt } from "./kept-file-lists.ts";
 import {
   addLateFiles,
   attachedOf,
@@ -166,8 +197,11 @@ import {
   type LateFiles,
 } from "./late-files.ts";
 import {
+  alreadyBack,
   askOf,
   keepSend,
+  keepWaiting,
+  keyIn,
   NO_ROOM,
   onKeptSends,
   recoverSends,
@@ -176,6 +210,8 @@ import {
   type Became,
   type KeptSend,
   type KeptSendFile,
+  type MarkReturn,
+  type WaitingSend,
 } from "./kept-sends.ts";
 import { addLinkWords, onLinkWords, takeLinkWords } from "./link-words.ts";
 import {
@@ -183,11 +219,14 @@ import {
   endPrivate,
   filesBack,
   markPrivate,
+  PRIVATE_FILE,
   movePrivate,
+  privateCopies,
   privateSent,
 } from "./private-files.ts";
 import { holdRecording, useWaitingRecording } from "./unsent-here.ts";
 import { attachedSize, DEFAULT_LIMITS, messageRefusal, refusalFor } from "./file-limits.ts";
+import { refusedFilesReason } from "./file-refusals.ts";
 import { atStart } from "./format.ts";
 import {
   ArrowUpIcon,
@@ -212,6 +251,8 @@ import {
 import { DictationBar, DictationNote, setDictatingNow, useSpeechOn } from "./Dictation.tsx";
 import { useSpeechServices } from "./speech-services.ts";
 import {
+  answerPress,
+  beginAnswer,
   boxBegun,
   boxEmptied,
   boxLeft,
@@ -222,6 +263,7 @@ import {
   storeDraftAnswers,
   together,
   useDraftAnswers,
+  wroteAnswers,
 } from "./draft-answers.ts";
 import {
   boxQuestion,
@@ -230,6 +272,7 @@ import {
   folderExplains,
   folderWords,
   openQuestion,
+  ON_ITS_WAY_WORDS,
   mustChoose,
   secretAsked,
   sendName,
@@ -239,16 +282,17 @@ import {
   type SendMode,
 } from "./live.ts";
 import {
-  AnswersNext,
   TEAM_BOX_WORDS,
   teamAtRows,
   teamSendName,
   whoMaySee,
   type OpenChatBox,
-} from "./team-chat/at-team.tsx";
+} from "./team-chat/at-team.ts";
+import "./team-chat/open-chat.css";
 import { AT_MENU_WORDS, ForeignAnswerError, linkableInBatches, shownAt } from "./at-menu.ts";
 import { menuHasKeyboard } from "./window-keys.ts";
-import { Menu, menuInSight, type MenuEntry } from "./Menu.tsx";
+import { Menu, menuInSight } from "./Menu.tsx";
+import { rowsInPlace, type SendRow, type SendRows } from "./send-menu.ts";
 import {
   CHAT_COMMAND_REFUSED,
   chipTag,
@@ -273,15 +317,18 @@ import {
   bringBack,
   heldAgain,
   moveQuotes,
+  quoteCopy,
   onQuotes,
   putQuotesBack,
   quotesAt,
   quotesKeptAt,
+  quotePlaces,
   recalled,
   removeQuote,
   storeQuotes,
   takeQuotes,
   useQuotes,
+  type HeldQuote,
   type QuotePlace,
 } from "./quotes.ts";
 import { OpenTaskContext } from "./cards/context.tsx";
@@ -296,17 +343,20 @@ import {
   pageChip,
   pagedText,
   readingSent,
+  setReadingOff,
   useReadingAsk,
 } from "./work/reading-ask.ts";
 import { ARTIFACT_WORDS } from "./work/artifact.ts";
 import { TEAM_CHAT_WORDS } from "./TeamChat.tsx";
 import { ThreadChipFace, ThreadLinksContext, ThreadStateFace } from "./ThreadLink.tsx";
 import { canFocus } from "./chat-focus.ts";
-import { goneLinksNote, useGoneLinks } from "./gone-links.ts";
-import { linkReach, showLinkBox, toldApart, tooManyLinks } from "./thread-links.ts";
+import { ChatOrigin } from "./chat-origin.ts";
+import { useGoneLinks } from "./gone-links.ts";
+import { goneLinksNote, linkReach, showLinkBox, toldApart, tooManyLinks } from "./thread-links.ts";
 import type { PageRequest } from "./work/InteractivePage.tsx";
 import { WeekLimitRefusal } from "./usage/WeekLimitRefusal.tsx";
 import { namedAfter, sentBy, takesChats } from "./whose.ts";
+import { isMac, shortcutKeys } from "./shortcut-keys.ts";
 import { chatScope } from "./appearance/designer/theme-chat.ts";
 import {
   THEME_ROW,
@@ -315,6 +365,7 @@ import {
   withThemeRow,
 } from "./appearance/designer/theme-command.ts";
 
+export { draftHome } from "./draft-home.ts";
 export { messageRefusal, refusalFor, size } from "./file-limits.ts";
 
 /** How long a touch on Send is held before its menu opens. */
@@ -329,24 +380,19 @@ const linkRefusalOf = (error: unknown) => ({
   state: refusedLinkState(error),
 });
 
+onCarried((from, to) => carry(draftTasks, from, to));
 function readDraftTasks(key: string): string[] {
   return draftTasks.get(key) ?? readDraftList(`clawtrate.draft-tasks.${key}`);
 }
-function writeDraftTasks(key: string, keys: string[]): void {
+export function writeDraftTasks(key: string, keys: string[]): void {
   draftTasks.set(key, keys);
   writeDraftList(`clawtrate.draft-tasks.${key}`, keys);
 }
+/** The tasks added to the draft of `key`, here or in another window. */
+export const allDraftTasks = (key: string): string[] => [
+  ...new Set([...readDraftTasks(key), ...readDraftList(`clawtrate.draft-tasks.${key}`)]),
+];
 
-/**
- * Where a stand-in's draft went once its conversation arrived (`followDraft`), by draft key: what
- * the stand-in's composer writes after that, an answer or a recognised word it was still waiting
- * for, goes there. A stand-in whose draft stayed apart, for one kept there already, has none. While
- * the browser's storage has no room for the move, it is the other way round: the arrived
- * conversation's draft is the one kept at the stand-in.
- */
-const arrivedAt = new Map<string, string>();
-/** The draft key a write for `key` lands under now. */
-export const draftHome = (key: string): string => arrivedAt.get(key) ?? key;
 /**
  * The drafts whose press waits for what it reads before its message can go. A second press is the
  * same one, also in a box drawn anew as the chat was left and opened again.
@@ -383,7 +429,7 @@ export function recordingIn(engineId: string | null, taskKey: string): (() => vo
   if (!engineId) return null;
   const home = draftHome(`engine:${engineId}|${taskKey}`);
   const shown = () =>
-    shownDictation?.home() === home && shownDictation.session.hasRecording()
+    shownDictation?.home() === home && shownDictation.session.hasRecording(true)
       ? shownDictation.session
       : null;
   const waiting = () =>
@@ -399,7 +445,7 @@ export function recordingIn(engineId: string | null, taskKey: string): (() => vo
     if (parked) {
       keptRecording = null;
       parked.drop?.();
-      holdRecording(!!shownDictation && shownDictation.session.view().phase !== "off");
+      holdRecording(null, !!shownDictation && shownDictation.session.view().phase !== "off");
     }
   };
 }
@@ -413,6 +459,14 @@ export function onDraftWritten(key: string, read: DraftReader): () => void {
   return () => {
     readers.delete(read);
     if (readers.size === 0) draftReaders.delete(key);
+  };
+}
+// A refused send can outlive both the composer and the screen that took its place.
+const returns = new Set<(key: string) => void>();
+export function onDraftReturned(read: (key: string) => void): () => void {
+  returns.add(read);
+  return () => {
+    returns.delete(read);
   };
 }
 const draftWritten = (key: string, returnedAbove?: number | null): void => {
@@ -483,6 +537,17 @@ export function followDraft(
   to: string,
 ): boolean {
   if (from === to) return false;
+  // Into the draft set aside there, never in with a message edited in front of it (#6500).
+  const under = underEdit(`${scope ?? ""}|${to}`);
+  if (under !== null) {
+    const home = `${scope ?? ""}|${from}`;
+    followDraft(scope, gatewayId, from, under.slice(under.indexOf("|") + 1));
+    const box = `${scope ?? ""}|${to}`;
+    // Those of what was sent there, and what is written there later, are the chat's own.
+    movePrivate(under, box);
+    if (arrivedAt.get(home) === under) arrivedAt.set(home, box);
+    return false;
+  }
   const [was, now] = [`${scope ?? ""}|${from}`, `${scope ?? ""}|${to}`];
   const draftAt = (key: string, task: string) => ({
     text: readDraft(key),
@@ -498,9 +563,14 @@ export function followDraft(
     text !== "" || handTo !== null || chips.length > 0 || tasks.length > 0 || files.length > 0;
   // Left at the stand-in when storage had no room: tried again.
   if (arrivedAt.get(now) === was) arrivedAt.delete(now);
-  movePrivate(was, now);
   listedAs.set(was, now);
+  // Nothing typed here: what goes is what storage holds now, also where another window changed it.
+  const drawn = readDraft(was);
+  const chosen = readDraftHandTo(was) !== null || readDraftApp(was) !== null;
+  if (drawn ? keptDraft(was) !== drawn : !chosen) drawnNoMore(was);
   const [box, there] = [draftAt(was, from), draftAt(now, to)];
+  /** What is kept there goes in too, unless storage didn't take this window's own. */
+  const takesAll = secretAnswerTo(now) !== null || !unkeptDrafts().has(now);
   /** What the words that go in with the stand-in's are for. */
   const theirs: (string | null)[] = [];
   // With what another window keeps there, unless storage didn't take this one's own.
@@ -512,10 +582,10 @@ export function followDraft(
   }
   // Another window may have taken what is held here to the conversation already, and then left
   // nothing kept at the stand-in.
-  if (
-    (draftArrived(was) && keptDraft(was) === "") ||
-    !(holds(box) || earlierWords(was) || quotesKeptAt(gatewayId, from))
-  ) {
+  const arrived = draftArrived(was) && keptDraft(was) === "";
+  if (arrived || !(holds(box) || earlierWords(was) || quotesKeptAt(gatewayId, from))) {
+    if (arrived) finishMove(was, now);
+    movePrivate(was, now);
     takeEarlier(was);
     if (box.text && box.text === there.text && box.app !== null && there.app === null)
       writeDraftApp(now, box.app);
@@ -525,7 +595,7 @@ export function followDraft(
     moveQuotes(gatewayId, from, to);
     // With nothing at either, the box stays too: a file picker may be open over it (#6789).
     const empty = !holds(box) && !holds(there) && there.names.length === 0;
-    return empty || (box.text !== "" && box.text === there.text);
+    return drawn === "" ? empty : drawn === there.text;
   }
   const answers = secretAnswerTo(was);
   const mixed = isMixed(was) ? ({ mixed: true } as const) : {};
@@ -535,37 +605,49 @@ export function followDraft(
   const mine = { text: answers === null ? joined(box.text, others) : box.text, handTo: box.handTo };
   // What all of it is for in one draft, read before any of it moves.
   const own = together(draftAnswers(was), ...(others.trim() === "" ? [] : [keptAnswers(was)]));
+  const marks = privateCopies(was, now);
+  // Storage can't speak for words it didn't take.
+  const moved = unkeptDrafts().has(now)
+    ? "join"
+    : moveKept(was, now, holds(there), ...marks, ...quoteCopy(gatewayId, from, to));
+  if (moved === true && holds(there)) {
+    Object.assign(there, { text: "", handTo: null, chips: [], tasks: [], files: [], names: [] });
+    theirs.length = 0;
+  }
   if (holds(there)) theirs.push(draftAnswers(now));
   const meant = together(own, ...theirs);
-  if (holds(there)) {
+  if (moved === "join") {
     markArrived(was);
-  } else if (!moveKept(was, now)) {
+  } else if (!moved) {
     arrivedAt.delete(was);
     arrivedAt.set(now, was);
-    movePrivate(now, was);
+    takeOver(was);
     // As one draft there, and in this window whatever storage does.
     writeWords(was, mine.text, { answers, ...mixed, meant: own });
     writeDraftHandTo(was, box.handTo);
     writeDraftChips(was, box.chips);
     writeDraftTasks(was, box.tasks);
-    moveQuotes(gatewayId, from, to);
-    return mine.text === box.text;
+    moveQuotes(gatewayId, from, to, true);
+    return mine.text === drawn;
   }
+  movePrivate(was, now);
   arrivedAt.set(was, now);
+  if (takesAll) takeOver(now);
   // What went there of a draft that holds a secret answer is what is set aside from it.
   if (answers !== null && !holds(there)) writeEntry(now, "", false, earlierWords(was), own);
-  // Taken away first: a full store has room for a draft once, not twice.
   moveEarlier(was, now);
   letGoTyped(was);
   if (holds(there)) {
     if (box.text) returnDraftApp(now, box.app ?? undefined);
     writeDraftApp(was, null);
   } else if (box.app !== readDraftApp(now)) writeDraftApp(now, box.app);
+  takeOver(was);
   writeEntry(was, "", false, "", null);
   writeDraftHandTo(was, null);
   writeDraftChips(was, []);
   writeDraftTasks(was, []);
   writeDraftList(`clawtrate.draft-files.${was}`, []);
+  moveStuck(was, now);
   keepFiles(scope, from, []);
   const alone = there.text.trim() === "" && (mine.text.trim() !== "" || !there.handTo);
   const both = givenBack(there, mine);
@@ -596,8 +678,21 @@ export function followDraft(
   keepFiles(scope, to, [...there.files, ...files]);
   moveWhy(was, now);
   moveQuotes(gatewayId, from, to);
-  return text === box.text;
+  return text === drawn;
 }
+
+/** Whether a question is open in the chat of the draft `home`, as its engine lists that. */
+const asksIn = ({ botHomes, connection, tasksByBot }: ClawtrateState, home: string): boolean =>
+  (botHomes ?? [{ gatewayId: connection.gatewayId, tasksByBot }]).some((on) =>
+    Object.values(on.tasksByBot)
+      .flat()
+      .some(
+        (task) => task.waitingFor === "question" && home === `engine:${on.gatewayId}|${task.key}`,
+      ),
+  );
+
+/** A question the list alone tells of: which one it is, and whether it asks for a secret, isn't said. */
+const LISTED_ASK = { question: null, secret: false };
 
 /** What Edit gives back of a waiting message. */
 type TakenBack = Pick<
@@ -605,8 +700,15 @@ type TakenBack = Pick<
   "text" | "app" | "attachments" | "links" | "sendId"
 >;
 /** The copy of one that is on its way out of its chat, and the id it goes out under. */
-export type KeptEdit = Pick<ReturnType<typeof keepSend>, "kept" | "gone" | "leaves" | "settled"> & {
+export type KeptEdit = Pick<
+  ReturnType<typeof keepSend>,
+  "kept" | "gone" | "leaves" | "settled" | "goesInto"
+> & {
   id: string;
+  /** All of it, as it is kept. */
+  send: KeptSend;
+  /** Its passages, as they go back: known again by their ids where the app ends meanwhile (#6623). */
+  quotes: readonly HeldQuote[];
   /** Asked for before under this id, and it isn't known yet what became of it. */
   again: boolean;
   /** Has it wait beside the box, taken back, until the box is free for it. False with none kept. */
@@ -625,10 +727,11 @@ export function keepEdit(
   message: Pick<OutgoingMessage, "id" | "quotes">,
   back: TakenBack,
   queueFor: string | null = null,
-  how: { id?: string; at?: number; left?: number } = {},
+  how: { id?: string; at?: number; left?: number; paragraph?: true; alone?: boolean } = {},
 ): KeptEdit | null {
   if (!keepsFilesAway(scope)) return null;
-  const { words, quotes } = recalled(back.text);
+  const taken = recalled(back.text);
+  const quotes = heldAgain(taken.quotes, message.quotes);
   const { id = randomId(), at = Date.now(), left } = how;
   const home = draftHome(`${scope}|${taskKey}`);
   const files = filesBack(home, message.id, back).map(({ besideSecret, ...info }) => ({
@@ -638,24 +741,28 @@ export function keepEdit(
     info,
     ...(besideSecret && { besideSecret }),
   }));
-  const kept = keepSend(home, {
-    ...{ id, at, edit: message.id, emptied: true, text: words, handTo: null },
+  const send: KeptSend = {
+    ...{ id, at, edit: message.id, emptied: true, text: taken.words, handTo: null },
     ...(back.app && { app: back.app }),
     ...(queueFor !== null && { queueFor }),
     ...(left !== undefined && { left }),
+    ...(how.paragraph && { paragraph: true as const }),
+    ...(how.alone && { alone: true as const }),
     chips: [],
     tasks: back.links ?? [],
     files,
-    quotes: heldAgain(quotes, message.quotes),
-  });
+    quotes,
+  };
+  const kept = keepSend(home, send);
   // With no room to say why it is back, it stays kept, and its chat asks for it.
   const beside = () => {
     if (!kept.waits({ title: TAKEN_BACK, reason: null }, files)) return kept.leaves();
     endPrivate(home, message.id);
     return true;
   };
-  const { gone, leaves, settled } = kept;
-  return { id, again: how.id !== undefined, kept: kept.kept, gone, beside, leaves, settled };
+  const { gone, leaves, settled, goesInto } = kept;
+  const again = how.id !== undefined;
+  return { id, send, again, kept: kept.kept, gone, beside, leaves, settled, goesInto, quotes };
 }
 
 /**
@@ -667,11 +774,13 @@ export function keepTakenBack(
   place: QuotePlace,
   message: Pick<OutgoingMessage, "id" | "quotes">,
   back: TakenBack,
+  copy: Pick<KeptEdit, "goesInto" | "quotes"> | null = null,
 ): void {
   const home = draftHome(`${scope ?? ""}|${place.taskKey}`);
   const taken = recalled(back.text);
-  bringBack(place, taken.quotes, message.quotes);
+  putQuotesBack(place, copy?.quotes ?? heldAgain(taken.quotes, message.quotes));
   draftAnew(home);
+  if (!typedHere(home) && !readDraft(home)) takeOver(home);
   const typed = { text: readDraft(home), handTo: readDraftHandTo(home) };
   returnDraftApp(home, back.app);
   const kept = givenBack({ text: taken.words, handTo: null }, typed);
@@ -679,11 +788,13 @@ export function keepTakenBack(
   if (secretAnswerTo(home) !== null) kept.typed = typed.text;
   else if (kept.typed !== typed.text) writeWords(home, kept.typed, { answers: null });
   const front = kept.typed.trim() ? `${kept.refused}\n\n` : kept.refused;
+  // Finish addressing it before marking the text write. A later choice belongs to the person.
+  writeDraftHandTo(home, kept.handTo);
+  copy?.goesInto(home);
   writeWords(home, kept.typed.trim() ? front + kept.typed : front, {
     ...{ answers: null, message: true, meant: null },
     at: { from: 0, to: front.length },
   });
-  writeDraftHandTo(home, kept.handTo);
   writeDraftTasks(home, [...new Set([...(back.links ?? []), ...readDraftTasks(home)])]);
   const task = home.slice(home.indexOf("|") + 1);
   const ids = back.attachments.map(({ id }) => id);
@@ -702,6 +813,233 @@ export function keepTakenBack(
     typed.text.trim() ? front.length + kept.typed.length - typed.text.length : null,
   );
   draftWritten(`files:${home}`);
+}
+
+const asKept = (file: Attached): KeptSendFile => ({
+  ...{ name: file.name, mimeType: file.mimeType, bytes: file.bytes },
+  info: file.onEngine && !file.missing ? file.info : null,
+  ...(!file.besideSecret && file.reading && { reading: file.reading }),
+  ...(isHere(file) && file.info && { held: file.info }),
+  ...(file.besideSecret && { besideSecret: true as const }),
+  ...(isHere(file) && file.unkept && { unkept: file.unkept }),
+  ...(file.missing && { missing: file.missing }),
+});
+
+/** The passages that are replies, as the engine takes them. */
+const repliesOf = (quotes: readonly HeldQuote[]) =>
+  quotes.flatMap(({ reply, text, cut }) =>
+    reply ? [{ ...reply, text, ...(cut && { cut }) }] : [],
+  );
+
+/** All the box of `home` holds, for one with an engine. */
+function boxHolds(home: string) {
+  const [scope, task] = [home.slice(0, home.indexOf("|")), home.slice(home.indexOf("|") + 1)];
+  const place = { gatewayId: scope.slice("engine:".length), taskKey: task };
+  return {
+    ...{ scope, task, place, text: readDraft(home), handTo: readDraftHandTo(home) },
+    ...{ app: readDraftApp(home), chips: readDraftChips(home), tasks: readDraftTasks(home) },
+    ...{ files: keptFilesOf(scope, task), quotes: quotesAt(place) },
+  };
+}
+
+/**
+ * Puts a waiting message that is out of its chat in the box of `home`, whose draft is set aside
+ * meanwhile (#6500). False with no room for both: the box is as it was.
+ */
+function editInBox(home: string, send: KeptSend): boolean {
+  openedEdit(home);
+  const { scope, task, place } = boxHolds(home);
+  const { id: from, edit, app, text, tasks, quotes } = send;
+  const files = send.files.flatMap(({ info, besideSecret }) =>
+    info
+      ? [{ ...attachedAs(info), onEngine: true as const, ...(besideSecret && { besideSecret }) }]
+      : [],
+  );
+  const original: KeptSend = {
+    ...{ id: newSendId(), at: Date.now(), emptied: true, alone: true, text, handTo: null },
+    ...(app && { app }),
+    ...{ chips: [], tasks, files: send.files, quotes },
+  };
+  const put = beginEdit(home, { from, original }, () => {
+    draftAnew(home);
+    if (!typedHere(home)) takeOver(home);
+    // With none of its own it stays so, also beside an app.
+    writeDraftApp(home, app ?? "");
+    writeWords(home, text, {
+      ...{ answers: null, message: true, meant: null },
+      at: { from: 0, to: text.length },
+    });
+    writeDraftTasks(home, tasks);
+    keepFiles(scope, task, files);
+    putQuotesBack(place, quotes);
+    const stored = storedAt(ENGINE_FILES + home).map(({ id }) => id);
+    return (
+      unkeptDrafts().get(home) !== Infinity &&
+      files.every(({ info }) => stored.includes(info!.id)) &&
+      readDraftList(`clawtrate.draft-tasks.${home}`).length === tasks.length &&
+      !quotePlaces().some((each) => `engine:${each.gatewayId}|${each.taskKey}` === home)
+    );
+  });
+  if (put && edit !== undefined) endPrivate(home, edit);
+  return put;
+}
+
+/**
+ * Whether a message still waits its turn, so one sent now goes behind it. One that asks where to go
+ * holds nothing up.
+ */
+export const waitsItsTurn = ({ status, meantFor }: OutgoingMessage): boolean =>
+  status === "queued" && meantFor === undefined;
+
+/**
+ * Cancel: the draft set aside for the message edited in the box of `home` is back, and the message is
+ * as it was. Where it `waits`, as the bot has a turn or another message before it, it goes back to its
+ * chat behind those. Else the bot would start it at once: it stays beside the box, for the person to
+ * send or delete. False with no room to keep it: all is as it was.
+ */
+export function cancelEdit(
+  bridge: ClawtrateBridge,
+  home: string,
+  taskKey: string,
+  waits: boolean,
+): boolean {
+  const edit = editing(home);
+  if (edit === null) return true;
+  const original: KeptSend = { ...edit.original, at: Date.now() };
+  const { files: there } = boxHolds(home);
+  const said = { title: TAKEN_BACK, reason: null };
+  const kept = keepSend(home, waits ? original : { ...original, canceled: true, said });
+  if (!kept.kept() || !endEdit(home)) {
+    kept.settled();
+    return false;
+  }
+  const ids = original.files.map(({ info }) => info?.id);
+  letGoFiles(
+    there.filter(({ info }) => !info || !ids.includes(info.id)),
+    bridge,
+  );
+  if (waits) sendAsItWas(bridge, home, taskKey, kept, original);
+  else kept.waits(said, original.files);
+  return true;
+}
+
+/** Send on the row of a message that Cancel left beside the box: it goes as it was, once. */
+export function sendCanceled(
+  bridge: ClawtrateBridge,
+  taskKey: string,
+  { name, send }: WaitingSend,
+): void {
+  const { said: _said, canceled: _canceled, ...original } = send;
+  const kept = keepWaiting(name, original);
+  if (kept) sendAsItWas(bridge, keyIn(name, send), taskKey, kept, original);
+}
+
+/**
+ * Sends a waiting message that was edited, as it was before, under the one id it has for that: it is
+ * there once. One that can't go waits beside the box, as any message that didn't.
+ */
+function sendAsItWas(
+  bridge: ClawtrateBridge,
+  home: string,
+  taskKey: string,
+  kept: ReturnType<typeof keepSend>,
+  { id, text, app, tasks, files, quotes }: KeptSend,
+): void {
+  const infos = files.flatMap(({ info }) => (info ? [info] : []));
+  const places = files.flatMap(({ besideSecret }, at) => (besideSecret ? [at] : []));
+  markPrivate(home, id, places);
+  const replies = repliesOf(quotes);
+  const send = async () => {
+    const links = tasks.length
+      ? await bridge.invoke({ type: "linkTasks", keys: tasks, refuseUnlisted: true })
+      : [];
+    if (links.length < tasks.length) throw new Error(LINKS_UNREAD);
+    return bridge.invoke({
+      ...{ type: "sendMessage", key: taskKey, mode: "queue", sendId: id, kept: true },
+      text: composedText([], quotes, withThreadLinks(text, links)),
+      attachmentIds: infos.map((info) => info.id),
+      ...(app && { app }),
+      ...(infos.length > 0 && { engineFiles: infos }),
+      ...(replies.length > 0 && { quotes: replies }),
+      ...(links.length > 0 && { linkKeys: links.map(({ link }) => link.key) }),
+    });
+  };
+  void send()
+    .then(
+      (answer) => privateSent(draftHome(home), id, answer?.messageId),
+      (error: unknown) => {
+        // The engine has it, or may: that is asked for under its id, and it is never sent again.
+        if (unansweredSend(error)) return;
+        const unsure = unsureSend(error);
+        if ((unsure || error instanceof HostReplyLost) && kept.leaves(unsure)) return;
+        endPrivate(draftHome(home), id);
+        const became = refusedFiles(error);
+        const back = files.map((file): KeptSendFile => {
+          const lost = became?.missing.find((each) => each.id === file.info?.id);
+          return lost ? { ...file, info: null, missing: lost.why } : file;
+        });
+        const reason = error instanceof Error ? error.message : String(error);
+        const why = { title: refusedTitle(error, false), reason };
+        // With no room to say why, it is asked for, and comes back by that.
+        if (!kept.waits(why, back)) kept.leaves();
+      },
+    )
+    .finally(() => kept.settled());
+}
+
+/** `files` of `home` but for those the person took off that couldn't be removed (#8608). */
+const withoutRefused = (home: string, files: readonly Attached[]) => {
+  const off = refusedFilesOf(home);
+  return files.filter(({ key, info }) => !off.some(({ id }) => id === (info?.id ?? key)));
+};
+
+/**
+ * Has what is made of a waiting message in the box of `home` wait beside it, taken back, and the draft
+ * that was set aside for it be back. False with no room for it.
+ */
+export function leaveEdit(home: string): boolean {
+  const { text, handTo, app, chips, tasks, files: held, quotes } = boxHolds(home);
+  const files = withoutRefused(home, held);
+  if (!holdsContent({ text, files, tokens: chips, quotes, linked: tasks })) return endEdit(home);
+  const kept = keepSend(home, {
+    ...{ id: randomId(), at: Date.now(), emptied: true, alone: true, text, handTo, tasks, quotes },
+    ...(app && { app }),
+    chips: chips.map(({ kind, name, insert }) => ({ kind, name, insert })),
+    files: files.map(asKept),
+  });
+  kept.taking(files.filter(isOnlyHere));
+  if (!kept.waits({ title: TAKEN_BACK, reason: null }, files.map(asKept))) {
+    kept.settled();
+    return false;
+  }
+  letGoFiles(held.filter((file) => !files.includes(file)));
+  return endEdit(home);
+}
+
+/** The second click of a double one: it may land on what has come there since, and presses nothing. */
+export const isSecondClick = (event?: { detail: number }): boolean => (event?.detail ?? 0) > 1;
+
+/** Ends the edit in the box of `home`. What the box still holds goes ahead of the draft that is back. */
+export function joinEdit(home: string): boolean {
+  const { scope, task, place, text, chips, tasks, files: held, quotes } = boxHolds(home);
+  const files = withoutRefused(home, held);
+  if (!endEdit(home)) return false;
+  letGoFiles(held.filter((file) => !files.includes(file)));
+  const typed = readDraft(home);
+  if (text.trim()) {
+    const front = typed.trim() ? `${text}\n\n` : text;
+    writeWords(home, typed.trim() ? front + typed : front, {
+      ...{ answers: null, message: true, meant: null },
+      at: { from: 0, to: front.length },
+    });
+  }
+  writeDraftChips(home, [...chips, ...readDraftChips(home)]);
+  writeDraftTasks(home, [...new Set([...tasks, ...readDraftTasks(home)])]);
+  keepFiles(scope, task, [...files, ...keptFilesOf(scope, task)]);
+  if (quotes.length > 0) putQuotesBack(place, quotes);
+  draftWritten(home);
+  draftWritten(`files:${home}`);
+  return true;
 }
 
 /** Writes the draft `home`, its files and the passages of `place` once more, as there is room again. */
@@ -727,25 +1065,121 @@ function readDraftList(key: string): string[] {
     return [];
   }
 }
-function writeDraftList(key: string, values: string[]): void {
+/** Whether the storage took it. */
+function writeDraftList(key: string, values: string[]): boolean {
   try {
     if (values.length > 0) localStorage.setItem(key, JSON.stringify(values));
     else localStorage.removeItem(key);
+    return true;
   } catch {
     // Storage may be unavailable; the draft still lives for this page.
+    return false;
   }
 }
 
-function missingFileNote(names: string[]): string {
-  if (names.length === 1) return `${names[0]} wasn't kept. Add it again, or send without it.`;
-  const what = names.length === 2 ? names.join(" and ") : `${names.length} files`;
+/** Only a sent picture can be read back into the box. Use its original, never its thumbnail. */
+async function recalledPicture(
+  bridge: ClawtrateBridge,
+  key: string,
+  messageKey: string,
+  index: number,
+  chip: Attached,
+  shown: ShownStamp,
+): Promise<Attached | null> {
+  const stamp = await screenStamp(bridge, shown);
+  const read = (offset: number) =>
+    bridge.invoke({ type: "readSentPicture", key, messageKey, index, stamp, offset });
+  const first = await read(0);
+  if (first.status !== "content" && first.status !== "piece") return null;
+  const bytes =
+    first.status === "piece"
+      ? await collectPieces(first, read)
+      : await collectBytes(bridge, first.transfer, first.bytes);
+  if (!(bytes instanceof Uint8Array)) return null;
+  const file = new File([new Uint8Array(bytes)], chip.name, { type: first.mimeType });
+  const restored = attachedOf([file], !!chip.besideSecret)[0]!;
+  // The message carries no original modification date.
+  delete restored.changed;
+  return restored;
+}
+
+/** A matching name alone can be a folder, or a file the app still has to read. */
+const replacesFile = (file: Attached) =>
+  !file.besideSecret && !file.missing && !file.error && file.info !== null;
+
+/** A chip counts once, even if its preview and its saved copy arrive separately. */
+function fileReminder(names: string[], files: Attached[], previous?: ReadonlySet<string>) {
+  const missingFiles = [...names];
+  const counted = new Set<string>();
+  for (const file of files) {
+    if (!replacesFile(file)) continue;
+    counted.add(file.key);
+    if (previous?.has(file.key)) continue;
+    const at = missingFiles.indexOf(file.name);
+    if (at !== -1) missingFiles.splice(at, 1);
+  }
+  return { missingFiles, counted };
+}
+
+/** `names` without one of each in `off`: two files can have one name. */
+function namesWithout(names: string[], off: string[]): string[] {
+  const left = [...names];
+  for (const name of off) {
+    const at = left.indexOf(name);
+    if (at !== -1) left.splice(at, 1);
+  }
+  return left;
+}
+
+function missingFileNote(names: string[], mayBeRemoved: boolean): string {
+  const what = names.length < 3 ? names.join(" and ") : `${names.length} files`;
+  if (mayBeRemoved) {
+    const [were, them] = names.length === 1 ? ["wasn't", "it"] : ["weren't", "them"];
+    return `${what} ${were} kept. You may have removed ${them}.`;
+  }
+  if (names.length === 1) return `${what} wasn't kept. Add it again, or send without it.`;
   return `${what} weren't kept. Add them again, or send without them.`;
 }
+
+/** Where the next start would have files back that left the message (`stuckFilesOf`), by name. */
+function stuckNote(names: string[]): string {
+  if (names.length === 1)
+    return `Removing ${names[0]} couldn't be saved. If Clawtrate closes, it may be back.`;
+  const what = names.length === 2 ? names.join(" and ") : `${names.length} files`;
+  return `Removing ${what} couldn't be saved. If Clawtrate closes, they may be back.`;
+}
+/** Where that couldn't even be written down (`takesOff`): they are on the message still, by name. */
+function refusedNote(names: string[]): string {
+  if (names.length === 1) return `${names[0]} couldn't be removed, so it's still attached.`;
+  const what = names.length === 2 ? names.join(" and ") : `${names.length} files`;
+  return `${what} couldn't be removed, so they're still attached.`;
+}
+/** The same of what couldn't go with the message anyway: it holds nothing else back. */
+function leftOutNote(names: string[]): string {
+  if (names.length === 1) return `${names[0]} couldn't be removed. Your message goes without it.`;
+  const what = names.length === 2 ? names.join(" and ") : `${names.length} files`;
+  return `${what} couldn't be removed. Your message goes without them.`;
+}
+/** After such a start: the message waits until the person has looked. */
+const UNSURE = {
+  note: "These files may include one you removed. Check them before you send.",
+  keep: "Keep these files",
+};
+/** The same with one file in the box. */
+const UNSURE_ONE = {
+  note: "This file may be one you removed. Check it before you send.",
+  keep: "Keep this file",
+};
 
 /** What a file's own chip says when nothing is left of it to send. */
 export const MISSING_CHIP = {
   gone: "Wasn't kept. Add it again.",
   sent: "Already sent. Add it again to send it twice.",
+};
+/** The same where the person may have removed it (`unsureFilesOf`): nothing asks for it again. */
+const MAYBE_REMOVED_CHIP = {
+  gone: "Wasn't kept. You may have removed it.",
+  sent: "Already sent. You may have removed it.",
 };
 
 /** What a file's own chip says when it could not be read. */
@@ -810,6 +1244,7 @@ export const unkeptNote = (why: Attached["unkept"]): string | null =>
 /** Why a message waits for the files nothing is left of, by name; null when it has none. */
 export function missingFilesReason(
   files: readonly Pick<Attached, "name" | "missing">[],
+  mayBeRemoved = false,
 ): string | null {
   const named = (why: Attached["missing"]) =>
     files.flatMap((file) => (file.missing === why ? [file.name] : []));
@@ -821,7 +1256,9 @@ export function missingFilesReason(
   ].filter(Boolean);
   if (parts.length === 0) return null;
   const them = gone.length + sent.length === 1 ? "it" : "them";
-  return `${parts.join(" ")} Add ${them} again, or remove ${them} to send without ${them}.`;
+  return mayBeRemoved
+    ? `${parts.join(" ")} Remove ${them} to send without ${them}.`
+    : `${parts.join(" ")} Add ${them} again, or remove ${them} to send without ${them}.`;
 }
 
 /**
@@ -832,10 +1269,8 @@ const replacedIn = (home: string, draft: string, { start, end }: { start: number
   start < end && secretAnswerTo(home) === null ? draft : null;
 
 export type AddDraft = (words: string, keys: readonly string[]) => void;
-export type AttachFiles = (files: FileList) => void;
+export type AttachFiles = (files: FileList | File[]) => void;
 
-/** True on a Mac, where ⌘ is the command key; elsewhere Ctrl stands for it. */
-const isMac = () => /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "");
 export const command = (event: { metaKey: boolean; ctrlKey: boolean }) =>
   isMac() ? event.metaKey : event.ctrlKey;
 
@@ -854,10 +1289,9 @@ export const holdsContent = (draft: {
   draft.linked.length > 0;
 
 /**
- * What Escape in the message field does while a run can be stopped. A menu in sight as focus came
- * back to the field (⌘I) takes it first and closes, the composer's own or one left open elsewhere;
- * with the call's sheet open the sheet takes it. Then it stops the run, as ⌘. does, but only from an
- * empty field: Escape also dismisses a mistake, and a draft, files included, keeps the run. A held
+ * Escape in the message field closes a visible menu first, even after the run ends.
+ * Otherwise the call's sheet takes Escape while it is open. Like ⌘., Escape can stop the
+ * run, but only from an empty field. A draft, files included, keeps the run. A held
  * key's repeats stop nothing, nor does an Escape an input method took (229, as for Enter).
  */
 export function fieldEscape(
@@ -875,8 +1309,15 @@ const LEFT_OUT = {
   text: "The example wasn't added to it.",
   newTask: "Use it in a new task",
 };
+/** Above the box while a waiting message is edited in it (#6500). */
+export const EDIT_WORDS = {
+  line: "Editing a waiting message.",
+  back: "Your draft comes back after this.",
+  busy: "The message box is busy. Try again in a moment.",
+};
 const STILL_IN_COMPOSER = "This message is still in the composer.";
 const COULDNT_SEND = "Couldn't send this message.";
+const LINKS_UNREAD = "Its linked chats couldn't be read. Send it again.";
 export const UNCONFIRMED = "Couldn't confirm this message.";
 export const TAKEN_BACK = "Message taken back.";
 /** A message on its way as the app ended, back in its box (`kept-sends.ts`). */
@@ -920,7 +1361,10 @@ export type Notice = {
    * Refused at a bot's weekly limit: Change limit, and Send once anyway, which is `again`, or
    * what the composer holds sent as it was (`how`).
    */
-  week?: { refused: WeekLimitRefused } & ({ again: () => void } | { how: SendMode | "new-task" });
+  week?: { refused: WeekLimitRefused } & (
+    | { again: () => void }
+    | { how: SendMode | "new-task"; file?: Pick<Attached, "key" | "name"> }
+  );
   /** A page's edits that weren't sent, by the message whose version they were made on. */
   edits?: string;
   /** Said of words that are back in the box: kept with them (`draft-why.ts`). */
@@ -965,7 +1409,7 @@ export function quotesRefusal(
 ): string | null {
   if (quotes.length > MAX_QUOTES) return QUOTE_WORDS.over(quotes.length - MAX_QUOTES);
   // As it would go: past the text's own bounds the engine refuses it, so Send is held here.
-  const body = composedText(chips, quotes, words).trim();
+  const body = composedText(chips, quotes, words);
   if (
     quotes.length > 0 &&
     (body.length > MAX_MESSAGE_CHARS || jsonTextLength(body) > MAX_MESSAGE_JSON_CHARS)
@@ -986,6 +1430,8 @@ type MenuState = {
   rows: MenuRow[] | null;
   /** Whether the gateway's answer held every matching row (fewer than `MAX_MENU_ROWS`). */
   complete: boolean;
+  /** Whether more of the bot's files may match than the answer holds (`MenuAnswer`). */
+  partial: boolean;
   error: string | null;
   /** The failed read's error itself, for the engine's "not available yet" (NotAvailable.tsx). */
   failure?: unknown;
@@ -1011,7 +1457,7 @@ function menuCovered(state: MenuState | null, trigger: "/" | "@", query: string)
     return false;
   const loaded = state.query.toLowerCase();
   const typed = query.toLowerCase();
-  return state.complete ? typed.includes(loaded) : typed === loaded;
+  return state.complete && !state.partial ? typed.includes(loaded) : typed === loaded;
 }
 
 /**
@@ -1064,9 +1510,11 @@ function NoticeShelf({ notesHost, children }: { notesHost: HTMLElement; children
       const rows = [...root.querySelectorAll(".c-composer-note, .saved-wait, .shelf-row")];
       for (const row of live) if (!root.contains(row)) live.delete(row);
       for (const row of rows) if (!row.matches("[data-standing], .old-drafts")) live.add(row);
+      const before = newest;
       newest?.removeAttribute("data-newest");
       newest = [...live].at(-1) ?? rows.at(-1);
       newest?.setAttribute("data-newest", "");
+      if (newest !== before) newest?.scrollIntoView?.({ block: "nearest" });
       const others = short.matches ? Math.max(0, rows.length - 1) : 0;
       setMore(others);
       if (!others) setExpanded(false);
@@ -1137,6 +1585,7 @@ export function Composer({
   quoteTags = false,
   taskKey,
   transcript,
+  recordedQuestions,
   connected,
   notesHost,
   notices,
@@ -1169,6 +1618,7 @@ export function Composer({
   quoteTags?: boolean;
   taskKey: string;
   transcript: Transcript | undefined;
+  recordedQuestions?: Transcript["questions"] | undefined;
   connected: boolean;
   notesHost: HTMLElement;
   notices: Notice[];
@@ -1208,6 +1658,7 @@ export function Composer({
     name: string;
     atWork: boolean;
     members: readonly string[];
+    paused?: readonly string[];
     open?: OpenChatBox | null;
     /** Who gets what is written here, where the team has changed since the chat began. */
     receives?: string | null;
@@ -1215,9 +1666,12 @@ export function Composer({
 }) {
   const ceilings = limits ?? DEFAULT_LIMITS;
   const workMachines = useClawtrateSelector((state) => state.workMachines);
+  const runsHeld = useClawtrateSelector((state) => state.runsHeld === true);
   const bridge = useBridge();
   const holdingId = useId();
   const missingId = useId();
+  const unsureId = useId();
+  const refusedId = useId();
   // A draft belongs to one task on one gateway, and stays where it was while storage has no room to
   // follow its conversation (`followDraft`).
   const draftKey = draftHome(`${gateway ?? ""}|${taskKey}`);
@@ -1248,11 +1702,21 @@ export function Composer({
     }
     return home;
   }, []);
+  // Before anything of the draft is read: the app may have ended between two of them.
+  const [edit, setEdit] = useState(() => openedEdit(draftKey));
   const [text, setTextState] = useState(() => readDraft(draftKey));
   const diskFull = useDraftsFull();
   // The browser's storage refused these words: a restart brings back what is kept there still.
   const isRefused = () => unkeptDrafts().get(draftKey) === Infinity;
   const wordsUnkept = useSyncExternalStore(onUnkept, isRefused, isRefused);
+  const stuckNow = () => stuckFilesOf(draftKey);
+  const stuckFiles = useSyncExternalStore(onStuckFiles, stuckNow, stuckNow);
+  const unsureNow = () => unsureFilesOf(draftKey);
+  const unsureFiles = useSyncExternalStore(onStuckFiles, unsureNow, unsureNow);
+  const filesUnsure = unsureFiles.size > 0;
+  const mayBeRemoved = ({ key, info }: Attached) => unsureFiles.has(info?.id ?? key);
+  const refusedNow = () => refusedFilesOf(draftKey);
+  const stillOn = useSyncExternalStore(onStuckFiles, refusedNow, refusedNow);
   const [restoredApp, setRestoredApp] = useState(() => readDraftApp(draftKey));
   const [sentApp, setSentApp] = useState<string>();
   const besideApp = appId !== sentApp ? appId : undefined;
@@ -1292,6 +1756,7 @@ export function Composer({
       else if (appId && readDraftApp(home) === null)
         writeDraftApp(home, how.message ? "" : (restoredApp ?? besideApp ?? ""));
       draftWritten(home);
+      if (!here.current && next.trim()) for (const read of returns) read(home);
     },
     [homeToWrite, appId, besideApp, restoredApp],
   );
@@ -1325,7 +1790,38 @@ export function Composer({
     },
     [gateway, draftTask],
   );
-  useEffect(() => keepFiles(gateway, draftTask, files), [gateway, draftTask, files]);
+  const keptHere = useRef(files);
+  useEffect(() => {
+    keptHere.current = files;
+    keepFiles(gateway, draftTask, files);
+  }, [gateway, draftTask, files]);
+  // After a restart a private name comes only from the message, never from the draft on disk.
+  useEffect(() => {
+    if (
+      !transcript ||
+      !files.some((file) => file.recalled && file.besideSecret && file.name === PRIVATE_FILE)
+    )
+      return;
+    const names = new Map<string, string>();
+    for (const { key, recalled: sourceFile, name, besideSecret } of files) {
+      if (!sourceFile || !besideSecret || name !== PRIVATE_FILE) continue;
+      const { message, index } = sourceFile;
+      const source =
+        transcript.outbox.find((row) => row.id === message) ??
+        transcript.items.find(
+          (row) =>
+            row.messageId === message || row.idempotencyKey === message || row.id === message,
+        );
+      const found = source?.attachments?.[index]?.fileName;
+      if (found && found !== name) names.set(key, found);
+    }
+    if (names.size)
+      setFiles((current) =>
+        current.map((file) =>
+          names.has(file.key) ? { ...file, name: names.get(file.key)! } : file,
+        ),
+      );
+  }, [files, setFiles, transcript]);
   const changeFiles = useCallback(
     (change: (current: Attached[]) => Attached[]) => {
       const home = homeToWrite();
@@ -1336,7 +1832,15 @@ export function Composer({
       const current = keptFilesOf(scope, task);
       const next = change(current);
       keepFiles(scope, task, next);
-      if (here.current && home === draftNow.current) return setFiles(change);
+      holdFilesOf(home, next);
+      if (here.current && home === draftNow.current) {
+        // One another window added joins the box in this same change. Drawn without it first, the
+        // box would take it off the draft unseen.
+        const isIn = (all: readonly Attached[], { key }: Attached) =>
+          all.some((each) => each.key === key);
+        const added = current.filter((file) => !isIn(keptHere.current, file));
+        return setFiles((all) => change([...all, ...added.filter((file) => !isIn(all, file))]));
+      }
       // A late read discarded by the old box changed nothing. Reloading that list can
       // overwrite the replacement's saved id before the new box has drawn it.
       if (next !== current) draftWritten(`files:${home}`);
@@ -1374,7 +1878,20 @@ export function Composer({
   const quotes = useQuotes(place);
   // A file open in the reading view over this conversation: the field asks about it (its page as a
   // chip), and a message takes the file with it.
-  const reading = useReadingAsk(gatewayId, taskKey);
+  const openFile = useReadingAsk(gatewayId, taskKey);
+  // After a weekly refusal the file is already in the box, even if another one is open now.
+  // One the person took off, where that couldn't be saved, is no question's any more.
+  const isStillOn = ({ key, info }: Attached) => stillOn.some(({ id }) => id === (info?.id ?? key));
+  const readers = files.filter((file) => file.reading && !isStillOn(file));
+  const chooseFile =
+    readers.length > 1
+      ? "More than one message came back with a file. Keep one file and check the words before sending."
+      : null;
+  const returned = chooseFile ? undefined : readers[0];
+  const isOpen = ({ reading }: Attached) => !!reading && reading.key === openFile?.file.key;
+  // One the person took off doesn't come back by itself from the view that still has it open.
+  const reading = readers.length > 0 || openFile?.isOff ? null : openFile;
+  const page = returned?.reading ? returned.reading.page : reading?.chip ? reading.page : null;
   // Focus a visible field at once. Only a drawer has to give the window back
   // first, and its delayed focus must not steal a selection after a quick send.
   useEffect(() => {
@@ -1485,13 +2002,14 @@ export function Composer({
   const clearSecret = useCallback(() => {
     const home = homeToWrite();
     // With what another window keeps there, which may hold that message too.
-    const others = othersWords(home);
+    const [others, all] = [othersWords(home), keptDraft(home)];
     const meant = together(draftAnswers(home), ...(others === "" ? [] : [keptAnswers(home)]));
     setText("", { answers: null });
     let earlier = takeEarlier(home);
-    if (`\n${others}\n`.includes(`\n${earlier}\n`)) earlier = others;
-    else if (others !== "") earlier = joined(earlier, others);
+    if (others !== "")
+      earlier = `\n${all}\n`.includes(`\n${earlier}\n`) ? all : joined(earlier, others);
     if (earlier === "") return;
+    takeOver(home);
     setText(earlier, { answers: null, meant });
     caretAt.current = earlier.length;
   }, [homeToWrite, setText]);
@@ -1501,6 +2019,8 @@ export function Composer({
     caretAt.current = null;
   });
   const [menu, setMenuState] = useState<null | "mode" | "send">(null);
+  /** The open menu's rows as they were when it opened. */
+  const [menuOpened, setMenuOpened] = useState<(SendRows & { menu: typeof menu }) | null>(null);
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   /** Open a menu; focus returns to `from` when it closes (Send, for a long press). */
   const setMenu = (next: null | "mode" | "send", from?: HTMLElement | null) => {
@@ -1542,6 +2062,7 @@ export function Composer({
   // Where the words of Dictate go, and what they are said for (`SaidFor`).
   const dictatedAt = useRef({
     ...{ start: 0, end: 0, answers: null as string | null, begun: null as string | null },
+    choices: undefined as ReturnType<typeof draftChoices> | undefined,
     passing: undefined as true | undefined,
     field: null as HTMLTextAreaElement | null,
   });
@@ -1585,20 +2106,74 @@ export function Composer({
     text.length > 0 ||
     tokens.length > 0 ||
     taskKeys.length > 0 ||
-    files.some((file) => !isOnlyHere(file));
-  const [missingFiles, setMissingFiles] = useState(() => {
-    if (files.some(isOnlyHere) || !hasDraft) return [];
-    const names = readDraftList(namesKey);
-    for (const { name } of files) if (names.includes(name)) names.splice(names.indexOf(name), 1);
-    return names;
+    files.some((file) => !file.missing && !isOnlyHere(file));
+  const [reminder, setReminder] = useState(() =>
+    fileReminder(hasDraft ? readDraftList(namesKey) : [], files),
+  );
+  /**
+   * The box has another draft, and the field shows the one before it still: a letter typed then
+   * belongs to neither as it stands, and goes in once the new one is drawn.
+   */
+  const swapped = useRef<{ typed: string } | null>(null);
+  useLayoutEffect(() => {
+    const typed = swapped.current?.typed;
+    swapped.current = null;
+    const field = focusRef.current;
+    if (!typed || !field) return;
+    queueMicrotask(() => editField(field, field.value.length, field.value.length, typed));
   });
-  if (missingFiles.length && (files.some(isOnlyHere) || !hasDraft)) setMissingFiles([]);
+  /** When a draft that was set aside came back into the box, until something is typed there. */
+  const draftBackAt = useRef(-Infinity);
+  // Another draft is in the box, all of it at once: a waiting message, or the one it was put before.
+  useLayoutEffect(() => {
+    setEdit(openedEdit(draftKey));
+    return onEditing((home, moved) => {
+      if (home !== draftKey) return;
+      setEdit(editing(draftKey));
+      if (!moved) return;
+      swapped.current = { typed: "" };
+      draftWritten(draftKey);
+      draftWritten(`files:${draftKey}`);
+      setReminder(fileReminder(readDraftList(namesKey), keptFilesOf(gateway, draftTask)));
+      setRefusedLinks({});
+      caretAt.current = readDraft(draftKey).length;
+    });
+  }, [draftKey, namesKey, gateway, draftTask]);
+  const { missingFiles, counted } = reminder;
+  if (missingFiles.length) {
+    if (!hasDraft) setReminder(fileReminder([], []));
+    else if (files.some((file) => replacesFile(file) && !counted.has(file.key)))
+      setReminder(fileReminder(missingFiles, files, counted));
+  }
+  const namesHad = useRef({ key: namesKey, names: [] as string[] });
   useEffect(() => {
-    // The name of one added beside a secret may be part of that: nothing keeps it.
-    const lasting = files.filter((file) => !file.besideSecret);
+    // Keep the name even when a read fails and the chip cannot survive a restart.
+    // A refused folder has no file. Never keep a name from beside a secret.
+    const lasting = files.filter((file) => {
+      if (file.besideSecret || (file.error && !file.file)) return false;
+      // Another window took it off, so it isn't one to ask for at the next start.
+      if (unsureFiles.get(file.info?.id ?? file.key) === false) return false;
+      if (file.info !== null) return !file.missing;
+      // A send that did not arrive can return just a name, with no chip kept on disk.
+      return isOnlyHere(file) && !missingFiles.includes(file.name);
+    });
     const names = [...lasting.map((file) => file.name), ...missingFiles];
-    writeDraftList(namesKey, hasDraft ? names : []);
-  }, [namesKey, hasDraft, files, missingFiles]);
+    const had = namesHad.current.key === namesKey ? namesHad.current.names : [];
+    namesHad.current = { key: namesKey, names };
+    if (writeDraftList(namesKey, hasDraft ? names : [])) return;
+    // A full storage has no room for a name added since, but takes a shorter list. One taken off
+    // goes from it, or the next start asks for that file again. Another window's names stay (#8608).
+    const stored = readDraftList(namesKey);
+    let left = stored;
+    const off = namesWithout(had, names);
+    for (const name of off) {
+      // It may never have had the second of two files with one name: the one still here keeps its.
+      if (namesWithout(left, names).includes(name)) left = namesWithout(left, [name]);
+    }
+    // Refused too, it is tried again with the next change, or as the files' own list is taken.
+    if (left !== stored && !writeDraftList(namesKey, left))
+      namesHad.current.names = [...names, ...off];
+  }, [namesKey, hasDraft, files, missingFiles, stuckFiles, unsureFiles]);
   const putDraft = useCallback(
     (next: string) => {
       caretAt.current = next.length;
@@ -1703,7 +2278,7 @@ export function Composer({
   const restoreWords = useCallback(
     (
       words: string,
-      from: "engine edit" | "gateway edit" | "failed send" | "gone chip",
+      from: "gateway edit" | "failed send" | "gone chip",
       answers: string | null = null,
       // What came back was no answer, so what it is in the box with now isn't one either.
       meant: string | null = null,
@@ -1723,8 +2298,7 @@ export function Composer({
         const text = `${current}\n${words}`;
         put(text, current.length, text.length);
       } else {
-        const prefix =
-          words + (from === "engine edit" ? "\n\n" : from === "gone chip" ? " " : "\n");
+        const prefix = words + (from === "gone chip" ? " " : "\n");
         const { start, end, ...at } = dictatedAt.current;
         dictatedAt.current = { ...at, start: start + prefix.length, end: end + prefix.length };
         put(prefix + current, 0, prefix.length);
@@ -1747,20 +2321,30 @@ export function Composer({
       const begun = typed.text.trim() !== "" && !held;
       // A secret answer goes to no bot: no name goes in front of it.
       if (!held && back.typed !== typed.text) setText(back.typed, { answers: null });
+      setHandTo(back.handTo);
       if (answers !== null && begun) {
         // Never into a message: that one stays kept, and is back once the answer went.
         const { length } = back.refused;
         dictatedAt.current = { ...dictatedAt.current, start: length, end: length };
         setText(back.refused, { answers, at: { from: 0, to: length } });
       } else restoreWords(back.refused, from, answers, question);
-      setHandTo(back.handTo);
     },
     [restoreWords, setText, setHandTo],
   );
+  // A missing private mark proves nothing once a run ends. Only this box knows which
+  // originals it sent without a secret. Keep no names or bytes for recall.
+  const lastFiles = useRef<{
+    draft: string;
+    sendId: string;
+    messageId?: string;
+    ordinary: boolean[];
+  } | null>(null);
   // One submit sends once: while a send is on its way, another does nothing.
   const submitting = useRef(false);
   // What came back while the box handed something off goes in once that is out.
   const keptOut = useRef(false);
+  /** Whether words or files are on their way into the box, or an answer out of it. */
+  const boxBusy = useRef(false);
   const [handOffs, setHandOffs] = useState(0);
   const handedOff = useCallback(() => {
     submitting.current = false;
@@ -1793,6 +2377,10 @@ export function Composer({
   // it does as this is first drawn: a chat not open yet has no list to read. A read that failed is
   // asked again only once either changes; until then the chip stays.
   const chipsBack = useRef(tokens);
+  const teamHeld = useClawtrateSelector(
+    (state) => state.tasksByBot[bot.id]?.find((task) => task.key === taskKey)?.teamHeld,
+  );
+  const teamWait = teamHeld ? `${bot.name} is paused on this team. Sends after Resume.` : null;
   const taskListed = useClawtrateSelector(
     (state) => state.tasksByBot[bot.id]?.some((task) => task.key === taskKey) === true,
   );
@@ -1802,7 +2390,7 @@ export function Composer({
     const listed = async ({ name, insert }: MenuRow) => {
       const query = name.slice(0, MAX_MENU_QUERY_CHARS);
       const read = { type: "readComposerMenu", key: taskKey, trigger: "/", query } as const;
-      return (await bridge.invoke(read)).some((row) => row.insert === insert);
+      return menuRowsOf(await bridge.invoke(read)).some((row) => row.insert === insert);
     };
     const settle = (still: boolean[]) => {
       // Sent before the answer came: its message goes as it was pressed.
@@ -1829,27 +2417,43 @@ export function Composer({
   );
   /**
    * Whether a message put in the box would be the answer to a question there. One that was queued
-   * behind that question goes in as that again, where the box has no answer yet.
+   * behind that question goes in as that again, where the box has no answer yet. One the person took
+   * out themselves (`edited`) goes ahead of an answer whose question has gone, as Edit puts it there.
    */
-  const boxAnswers = useCallback((queuedOn: string | null) => {
-    const home = draftHome(draftNow.current);
-    const words = readDraft(home).trim() !== "";
-    if (words && isSecretDraft(home)) return true;
-    const asks = asksNow.current;
-    if (asks === null) return false;
-    return words || asks.secret || queuedOn === null || asks.question !== queuedOn;
-  }, []);
+  const boxAnswers = useCallback(
+    (queuedOn: string | null, edited = false) => {
+      const home = draftHome(draftNow.current);
+      const words = readDraft(home).trim() !== "";
+      if (words && isSecretDraft(home)) return true;
+      // Once this box is gone it no longer hears of a question: the engine's list says.
+      const listed = !here.current && asksIn(bridge.getState(), home);
+      const asks = here.current ? asksNow.current : listed ? LISTED_ASK : null;
+      // An answer that was begun is one still with its question gone, or begun in another box.
+      if (asks === null) return words && !edited && draftAnswers(home) !== null;
+      return words || asks.secret || queuedOn === null || asks.question !== queuedOn;
+    },
+    [bridge],
+  );
   /**
    * Whether the box holds what a message for `to` can't go in with: an answer, or anything for
    * another bot, as either would then go where the other does.
    */
   const boxTaken = useCallback(
-    (to: HandTo | null, queuedOn: string | null) => {
-      if (boxAnswers(queuedOn)) return true;
+    (to: HandTo | null, queuedOn: string | null, apart = false, edited = false) => {
       const home = draftHome(draftNow.current);
+      if (editing(home) !== null || boxAnswers(queuedOn, edited)) return true;
+      // A send empties this window's box. Another window may since have filled it for a
+      // different bot or a question. Leave the return beside that draft, also on a later retry.
+      const kept = keptEntry(home);
+      // A reopened box can still name a question that has closed. boxAnswers covers a live one.
+      const otherAnswer =
+        kept.answers !== null &&
+        (!here.current || !keepsOwn(home) || kept.answers !== draftAnswers(home));
+      const otherBot = keptNeedsRecipient(home) || keptHandTo(home)?.botId !== to?.botId;
+      if (kept.words.trim() && (otherAnswer || otherBot)) return true;
       const words = readDraft(home).trim() !== "";
       const goes = readDraftHandTo(home);
-      if (goes?.botId === to?.botId) return false;
+      if (!apart && goes?.botId === to?.botId) return false;
       const at = home.indexOf("|");
       return (
         words ||
@@ -1874,16 +2478,21 @@ export function Composer({
   const storeDraft = useCallback(() => storeAgain(draftHome(draftNow.current), place), [place]);
   /** The words of a message that didn't go, back among those that did so before, as pressed. */
   const restoreSent = useCallback(
-    (at: number, words: string) => {
+    (at: number, words: string, mark?: (draft: string) => void, paragraph = false) => {
       const home = draftHome(draftNow.current);
-      const box = readDraft(home);
-      const back = cameBack(home, { at, text: words }, box);
+      // boxTaken has checked who these words are for. Keep another window's message too,
+      // before setText replaces the shared draft.
+      const others = othersWords(home);
+      const box = joined(readDraft(home), others);
+      if (others) takeOver(home);
+      const back = cameBack(home, { at, text: words, paragraph }, box);
       // Words being dictated go on where they were.
       const moved = (place: number) =>
         place < back.from ? place : Math.min(place, box.length) + back.text.length - box.length;
       const { start, end } = dictatedAt.current;
       dictatedAt.current = { ...dictatedAt.current, start: moved(start), end: moved(end) };
       const to = back.from + back.text.length - box.length;
+      mark?.(back.text);
       setText(back.text, {
         answers: null,
         message: true,
@@ -1895,16 +2504,23 @@ export function Composer({
   );
   /** Null once it is in its chat or back in the box, else why it is back while it waits for that. */
   const comeBack = useCallback(
-    (send: KeptSend, became: Became, behind: boolean) => {
+    (
+      send: KeptSend,
+      became: Became,
+      behind: boolean,
+      mark: MarkReturn,
+      goesInto: (home: string) => void,
+    ) => {
       const home = draftHome(draftNow.current);
-      // Ended before the box was emptied: its words are there still.
+      // The app can end before the box is emptied, or while putting the message back.
+      const returned = alreadyBack(send, readDraft(home));
       const there =
-        !send.emptied &&
-        stillHolds(home, send.text) &&
-        readDraftHandTo(home)?.botId === send.handTo?.botId;
+        send.into === true ||
+        (((!send.emptied && stillHolds(home, send.text)) || returned) &&
+          readDraftHandTo(home)?.botId === send.handTo?.botId);
       if (became.found === "sent") {
         letGoIds(heldOf(send.files), bridge);
-        if (!there) return null;
+        if (!there || returned) return null;
         const at = { from: 0, to: 0 };
         setText(withoutSent(home, send.text), { answers: null, sent: send.text, at });
         setHandTo(null);
@@ -1913,7 +2529,10 @@ export function Composer({
         const chips = send.chips.map(({ insert }) => insert);
         setTokens((current) => current.filter(({ insert }) => !chips.includes(insert)));
         setTaskKeys((current) => current.filter((key) => !send.tasks.includes(key)));
-        for (const { id } of send.quotes) removeQuote(place, id);
+        const shown = quotesAt(place);
+        for (const { id } of send.quotes) removeQuote(place, id, shown);
+        // The app ended before the draft set aside for it was back.
+        if (send.corrects && send.corrects === editing(home)?.original.id) endEdit(home);
         return null;
       }
       // One that may have arrived can still be edited there.
@@ -1924,11 +2543,20 @@ export function Composer({
         keptOut.current = true;
         return why;
       }
-      if (!there && (behind || boxTaken(send.handTo, queuedOn))) return why;
+      const edited = send.edit !== undefined;
+      const apart = send.checking || send.alone;
+      if (!there && (behind || boxTaken(send.handTo, queuedOn, apart, edited))) return why;
+      // It is out of its chat, though Edit never heard so: it is edited from here on (#6500).
+      const out = edited && send.alone && why.title === TAKEN_BACK;
+      if (out && !boxBusy.current && editInBox(home, send)) return null;
+      // A completed write already had its recipient. Another window may have chosen one since.
       if (!there) {
         returnDraftApp(home, send.app);
-        if (send.text !== "") restoreSent(send.at, send.text);
         setHandTo(send.handTo);
+        if (send.text !== "") {
+          goesInto(home);
+          restoreSent(send.at, send.text, (draft) => mark(draft, why), send.paragraph);
+        }
       }
       if (queuedOn !== null) queueAgain(queuedOn);
       const files = send.files.map(
@@ -1940,19 +2568,22 @@ export function Composer({
           name,
           mimeType,
           bytes,
+          reading: original,
           missing = "gone",
         }): Attached => {
-          const secret = besideSecret && { besideSecret };
-          if (info) return { ...attachedAs(info), onEngine: true, ...secret };
+          const context = besideSecret
+            ? { besideSecret: true as const }
+            : restoredReading(original);
+          if (info) return { ...attachedAs(info), onEngine: true, ...context };
           // The host says right after whether it is there still.
           if (held)
             return {
               ...attachedAs(held),
-              ...secret,
+              ...context,
               ...(unkept ? { unkept } : !besideSecret && { wasNamed: true as const }),
             };
           const lost = { id: randomId(), fileName: name, mimeType, sizeBytes: bytes };
-          return { ...attachedAs(lost), info: null, missing, ...secret };
+          return { ...attachedAs(lost), info: null, missing, ...context };
         },
       );
       changeFiles((current) => {
@@ -2003,7 +2634,7 @@ export function Composer({
   const unsent = useCallUnsent();
   const takenUnsent = useRef<typeof unsent>(null);
   useEffect(() => {
-    if (!unsent || takenUnsent.current === unsent) return;
+    if (!unsent || takenUnsent.current === unsent || edit !== null) return;
     takenUnsent.current = unsent;
     restoreMeant({ text: unsent.text, handTo: null }, "failed send");
     onNotice({
@@ -2011,7 +2642,7 @@ export function Composer({
       reason: unsent.reason,
       week: { refused: unsent.refused, how: "send" },
     });
-  }, [unsent, restoreMeant, onNotice]);
+  }, [unsent, edit, restoreMeant, onNotice]);
   /** How the words that Dictate puts in the field now are written: its change says nothing of them. */
   const placing = useRef<Written | null>(null);
   const putWords = useCallback(
@@ -2039,9 +2670,15 @@ export function Composer({
     },
     [setText],
   );
+  // Changing the app tag changes how the words are saved, even while the same microphone listens.
+  const putHere = useRef(putWords);
+  useLayoutEffect(() => {
+    putHere.current = putWords;
+  }, [putWords]);
   const dictation = useMemo(
-    () => (speech ? createDictation(speech, setDictating, putWords) : null),
-    [speech, putWords],
+    () =>
+      speech ? createDictation(speech, setDictating, (words) => putHere.current(words)) : null,
+    [speech],
   );
   // Another task or bot opened, or the conversation left: the words heard so far go into this
   // task's draft, written as the composer goes, and the microphone is let go. A stand-in's
@@ -2073,6 +2710,8 @@ export function Composer({
         };
       if (!words) return;
       const home = draftHome(now.current);
+      // boxLeft released the choices shown with a draft this window hadn't written yet.
+      if (!typedHere(home)) takeOver(home, at.current.choices);
       // The box's own words may stand under others there now (`followDraft`): so do these.
       const [draft, own] = [readDraft(home), boxNow.current];
       const under = own !== "" && draft.endsWith(own) ? draft.length - own.length : 0;
@@ -2082,10 +2721,8 @@ export function Composer({
         : joined(draft, words);
       draftAnew(home);
       const { answers, begun, passing } = at.current;
-      const there = draftAnswers(home);
-      // Beside words that aren't this box's, they are an answer only where both are, to one question.
-      const beside = placed ? there : together(there, begun);
-      const meant = draft.trim() === "" ? begun : beside;
+      // Another window can change what the same words answer.
+      const meant = draft.trim() === "" ? begun : together(draftAnswers(home), begun);
       writeWords(home, text, { answers, passing, ...(answers === null && { mixed: true }), meant });
       draftWritten(home);
       if (unsure) sayWhy(home, checkDictated(replacedIn(home, draft, at.current)));
@@ -2093,12 +2730,12 @@ export function Composer({
   }, [dictation, speech]);
   const listening = dictating.phase !== "off";
   const dictationLine = dictating.phase === "off" ? dictating.line : null;
-  // What Done says of words never settled holds for the draft as it left it: a change of the words,
-  // a send or the switch turned off ends it.
-  const unsettled = dictationLine?.kind === "unconfirmed" || dictationLine?.kind === "unheard";
+  // What is said of a dictation that ended holds for the draft as it left it: a change of the words,
+  // a send or the switch turned off ends it. Access that was refused still is.
+  const passingLine = dictationLine !== null && dictationLine.kind !== "refused";
   useLayoutEffect(() => {
-    if (unsettled) return () => dictation?.clearLine();
-  }, [unsettled, text, dictation]);
+    if (passingLine) return () => dictation?.clearLine();
+  }, [passingLine, text, dictation]);
   // A recording that waits: with Dictate off it does so out of sight, and is back with it.
   const kept = (dictation && dictating.phase === "off" && dictating.kept) || null;
   const listensWith = useSpeechServices(bridge.speech?.services)?.dictation;
@@ -2108,10 +2745,12 @@ export function Composer({
   // An update doesn't install by itself over one, nor over a dictation under way.
   useEffect(() => {
     const at = dictation?.view();
-    const here = !!at && (at.phase !== "off" || !!at.kept);
-    holdRecording(here || (keptRecording?.home ?? false));
-  }, [dictating, dictation, keptElsewhere]);
-  useEffect(() => () => holdRecording(keptRecording?.home ?? false), []);
+    const waiting = dictation?.hasRecording()
+      ? (listedAs.get(draftKey) ?? draftKey)
+      : keptRecording?.home;
+    holdRecording(waiting ?? null, !!at && at.phase !== "off");
+  }, [dictating, dictation, keptElsewhere, draftKey]);
+  useEffect(() => () => holdRecording(keptRecording?.home ?? null), []);
   // A window hidden or closed does the same, into the box; one only behind another keeps listening.
   useLayoutEffect(() => {
     if (!dictation) return;
@@ -2142,7 +2781,10 @@ export function Composer({
     !holdsContent({ text: "", files, tokens, quotes, linked: taskKeys }) &&
     !quotesKeptAt(gatewayId, taskKey) &&
     !listening;
+  const { question: meantFor, press } = useDraftAnswers(draftKey);
   useEffect(() => {
+    // An answer on its way is still in the box: what is put in now would go with it.
+    if (press) return;
     const words = takeLinkWords(gatewayId, taskKey);
     if (!words) return;
     if (words.once && (text === words.text || text.endsWith(`\n\n${words.text}`))) return;
@@ -2153,20 +2795,22 @@ export function Composer({
     else return setLeftOut({ words: words.text, draft: draftKey });
     setLeftOut(null);
     linkWordsIn.current += 1;
-  }, [linkArrivals, gatewayId, taskKey, draftKey, text, putDraft, appendDraft, textAlone]);
+  }, [linkArrivals, gatewayId, taskKey, draftKey, text, putDraft, appendDraft, textAlone, press]);
   if (leftOut && ((text === "" && textAlone) || draftHome(leftOut.draft) !== draftKey))
     setLeftOut(null);
   /** The example in a task of its own, unsent: this draft stays where it is. */
+  const captureChat = useContext(ChatOrigin);
   const startingExample = useRef(false);
   const exampleInNewTask = async () => {
     if (!leftOut || !openTask || gatewayId === null || !connected || startingExample.current)
       return;
     startingExample.current = true;
+    const stillHere = captureChat();
     try {
       const { key } = await bridge.invoke({ type: "newTask", botId: bot.id, label: null });
       // The person went elsewhere meanwhile: they stay there.
-      if (!here.current || bridge.getState().connection.gatewayId !== gatewayId) return;
-      setLeftOut(null);
+      if (!stillHere() || bridge.getState().connection.gatewayId !== gatewayId) return;
+      if (here.current) setLeftOut(null);
       addLinkWords({ gatewayId, taskKey: key, text: leftOut.words, onlyEmpty: true });
       openTask(bot.id, key);
     } catch (error) {
@@ -2217,6 +2861,11 @@ export function Composer({
     dictatedAt.current = {
       start: field?.selectionStart ?? text.length,
       end: field?.selectionEnd ?? text.length,
+      // With no words yet the box can show an app that nothing has written down (`setText`).
+      choices: {
+        ...draftChoices(draftKey),
+        app: readDraftApp(draftKey) ?? restoredApp ?? besideApp ?? null,
+      },
       ...said,
       field,
     };
@@ -2254,11 +2903,19 @@ export function Composer({
   // message has its own files, independent of what's in the box.
   const canJoin = (withFiles: boolean) =>
     live?.steerable !== false && !(withFiles && live?.filesWait);
-  const decided = !canJoin(files.length > 0 || reading !== null)
-    ? "queue"
-    : live?.steerable && !queueSends
-      ? "steer"
-      : null;
+  // What is typed now waits too when it's for something else than that turn began on (`message.send`).
+  const sendsApart = useClawtrateSelector(
+    (state) =>
+      state.tasksByBot[bot.id]?.some((task) => task.key === taskKey && task.sendsApart === true) ===
+      true,
+  );
+  const waitingApart = useWaitingApart(taskKey);
+  const decided =
+    sendsApart || !canJoin(files.length > 0 || reading !== null)
+      ? "queue"
+      : live?.steerable && !queueSends
+        ? "steer"
+        : null;
   // The engine keeps no message for later: while it is away, Send waits as a held chat's does,
   // its reason on Send alone (`holding` is the chat's own, with its line).
   const engineAway = away !== null && holding === null;
@@ -2277,17 +2934,17 @@ export function Composer({
     // A path, such as "/tmp/notes", is no command.
     command: /^\s*\/[^\s/]+(\s|$)/.test(text),
     chosen: decided ?? (chosen && chosen.run === runId ? chosen.mode : null),
-    queueFor,
+    // A waiting message is no answer, whatever is asked.
+    queueFor: edit === null ? queueFor : (openQuestion(transcript, engine === true)?.id ?? null),
     queueSends,
   };
-  const secret = secretAsked(transcript, viewOf);
+  const secret = edit === null ? secretAsked(transcript, viewOf) : null;
   // A message begun before a secret was asked for is no answer: it goes as one with a file does.
   const begun = secret !== null && text.trim() !== "" && secretAnswerTo(draftKey) === null;
   /** A secret was asked for since the file picker was last opened: what it brings may be part of that. */
   const secretSincePick = useRef(false);
   // Nor do words answer any other question they weren't begun for.
   const boxAsks = boxQuestion(transcript, viewOf);
-  const meantFor = useDraftAnswers(draftKey);
   const boxEmpty = !holdsContent({ text, files, tokens, quotes, linked: taskKeys });
   const asMessage =
     boxAsks !== null &&
@@ -2308,7 +2965,8 @@ export function Composer({
             placeholder: `Message ${bot.name}`,
           };
   // Said with the way back, while the words could be the answer from here.
-  const saysMessage = !chooseBot && !!behind?.answers && handTo === null && holding === null;
+  const saysMessage =
+    !chooseBot && !!behind?.answers && handTo === null && holding === null && edit === null;
   // The run that words typed now go on in: they answer what it asked. Once it has ended, its question
   // is answered by a message like any other.
   const answered = handTo === null && view.mode === "hold" && live?.id === view.answers?.runId;
@@ -2319,12 +2977,54 @@ export function Composer({
     const unread = boxOf.current !== draftKey && readDraft(draftKey) !== "";
     boxOf.current = draftKey;
     if (boxEmpty && !unread) {
-      boxEmptied(draftKey, boxAsks);
+      boxEmptied(draftKey, boxAsks, text);
       // The menu's choice was for the words that are gone. One in place of a secret stays.
       if (boxAsks !== null) setQueueFor((current) => (current === boxAsks ? null : current));
     } else boxBegun(draftKey, text);
   }, [boxEmpty, boxAsks, meantFor, draftKey, text]);
   useLayoutEffect(() => () => boxLeft(draftKey), [draftKey]);
+  const clearAnswer = useCallback(
+    (home: string, words: string, question: string) => {
+      const kept = keptEntry(home);
+      const same = kept.words === words && kept.answers === question;
+      // Words with no room in the storage left an earlier draft of theirs there.
+      if (!kept.words || same || unkeptDrafts().has(home)) {
+        endWhy(home);
+        setText("", { answers: null });
+        return;
+      }
+      // Another window has put a draft of its own there since.
+      letGoTyped(home);
+      wroteAnswers(home, kept.answers, kept.sent ? null : undefined);
+      draftWritten(home);
+    },
+    [setText],
+  );
+  useLayoutEffect(() => {
+    if (!engine || !meantFor || !text || isSecretDraft(draftKey)) return;
+    const sent = answerPress(draftKey);
+    if (sent && (!connected || !sameShown(sent, bridge.getState().connection))) {
+      setDraftAnswers(draftKey, meantFor, null);
+      return;
+    }
+    const card = recordedQuestions?.find((each) => each.id === meantFor);
+    const secret = card?.delivery !== undefined || card?.questions.some((item) => item.secret);
+    if (!secret && (!card || card.status === "pending")) {
+      if (sent === null && !whyBack(draftKey).some((line) => line.title === UNCONFIRMED))
+        sayWhy(draftKey, CAME_BACK.unsure);
+      return;
+    }
+    // Older records say only that the question was answered.
+    const given = (card?.raw as { answer?: { text?: unknown; optionId?: unknown } } | null)?.answer;
+    const confirmed =
+      sent !== undefined &&
+      card?.status === "answered" &&
+      typeof given?.optionId !== "string" &&
+      (typeof given?.text !== "string" || given.text === trimTyped(text));
+    if (secret || confirmed) return clearAnswer(draftKey, text, meantFor);
+    if (sent === null) endWhy(draftKey);
+    setDraftAnswers(draftKey, null);
+  }, [engine, meantFor, text, recordedQuestions, draftKey, press, connected, bridge, clearAnswer]);
   // What the words the box was emptied of were for: Undo brings that back with them.
   const stood = useRef<{ text: string; meant: string | null } | null>(null);
   const emptied = useRef(new Map<string, string | null>());
@@ -2371,6 +3071,11 @@ export function Composer({
   const secretTo = secretAnswerTo(draftKey);
   // An answer can outlive its question, including after a refusal or Undo.
   const privateAnswer = secretTo ?? secret;
+  const returning = useContext(DraftReturn);
+  useLayoutEffect(() => {
+    const field = focusRef.current;
+    if (returning && field) return returning.bind(field, draftKey, privateAnswer !== null);
+  }, [returning, focusRef, draftKey, privateAnswer]);
   const { mask, hide: hideAnswer } = useAnswerMask(
     JSON.stringify([draftKey, secret, boxAsks, privateAnswer]),
     answering || listening,
@@ -2398,15 +3103,23 @@ export function Composer({
   // While a secret is asked for, whatever else keeps the box from answering now.
   const asks = secret !== null || (view.answers !== null && view.mode === "hold");
   const { queueQuestion } = view;
+  // Until the chat is read on this connection, the engine's list says whether a question is open.
+  const notRead = transcript?.status !== "ready" || transcript.behind === true;
+  const listAsks = useClawtrateSelector(
+    (state) => engine && notRead && asksIn(state, draftHome(draftKey)),
+  );
   useLayoutEffect(() => {
-    asksNow.current = asks ? { question: queueQuestion, secret: secret !== null } : null;
-  }, [asks, queueQuestion, secret]);
+    if (asks) asksNow.current = { question: queueQuestion, secret: secret !== null };
+    else asksNow.current = listAsks ? LISTED_ASK : null;
+  }, [asks, listAsks, queueQuestion, secret]);
   // What came back and waits for the box goes in once that is free. Also with no connection: the
   // host may have it on its way still, or have seen its end.
   const boxFree =
     !answering &&
     !asks &&
+    !listAsks &&
     handTo === null &&
+    edit === null &&
     !holdsContent({ text, files, tokens, quotes, linked: taskKeys });
   const cameToWait = useSyncExternalStore(onKeptSends, sendsBack, sendsBack);
   // Each message whose run finished; as words, so that a reply being written looks at nothing again.
@@ -2435,6 +3148,7 @@ export function Composer({
     comeBack,
     storeDraft,
     boxFree,
+    edit,
     cameToWait,
     handOffs,
   ]);
@@ -2443,7 +3157,7 @@ export function Composer({
   // changes what is refused. The request is the one the engine would build: the words as sent,
   // a command chip's text in front, and each file as the request names it.
   const refusalOf = (file: Attached) =>
-    (file.missing && MISSING_CHIP[file.missing]) ??
+    (file.missing && (mayBeRemoved(file) ? MAYBE_REMOVED_CHIP : MISSING_CHIP)[file.missing]) ??
     (file.unreadable && UNREAD_CHIP) ??
     file.error ??
     refusalFor({ size: file.bytes, type: file.mimeType, name: file.name }, ceilings);
@@ -2455,25 +3169,43 @@ export function Composer({
         ceilings,
       )
     : null;
-  const whole = messageRefusal(
-    {
-      sessionKey: taskKey,
-      text: composedText(tokens, quotes, withThreadLinks(text, linked)),
-      idempotencyKey: "x".repeat(36),
-      queueMode: view.mode === "steer" ? "steer" : "followup",
-      files: [
-        ...files.map((file) => ({
-          fileName: file.name,
-          mimeType: file.mimeType,
-          bytes: file.bytes,
-        })),
-        ...(readingFile
-          ? [{ fileName: readingFile.name, mimeType: readingFile.type, bytes: readingFile.bytes }]
-          : []),
-      ],
-    },
-    ceilings,
-  );
+  const wholeRefusal = (all: readonly Attached[]) =>
+    messageRefusal(
+      {
+        sessionKey: taskKey,
+        text: composedText(tokens, quotes, withThreadLinks(text, linked)),
+        idempotencyKey: "x".repeat(36),
+        queueMode: view.mode === "steer" ? "steer" : "followup",
+        files: [
+          ...all.map((file) => ({
+            fileName: file.name,
+            mimeType: file.mimeType,
+            bytes: file.bytes,
+          })),
+          ...(readingFile
+            ? [{ fileName: readingFile.name, mimeType: readingFile.type, bytes: readingFile.bytes }]
+            : []),
+        ],
+      },
+      ceilings,
+    );
+  const wholeRefused = wholeRefusal(files);
+  // A file that couldn't be removed never goes. One that could go holds Send until the person has
+  // chosen; one that can't as things are stays behind, and the rest goes without it.
+  const stillThere = files.filter(isStillOn);
+  const canGo = (file: Attached) =>
+    handTo === null && wholeRefused === null && refusalOf(file) === null;
+  const staysHolding = stillThere.filter(canGo);
+  const leftBehind = stillThere.filter((file) => !canGo(file));
+  const going = leftBehind.length > 0 ? files.filter((file) => !leftBehind.includes(file)) : files;
+  const whole = leftBehind.length > 0 ? wholeRefusal(going) : wholeRefused;
+  const namesOf = (all: readonly Attached[]) => all.map(({ name }) => name);
+  const refusedSays =
+    staysHolding.length > 0
+      ? refusedNote(namesOf(staysHolding))
+      : leftBehind.length > 0
+        ? leftOutNote(namesOf(leftBehind))
+        : null;
   const tooMuch = whole !== null;
   // The "/" menu's rows, when they have been read: they tell a typed command's kind.
   const slashRows = menuRows?.trigger === "/" ? menuRows.rows : null;
@@ -2483,16 +3215,38 @@ export function Composer({
   const linkRefused = taskKeys.map((key) => refusedLinks[key]?.reason).find(Boolean) ?? null;
   // A message to another bot takes words and links only: nothing else waits behind Send unsaid.
   const handCarries =
-    handTo !== null && (files.length > 0 || quotes.length > 0 || readingFile !== null);
+    handTo !== null && (going.length > 0 || quotes.length > 0 || readingFile !== null);
   const refused =
+    chooseFile !== null ||
     secretStays !== null ||
     handCarries ||
     linkRefused !== null ||
     linksOver !== null ||
-    files.some((file) => refusalOf(file) !== null) ||
+    going.some((file) => refusalOf(file) !== null) ||
     readingRefused !== null ||
     tooMuch ||
     quotesRefused !== null;
+  /** Takes these off the message; false when one has to stay (`takesOff`), which the box then says. */
+  const removeFiles = (gone: readonly Attached[]): boolean => {
+    if (gone.some(isOpen)) setReadingOff(true);
+    const off = gone.filter((file) => takesOff(draftKey, file));
+    // What the host holds for them is free again at once, except of a waiting message, whose Cancel
+    // has it back.
+    const waited = (id: string) => edit?.original.files.some(({ info }) => info?.id === id);
+    const attachmentIds = off.flatMap(({ info, missing }) =>
+      info && !missing && !waited(info.id) ? [info.id] : [],
+    );
+    if (attachmentIds.length > 0) void bridge.send({ type: "releaseAttachments", attachmentIds });
+    setFiles((current) => current.filter(({ key }) => !off.some((each) => each.key === key)));
+    if (off.length === gone.length) {
+      focusRef.current?.focus();
+      return true;
+    }
+    const on = gone.filter((file) => !off.includes(file));
+    const could = on.filter(canGo);
+    onAnnounce(could.length > 0 ? refusedNote(namesOf(could)) : leftOutNote(namesOf(on)));
+    return false;
+  };
   // A file the limits admit is on its way to the host until the host holds it.
   const pending = (file: Attached) => !file.info && refusalOf(file) === null;
   // From when it is added until a restart would find it here. One that a limit refuses isn't saved,
@@ -2506,10 +3260,13 @@ export function Composer({
     refusalOf(file) === null &&
     unkeptNote(file.unkept) === null;
   const twins = toldApartFiles(files);
-  const uploading = files.some(pending);
+  const uploading = going.some(pending);
   // A chip waits while its skill is on its way onto the task, or off it again (Undo).
   const attaching = tokens.some((token) => token.attach || token.insert === detaching);
-  const hasContent = holdsContent({ text, files, tokens, quotes, linked });
+  useLayoutEffect(() => {
+    boxBusy.current = answering || listening || uploading || attaching;
+  }, [answering, listening, uploading, attaching]);
+  const hasContent = holdsContent({ text, files: going, tokens, quotes, linked });
   const ready =
     !chooseBot &&
     !bot.missingFolder &&
@@ -2518,28 +3275,41 @@ export function Composer({
     !uploading &&
     !attaching &&
     !waitsForStop &&
+    !filesUnsure &&
+    staysHolding.length === 0 &&
     holding === null &&
     !engineAway;
-  const canSend = hasContent && ready;
-  const unreadAt = files.findIndex((file) => file.unreadable);
+  const canSend = hasContent && ready && !press;
+  const unreadAt = files.findIndex((file) => file.unreadable && going.includes(file));
   const unread = files[unreadAt];
   const unreadPlace = twins[unreadAt]?.place;
+  const unreadName = unread && `${unread.name}${unreadPlace ? ` (${unreadPlace})` : ""}`;
+  const unsureSays = files.length === 1 ? UNSURE_ONE : UNSURE;
   const refusalReason =
     holding ??
     (engineAway ? away : null) ??
     (refused
       ? ((secretStays && `${secretStays.title} ${secretStays.text}`.trim()) ??
+        chooseFile ??
         (handCarries ? HAND_TO_WORDS.carriesOnly : null) ??
         (linkRefused && (linksGoneNote ?? linkRefused)) ??
         linksOver ??
         quotesRefused ??
         readingRefused ??
         whole ??
-        missingFilesReason(files) ??
+        refusedFilesReason(going) ??
+        missingFilesReason(
+          going,
+          going.some((file) => file.missing && mayBeRemoved(file)),
+        ) ??
         (unread
-          ? `Choose ${unread.name}${unreadPlace ? ` (${unreadPlace})` : ""} again, or remove it to send without it.`
+          ? mayBeRemoved(unread)
+            ? `Remove ${unreadName} to send without it.`
+            : `Choose ${unreadName} again, or remove it to send without it.`
           : "Remove the files that are too large to send."))
-      : null);
+      : null) ??
+    (staysHolding.length > 0 ? refusedSays : null) ??
+    (filesUnsure ? unsureSays.note : null);
 
   const teamName = team?.name ?? null;
   const openChat = team?.open ?? null;
@@ -2552,7 +3322,7 @@ export function Composer({
       onAnnounce(TEAM_CHAT_WORDS.stoppingSaid(teamName));
       void bridge.send({ type: "stopBotTeam", key: taskKey }).catch((error: unknown) =>
         onNotice({
-          title: TEAM_CHAT_WORDS.notStopped(teamName),
+          title: TEAM_CHAT_WORDS.notStopped(teamName, error),
           reason: error instanceof Error ? error.message : String(error),
         }),
       );
@@ -2575,8 +3345,8 @@ export function Composer({
     for (const notice of notices)
       if (notice.title === STILL_IN_COMPOSER || (notice.week && "how" in notice.week))
         onDismissNotice(notice.id);
-    if (unsettled) dictation?.clearLine();
-  }, [notices, onDismissNotice, unsettled, dictation]);
+    if (passingLine) dictation?.clearLine();
+  }, [notices, onDismissNotice, passingLine, dictation]);
 
   // A page's edits, applied (#3866): one message of this task, sent as Send sends one, with its
   // notices, as a reply to the message of the version on screen. Whatever is in the field stays
@@ -2661,6 +3431,22 @@ export function Composer({
     },
     [draftKey, text],
   );
+  /** Whether anything is on its way into the box or out of it: no other draft goes in meanwhile. */
+  const busy = () =>
+    boxBusy.current ||
+    submitting.current ||
+    tookOut.current !== null ||
+    isLooking(draftKey) ||
+    !!answerPress(draftKey);
+  /** Nothing of what was changed is sent: the message is as it was. */
+  const cancel = () => {
+    if (submitting.current || isLooking(draftKey)) return;
+    if (listening) dictation?.discard();
+    const waits = connected && (!!live || shelfMessages(transcript).some(waitsItsTurn));
+    if (!cancelEdit(bridge, draftHome(draftKey), taskKey, waits))
+      onNotice({ title: "Couldn't bring your draft back.", reason: NO_ROOM_TO_SETTLE });
+    draftBackAt.current = performance.now();
+  };
   /**
    * The one send operation: Enter, Send and the menu all come here. The send
    * takes the draft and its files at once, so the field is free for the next
@@ -2672,9 +3458,11 @@ export function Composer({
   const newTasks = takesChats(bot) && !app;
   const sendAs = useCallback(
     async (how: SendMode | "new-task", quoteOnly = false, pastWeek = false, asAnswer = false) => {
-      if (chooseBot) return;
+      // What is drawn, and pressed, is the draft before the one in the box now.
+      if (chooseBot || swapped.current) return;
       const question = (asAnswer ? behind : view)?.answers ?? null;
       const home = draftHome(draftNow.current);
+      if (answerPress(home)) return;
       if (!mayGo(home, quoteOnly ? "send" : how, handTo === null ? question : null)) {
         // Said above the box already, unless another key or the menu asked for this.
         if (!secretStays && !waitsForStop && !view.offline && holding === null)
@@ -2716,7 +3504,8 @@ export function Composer({
       // may begin like it.
       const theme =
         !secretly &&
-        files.length === 0 &&
+        edit === null &&
+        going.length === 0 &&
         tokens.length === 0 &&
         quotes.length === 0 &&
         linked.length === 0 &&
@@ -2758,32 +3547,51 @@ export function Composer({
         return;
       }
       if (goes()) return;
+      // Another window may have taken one of these files off since: the box asks, and nothing goes.
+      if (mayHaveLeft(draftKey)) return;
       // Words alone, while a question that takes typed text is open, answer it as its own
       // "Type your own answer" does: no message waits behind the question to run after it. A quote
       // sent from its own box is a message, whatever `view` said before it was added.
-      if (how === "hold" && !quoteOnly && question !== null && handTo === null) {
+      if (how === "hold" && !quoteOnly && question !== null && handTo === null && edit === null) {
         takeDraft();
         const words = text;
         hideAnswer();
-        setAnswering(true);
-        setText("", { answers: null });
+        const sending = engine && !secretly ? shownStamp(bridge.getState().connection) : null;
+        const stillOurs = sending && beginAnswer(home, question.id, sending);
+        if (sending) {
+          endWhy(home);
+          handedOff();
+        } else {
+          setAnswering(true);
+          setText("", { answers: null });
+        }
         const failed = await pressQuestion(
           bridge,
           bridge.invoke,
-          shownStamp(bridge.getState().connection),
+          sending ?? shownStamp(bridge.getState().connection),
           {
             type: "answerQuestion",
             key: taskKey,
             questionId: question.id,
+            ...(engine && !view.asMessage && { liveOnly: true as const }),
             answers: answersOf(question.questions, {
               [question.questions[0]!.id]: typedDraft(words),
             }),
           },
         );
-        handedOff();
-        setAnswering(false);
+        if (stillOurs) {
+          if (!stillOurs()) return;
+          if (failed === null) clearAnswer(home, words, question.id);
+          else {
+            endWhy(home);
+            setDraftAnswers(home, question.id);
+          }
+        } else {
+          handedOff();
+          setAnswering(false);
+        }
         if (failed === null) onAnnounce("Answer sent");
-        else {
+        else if (!sending) {
           // Back in the box a secret is still one, also with its question gone by now.
           const answers = question.questions.some((each) => each.secret) ? question.id : null;
           const now = draftHome(draftNow.current);
@@ -2791,11 +3599,12 @@ export function Composer({
           // Any other is its answer still, unless words for something else are in the box by now.
           const meant = alone ? question.id : null;
           restoreMeant({ text: words, handTo: null }, "failed send", answers, meant);
-          onNotice({ title: "Couldn't send this answer.", reason: failed, back: true });
         }
+        if (failed !== null)
+          onNotice({ title: "Couldn't send this answer.", reason: failed, back: true });
         return;
       }
-      if (how === "new-task" && files.length > 0) {
+      if (how === "new-task" && (going.length > 0 || reading !== null)) {
         // Task creation takes no files yet; nothing is sent, and nothing is lost.
         onNotice({
           title: "Couldn't start a new task.",
@@ -2815,8 +3624,9 @@ export function Composer({
       // over an open file or a message to a team still sends its quotes with the words.
       if (
         how !== "new-task" &&
+        edit === null &&
         (runId !== null || mayStop) &&
-        files.length === 0 &&
+        going.length === 0 &&
         tokens.length === 0 &&
         (quotes.length === 0 ||
           (teamName === null && reading === null && !quotes.some(({ reply }) => reply))) &&
@@ -2839,7 +3649,7 @@ export function Composer({
       // A command typed by hand whose kind isn't known yet: the "/" menu's rows are read first, so
       // quotes and tasks never go behind one of the gateway's own commands, which would drop them,
       // and a page's line goes with a skill and not with one of those.
-      const paging = how !== "new-task" && reading?.chip === true && reading.page !== null;
+      const paging = how !== "new-task" && page !== null;
       let rows = slashRows;
       if (
         (quotes.length > 0 || linked.length > 0 || paging) &&
@@ -2847,7 +3657,7 @@ export function Composer({
       ) {
         const read = { type: "readComposerMenu", key: taskKey, trigger: "/" } as const;
         endLookups(draftKey);
-        rows = await look(bridge.invoke(read).catch(() => null));
+        rows = await look(bridge.invoke(read).then(menuRowsOf, () => null));
         // A page's edits may have gone meanwhile.
         if (!sameCommand() || goes()) return;
         const refusal =
@@ -2858,6 +3668,8 @@ export function Composer({
           return;
         }
       }
+      /** A draft is set aside for this one: what comes back of it waits behind that. */
+      const alone = edit !== null && draftBelow(home);
       // One send of this task's quotes at a time, even across leaving the task and coming back. On
       // the engine the next goes behind it (`sending`), and comes back with it.
       const pressed = Date.now();
@@ -2882,20 +3694,12 @@ export function Composer({
       // The chats linked as Send was pressed, less any taken off since. One added since stays.
       const keysLeft = readDraftTasks(draftKey);
       const keysNow = taskKeys.filter((key) => keysLeft.includes(key));
-      const asKept = (file: Attached): KeptSendFile => ({
-        ...{ name: file.name, mimeType: file.mimeType, bytes: file.bytes },
-        info: file.onEngine && !file.missing ? file.info : null,
-        ...(isHere(file) && file.info && { held: file.info }),
-        ...(file.besideSecret && { besideSecret: true as const }),
-        ...(isHere(file) && file.unkept && { unkept: file.unkept }),
-        ...(file.missing && { missing: file.missing }),
-      });
-      const isPrivate = files.some((file) => file.besideSecret);
+      const isPrivate = going.some((file) => file.besideSecret);
       const marks = engine && keepsFilesAway(gateway) && isPrivate;
       // Before the message, so that the disk has both at once.
       if (marks) {
-        const going = files.filter((file) => file.info);
-        const places = going.flatMap((file, place) => (file.besideSecret ? [place] : []));
+        const held = going.filter((file) => file.info);
+        const places = held.flatMap((file, place) => (file.besideSecret ? [place] : []));
         markPrivate(draftKey, sendId, places);
       }
       /** None of it went, so there is nothing of it to edit in the chat. */
@@ -2907,12 +3711,22 @@ export function Composer({
               ...(app && { app }),
               ...(how === "new-task" && { newTask: true }),
               ...(queuedOn !== null && { queueFor: queuedOn }),
+              ...(alone && { alone: true as const }),
+              ...(edit && { corrects: edit.original.id }),
               chips: chips.map(({ kind, name, insert }) => ({ kind, name, insert })),
               tasks: keysNow,
               files: [
-                ...files.map(asKept),
+                ...going.map(asKept),
                 ...(withIt
-                  ? [{ name: withIt.name, mimeType: withIt.type, bytes: withIt.bytes, info: null }]
+                  ? [
+                      {
+                        name: withIt.name,
+                        mimeType: withIt.type,
+                        bytes: withIt.bytes,
+                        info: null,
+                        reading: { key: withIt.key, page },
+                      },
+                    ]
                   : []),
               ],
               quotes: send.quotes,
@@ -2930,7 +3744,8 @@ export function Composer({
         const back = !there && !keptSend?.dropped();
         if (back) {
           const said = { title: COULDNT_SEND, reason };
-          if (!boxTaken(goingTo, queuedOn)) restoreSent(pressed, words);
+          if (!boxTaken(goingTo, queuedOn))
+            restoreSent(pressed, words, (draft) => keptSend?.returning(draft, said));
           else if (keptSend?.waits(said, [])) return;
           else restoreMeant({ text: words, handTo: goingTo }, "failed send");
         }
@@ -2943,7 +3758,7 @@ export function Composer({
       // shows. On the engine every chip goes, or the message waits: a chip whose task the list no
       // longer holds says why on itself.
       let sent: LinkedThread[] | null | undefined = [];
-      let refusal = "Its linked chats couldn't be read. Send it again.";
+      let refusal = LINKS_UNREAD;
       if (keysNow.length > 0) {
         const read = { type: "linkTasks", keys: keysNow } as const;
         const links = bridge.invoke(engine ? { ...read, refuseUnlisted: true } : read);
@@ -2967,13 +3782,11 @@ export function Composer({
       const sentKeys = sent.map(({ link }) => link.key);
       const linkedWords = withThreadLinks(words, sent);
       const composed = composedText(chips, send.quotes, linkedWords);
-      const replies = send.quotes.flatMap(({ reply, text, cut }) =>
-        reply ? [{ ...reply, text, ...(cut && { cut }) }] : [],
-      );
+      const replies = repliesOf(send.quotes);
       // What is sent leaves the field now, before any wait: anything typed or added while the
       // reading view's file is handed over stays for the next message. A send that doesn't go
       // puts what it took back in front of it.
-      const taken = files;
+      const taken = going;
       // What is sent leaves the field: its words and its files. Anything typed or added after the
       // press stays, also in a composer drawn meanwhile where the draft went (a stand-in's, its
       // conversation arrived).
@@ -2986,10 +3799,11 @@ export function Composer({
       tookOut.current = { text: was, files: taken, chips, tasks: sentKeys };
       if (app && app === besideApp) setSentApp(app);
       setText(left, { answers: null, sent: words, at: { from: 0, to: 0 } });
-      setQueueFor(null);
+      if (edit === null) setQueueFor(null);
       // By its key: a file is another object once its preview came or gave way
       // (`limitPreviews`), or it was lost.
       const isTaken = ({ key }: Attached) => taken.some((each) => each.key === key);
+      keptSend?.taking(taken.filter(isOnlyHere));
       changeFiles((current) => current.filter((file) => !isTaken(file)));
       setTokens((current) => current.filter((token) => !chips.includes(token)));
       // Another bot chosen since is for what is typed there now.
@@ -2998,25 +3812,37 @@ export function Composer({
       setRefusedLinks({});
       setPicker(null);
       keptSend?.emptied();
+      if (edit !== null) {
+        joinEdit(draftHome(draftNow.current));
+        draftBackAt.current = performance.now();
+        // The box is drawn with the draft next, whatever that has in common with this one.
+        tookOut.current = { text: null, files: [], chips: [], tasks: [] };
+        // Those of the message as it was that the person took off, kept until now for Cancel.
+        const off = edit.original.files.flatMap(({ info }) =>
+          info && !taken.some((file) => file.info?.id === info.id) ? [info.id] : [],
+        );
+        if (off.length > 0) void bridge.send({ type: "releaseAttachments", attachmentIds: off });
+      }
       /** Its files after a refusal, as they go back to the box. */
-      const refusedWith = (error: unknown): Attached[] => {
+      const refusedWith = (error: unknown, reader?: Attached): Attached[] => {
         // What the engine keeps of them now is named by its ids, and what is gone says so.
         const became = refusedFiles(error);
-        const back = taken.map((file): Attached => {
+        const returning = reader ? [...taken, reader] : taken;
+        const back = returning.map((file): Attached => {
           const now = became?.kept.find((each) => each.id === file.info?.id);
           if (now) return { ...file, info: now.file, onEngine: true };
           const lost = became?.missing.find((each) => each.id === file.info?.id);
           return lost ? { ...file, missing: lost.why } : file;
         });
-        // The reading view's own file is attached anew by the next send, so this one goes.
-        const drawn = new Set(taken.map((file) => file.info?.id));
+        // Release only what isn't going back to the box.
+        const drawn = new Set(returning.map((file) => file.info?.id));
         const extra = became?.kept.filter((each) => !drawn.has(each.id)) ?? [];
         if (extra.length > 0)
           void bridge.send({
             type: "releaseAttachments",
             attachmentIds: extra.map((each) => each.file.id),
           });
-        else if (asked) letGoFiles([attachedAs(asked)], bridge);
+        else if (asked && !reader) letGoFiles([attachedAs(asked)], bridge);
         return back;
       };
       // A send that doesn't go puts back what it took where the draft is now: the field as it was
@@ -3033,8 +3859,15 @@ export function Composer({
         if (secretly) keepHere(home);
         // Only where its words were taken from in front of those: else they'd be lost with it.
         const partLeft = left !== "" && was !== null && toSame;
-        const asBefore = partLeft && readDraft(home) === left && readDraftHandTo(home) === null;
-        const full = asBefore ? boxAnswers(queuedOn) : boxTaken(goingTo, queuedOn);
+        const asBefore =
+          edit === null &&
+          partLeft &&
+          readDraft(home) === left &&
+          readDraftHandTo(home) === null &&
+          keepsOwn(home);
+        const full = asBefore
+          ? editing(home) !== null || boxAnswers(queuedOn)
+          : boxTaken(goingTo, queuedOn, alone);
         const { title, reason } = said;
         // It waits with its files, those the engine keeps and those held here.
         if (full && keptSend?.waits({ title, reason }, back.map(asKept))) return false;
@@ -3045,18 +3878,20 @@ export function Composer({
         if (asBefore) {
           asPressed(home, pressed, before);
           const at = { from: 0, to: before.length - left.length };
+          setHandTo(goingTo);
+          keptSend?.returning(before, { title, reason });
           setText(before, { answers: null, message: true, at });
-          setHandTo(goingTo);
         } else if (!full) {
-          if (words !== "") restoreSent(pressed, words);
           setHandTo(goingTo);
+          if (words !== "")
+            restoreSent(pressed, words, (draft) => keptSend?.returning(draft, { title, reason }));
         } else if (words !== "") restoreMeant({ text: words, handTo: goingTo }, "failed send");
         if (queuedOn !== null) queueAgain(queuedOn);
         changeFiles((current) => {
           const others = current.filter((file) => !isTaken(file));
           return inOrder(home, pressed, back, others, ({ key }) => key);
         });
-        if (missingFiles.length) setMissingFiles(missingFiles);
+        if (reminder.missingFiles.length) setReminder(reminder);
         setTokens((current) => inOrder(home, pressed, chips, current, ({ insert }) => insert));
         setTaskKeys((current) => {
           const others = current.filter((key) => !sentKeys.includes(key));
@@ -3082,10 +3917,9 @@ export function Composer({
         if (inBox) onNotice(said);
         return;
       }
-      const body =
-        asking?.chip && asking.page !== null
-          ? pagedText(composed, pageChip(asking.page), leadingCommand(chips, linkedWords, rows))
-          : composed;
+      const body = paging
+        ? pagedText(composed, pageChip(page), leadingCommand(chips, linkedWords, rows))
+        : composed;
       const attachmentIds = [
         ...taken.flatMap((file) => (file.info ? [file.info.id] : [])),
         ...(asked ? [asked.id] : []),
@@ -3143,6 +3977,16 @@ export function Composer({
           return;
         }
         for (const listener of [...sentListeners]) listener(taskKey);
+        lastFiles.current =
+          engine && taken.length
+            ? {
+                draft: draftKey,
+                sendId,
+                ordinary: taken
+                  .filter((file) => file.info)
+                  .map((file) => !file.besideSecret && !file.onEngine),
+              }
+            : null;
         const answer = await out(
           bridge.invoke({
             type: "sendMessage",
@@ -3158,22 +4002,23 @@ export function Composer({
           }),
         );
         // It went, whatever its answer says: without the engine's id, Edit goes by `sendId` alone.
+        if (lastFiles.current?.sendId === sendId && answer?.messageId)
+          lastFiles.current.messageId = answer.messageId;
         if (marks) privateSent(draftHome(draftKey), sendId, answer?.messageId);
         // The reading view gives way to this conversation, at its latest message, where the reply
         // comes, with the composer's focus there: the view it was asked from, only while that
         // file is still the one open. A step to another file meanwhile keeps that one.
         const open = currentReadingAsk();
         if (
-          asking &&
-          open?.taskKey === asking.taskKey &&
-          open.gatewayId === asking.gatewayId &&
-          open.file.key === asking.file.key
+          open?.taskKey === taskKey &&
+          open.gatewayId === gatewayId &&
+          open.file.key === (asking?.file.key ?? returned?.reading?.key)
         ) {
           readingSent(taskKey);
-          asking.onSent();
+          open.onSent();
         }
         if (view.mode === "hold") onAnnounce(engine ? "Message accepted" : "Held until you answer");
-        else if (how === "queue" || view.stopping) onAnnounce("Sends when it's done");
+        else if (how === "queue" || view.stopping) onAnnounce(teamWait ?? queuedWords(runsHeld));
       } catch (error) {
         // The engine took it, and its message is in the conversation or on its way there: it isn't
         // given back to be sent twice. A new task's says so here, since none of it shows in this one.
@@ -3184,9 +4029,24 @@ export function Composer({
         // The browser lost its host, which may have it: it is asked for once that is back.
         const cut = error instanceof HostReplyLost;
         if (cut && keptSend?.leaves()) return;
+        // Take back after a lost reply can end the call before the engine settles the
+        // original send id. Keep its files with it, outside the next draft.
+        if (unsureSend(error) && goingTo === null && how !== "new-task" && keptSend) {
+          const pending =
+            asking && asked
+              ? [...taken, { ...attachedAs(asked), reading: { key: asking.file.key, page } }]
+              : taken;
+          if (keptSend.leaves(true, pending.map(asKept))) return;
+        }
         if (!cut && !unsureSend(error)) neverWent();
-        const back = refusedWith(error);
         const week = refusedWeekLimit(error);
+        const reader =
+          week && asking && asked
+            ? { ...attachedAs(asked), reading: { key: asking.file.key, page } }
+            : undefined;
+        const back = refusedWith(error, reader);
+        const original = reader ?? returned;
+        const file = original && { key: original.key, name: original.name };
         // Beside the limit's buttons stands its own sentence: a missing file says so on its chip.
         const reason =
           (week ? null : missingFilesReason(back)) ??
@@ -3207,7 +4067,9 @@ export function Composer({
         else
           onNotice({
             ...said,
-            ...(week ? { week: { refused: week, how } } : { back: true as const }),
+            ...(week
+              ? { week: { refused: week, how, ...(file && { file }) } }
+              : { back: true as const }),
             ...(isPrivate && { private: true as const }),
           });
       } finally {
@@ -3217,12 +4079,16 @@ export function Composer({
       }
     },
     [
+      edit,
       themeCommand,
       restoredApp,
       gateway,
       transcript,
       focusRef,
       reading,
+      returned,
+      page,
+      gatewayId,
       ready,
       chooseBot,
       holding,
@@ -3232,9 +4098,9 @@ export function Composer({
       attaching,
       refused,
       text,
-      files,
+      going,
       changeFiles,
-      missingFiles,
+      reminder,
       tokens,
       handTo,
       hideAnswer,
@@ -3256,6 +4122,7 @@ export function Composer({
       taskKey,
       draftKey,
       setText,
+      clearAnswer,
       setTokens,
       setHandTo,
       restoreMeant,
@@ -3272,9 +4139,11 @@ export function Composer({
       view,
       behind,
       mayStop,
+      teamWait,
       teamName,
       stop,
       runId,
+      runsHeld,
     ],
   );
 
@@ -3332,7 +4201,7 @@ export function Composer({
         focusRef.current?.focus();
       } else if (event.key.toLowerCase() === "l" && !event.shiftKey) {
         const selected = globalThis.getSelection?.()?.toString() ?? "";
-        if (!selected.trim() || target === focusRef.current) return;
+        if (!selected.trim() || target === focusRef.current || press) return;
         event.preventDefault();
         setText(text ? `${text}\n${selected}` : selected);
         focusRef.current?.focus();
@@ -3340,7 +4209,7 @@ export function Composer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, mayStop, stop, sendAs, focusRef, setText, text, listening, dictation]);
+  }, [view, mayStop, stop, sendAs, focusRef, setText, text, press, listening, dictation]);
 
   // The "/" and "@" menus (F-071, F-070): read when a menu opens, and again with the typed query
   // when an answer hit MAX_MENU_ROWS or was read for a narrower query. Only the latest read's
@@ -3354,6 +4223,7 @@ export function Composer({
         rows:
           keepRows && current?.trigger === trigger && current.error === null ? current.rows : null,
         complete: false,
+        partial: keepRows && current?.trigger === trigger && current.partial,
         error: null,
         loading: true,
       }));
@@ -3385,8 +4255,9 @@ export function Composer({
         }),
         linkable,
       ]).then(
-        ([gatewayRows, links]) => {
+        ([answer, links]) => {
           if (asked !== menuRead.current) return;
+          const gatewayRows = menuRowsOf(answer);
           const keys = new Set(links.map(({ link }) => link.key));
           const rows = atMenuRows(
             gatewayRows,
@@ -3401,6 +4272,7 @@ export function Composer({
             query,
             rows,
             complete: gatewayRows.length < MAX_MENU_ROWS,
+            partial: gatewayRows !== answer,
             error: null,
             loading: false,
           };
@@ -3422,6 +4294,7 @@ export function Composer({
             query,
             rows: [],
             complete: false,
+            partial: false,
             error: error instanceof Error ? error.message : String(error),
             failure: error,
             loading: false,
@@ -3498,6 +4371,13 @@ export function Composer({
   // "@" typed: the closest matches first, before the menu is cut; it says when more matched.
   const atShown = picker?.trigger === "@" ? shownAt(matchedRows, picker.query) : null;
   const shownRows = atShown?.rows ?? matchedRows.slice(0, MAX_SHOWN);
+  const menuPartial =
+    atShown !== null &&
+    !atShown.more &&
+    picker!.query !== "" &&
+    menuRows?.trigger === "@" &&
+    menuRows.partial &&
+    (shownRows.length > 0 || !menuRows.loading);
   const menuLoading =
     picker !== null &&
     (menuRows === null ||
@@ -3514,14 +4394,18 @@ export function Composer({
     privateAnswer === null &&
     picker !== null &&
     !queryTooLong &&
-    (menuLoading || (menuRows !== null && menuRows.error !== null) || shownRows.length > 0);
+    (menuLoading ||
+      (menuRows !== null && menuRows.error !== null) ||
+      menuPartial ||
+      shownRows.length > 0);
   const watchCaret = (value: string, caret: number) => {
     // A menu query goes to the engine. Undo may just have put a secret back, before the next render.
     if (privateAnswer !== null || isSecretDraft(draftHome(draftNow.current)))
       return setPicker(null);
     // An "@" query goes on past a space only while it continues the open "@" menu and the list may
     // still hold a match: before it is read, while it may hold more than was read, or while a row
-    // read matches. A read that completed with nothing matching closes the menu, the words kept. A
+    // read matches; past the files searched, while the words before matched one. A read that
+    // completed with nothing matching closes the menu, the words kept. A
     // read of these words that failed keeps saying so, as no title can be told missing from it;
     // typing on closes it, the words kept.
     const continues = (phrase: string, start: number) =>
@@ -3532,6 +4416,9 @@ export function Composer({
         ? menuRows.query === phrase
         : menuRows.rows === null ||
           !menuRows.complete ||
+          (menuRows.partial &&
+            menuRows.query !== "" &&
+            menuRows.rows.some((row) => matches(row, menuRows.query))) ||
           menuRows.rows.some((row) => matches(row, phrase)));
     // "/" only at the start, and only while no skill or command is chosen (`menuAt`).
     const at = menuAt(value.slice(0, caret), tokens.length > 0 || handTo !== null, continues);
@@ -3565,6 +4452,7 @@ export function Composer({
     const line = openChat
       ? TEAM_BOX_WORDS.goesTo(name, whoMaySee(openChat.botIds, team!.members))
       : HAND_TO_WORDS.line(name, bot.name);
+    if (team?.paused?.includes(botId)) return `${name} is paused. This message will wait. ${line}`;
     return outsideTeam(botId) ? `${TEAM_BOX_WORDS.outsideLine(name)} ${line}` : line;
   };
   const choose = (row: MenuRow) => {
@@ -3736,6 +4624,7 @@ export function Composer({
   // An "@" query that went on past a space (`menuAt`): a single word or a "/" never holds one.
   const continuedPhrase = picker?.trigger === "@" && /\s/.test(picker.query);
   const onFieldKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (press) return;
     if (event.key === "Escape" && themeCommand.asking && !event.nativeEvent.isComposing) {
       event.preventDefault();
       event.stopPropagation();
@@ -3784,7 +4673,7 @@ export function Composer({
     const closeShown = event.key === "Escape" ? menuInSight() : undefined;
     const escape =
       event.key === "Escape" &&
-      mayStop &&
+      (mayStop || closeShown !== undefined) &&
       fieldEscape(event.nativeEvent, {
         menu: closeShown !== undefined,
         sheet: call?.sheet === true,
@@ -3831,14 +4720,80 @@ export function Composer({
         item?.blocks.flatMap((block) => (block.kind === "text" ? [block.text] : [])).join("\n") ??
         "";
       const replies = pending ? pending.quotes : item?.quotes;
-      if (last.trim() || replies?.length) {
+      const sent = pending ? pending.attachments : item?.attachments;
+      if (last.trim() || replies?.length || sent?.length) {
         event.preventDefault();
         // Trailing whitespace can belong to a quoted table's last row.
         const back = recalled(last);
-        const words = back.words.trim();
+        const words = trimTyped(back.words);
         setText(words, { answers: null });
         setHandTo(wentTo === undefined ? null : goesBackTo(wentTo));
         bringBack(place, back.quotes, replies);
+        if (sent?.length) {
+          // Sent ids can't be reused. Each place blocks Send until recovered, replaced or removed.
+          const messageKey = pending ? pending.id : (item?.idempotencyKey ?? item?.messageId);
+          const sendId = pending ? (pending.idempotencyKey ?? pending.id) : item?.idempotencyKey;
+          const local = lastFiles.current;
+          const known =
+            local?.draft === draftKey &&
+            (sendId !== undefined
+              ? local.sendId === sendId
+              : local.messageId !== undefined && local.messageId === item?.messageId);
+          const attachments = sent.map(({ fileName, mimeType, sizeBytes }) => ({
+            id: randomId(),
+            fileName,
+            mimeType: mimeType ?? "application/octet-stream",
+            sizeBytes: sizeBytes ?? 0,
+          }));
+          const saved =
+            engine && messageKey
+              ? filesBack(draftKey, pending?.id ?? item?.messageId ?? messageKey, {
+                  attachments,
+                  ...(sendId && { sendId }),
+                })
+              : attachments;
+          const chips = saved.map((info, index): Attached => ({
+            ...attachedAs(info),
+            ...((secretNow.current !== null || !known || !local?.ordinary[index]) && {
+              besideSecret: true as const,
+            }),
+            recalled: { message: messageKey ?? item?.id ?? "", index },
+            info: null,
+            missing: "sent",
+          }));
+          setFiles((current) => [...current, ...chips]);
+          if (messageKey) {
+            const { botHomeId, connection } = bridge.getState();
+            const shown = shownStamp(connection);
+            const restore = async () => {
+              for (const [index, chip] of chips.entries()) {
+                if (chip.besideSecret || !isDrawnPictureSize(chip.mimeType, chip.bytes)) continue;
+                const picture = await recalledPicture(
+                  bridge,
+                  taskKey,
+                  messageKey,
+                  index,
+                  chip,
+                  shown,
+                ).catch(() => null);
+                if (
+                  !here.current ||
+                  draftNow.current !== draftKey ||
+                  bridge.getState().botHomeId !== botHomeId
+                )
+                  return;
+                // One the person took off, where that couldn't be saved, never comes back to go.
+                const isRefused = refusedFilesOf(draftKey).some(({ id }) => id === chip.key);
+                // A replacement of the same name is a new chip, even if the names repeat.
+                if (picture && !isRefused)
+                  setFiles((current) =>
+                    current.map((file) => (file.key === chip.key ? picture : file)),
+                  );
+              }
+            };
+            void restore();
+          }
+        }
         const field = event.currentTarget;
         const end = words.length;
         requestAnimationFrame(() => field.setSelectionRange(end, end));
@@ -3877,6 +4832,8 @@ export function Composer({
     // A held Enter that pressed Done, sent a message or opened a link may still be repeating as
     // focus comes here with words in the field: sending them takes a new press.
     if (event.repeat) return;
+    // Nor does a second press right after Send or Cancel send the draft that has just come back.
+    if (performance.now() - draftBackAt.current < STILL_MS) return;
     if (event.shiftKey && command(event)) void sendAs("new-task");
     // At rest or where the engine only steers, Option-Enter sends as Enter does.
     else if (event.altKey && view.menu !== "idle" && decided !== "steer")
@@ -3892,6 +4849,7 @@ export function Composer({
   const pickerOpens = () => void (secretSincePick.current = secretNow.current !== null);
   const addFiles = useCallback(
     (list: FileList | File[], asked = false, insteadOf?: string) => {
+      if (press) return;
       // Added while a secret is asked for (`asked`: since the picker opened), or typed: it may be part of that.
       const beside =
         asked || secretNow.current !== null || isSecretDraft(draftHome(draftNow.current));
@@ -3908,7 +4866,7 @@ export function Composer({
         return { files: limitPreviews(gateway, draftTask, next), batchRefusal: null };
       });
     },
-    [fileLimit, gateway, draftTask],
+    [press, fileLimit, gateway, draftTask],
   );
   useImperativeHandle(attachFiles, () => (list) => addFiles(list), [addFiles]);
   // A picker still open as this box goes answers the input it was opened from, which React no longer
@@ -4002,16 +4960,20 @@ export function Composer({
       };
       handing.current.add(key);
       // The host keeps a file for the computer in front. One read as another came there waits with
-      // its draft: the composer drawn once its chat is open again hands it over.
+      // its draft: the composer drawn once its chat is open again hands it over. So does one the
+      // host refused once another computer was in front.
       const { botHomeId } = bridge.getState();
+      const inFront = () => bridge.getState().botHomeId === botHomeId;
       void file.arrayBuffer().then(
         async (data) => {
-          if (bridge.getState().botHomeId !== botHomeId) return;
+          if (!inFront()) return;
+          const given = { name: file.name, type: chip.mimeType, data };
           try {
-            const info = await bridge.attach({ name: file.name, type: chip.mimeType, data });
+            const info = await bridge.attach(given, () => holdsFile(key));
             settle({ info, file: null, error: null }, info);
           } catch (error) {
-            settle({ error: error instanceof Error ? error.message : String(error) });
+            if (inFront())
+              settle({ error: error instanceof Error ? error.message : String(error) });
           }
         },
         () => settle({ file: null, unreadable: true }),
@@ -4027,9 +4989,18 @@ export function Composer({
     secret === null &&
     !isSecretDraft(draftKey) &&
     !(view.mode === "hold" && view.answers !== null);
-  /** Whether a link in the words is of a chat listed here, other than this one. */
-  const linkable = ({ gateway: on, key }: ThreadLink) =>
-    on === gatewayNow && key !== taskKey && listedTask(key) !== undefined;
+  const botsById = new Map(bots.map((each) => [each.id, each]));
+  const toBot = handTo === null ? undefined : botsById.get(handTo.botId);
+  const { linkable, offered, dismissOffer, offer, elsewhere } = usePastedLinks({
+    text: offersLinks ? text : "",
+    draftKey,
+    gateway: gatewayNow,
+    taskKey,
+    taskKeys,
+    listedTask,
+    turning,
+    bot: (toBot ?? bot).name,
+  });
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const { files, text } = pastedFrom(event.clipboardData);
     if (!text) event.preventDefault();
@@ -4072,7 +5043,7 @@ export function Composer({
       turned.current.push({ words, without, key, undone: false });
       setTaskKeys((current) => [...current, key]);
     }
-    onAnnounce(`${listed[0]!.title || UNTITLED_THREAD} added`);
+    onAnnounce(LINK_OFFER.added(listed));
   };
   /** After any other edit, Redo brings back none that was undone. */
   const endRedo = () => void (turned.current = turned.current.filter(({ undone }) => !undone));
@@ -4096,14 +5067,13 @@ export function Composer({
       return undone ? others : [...others, paste.key];
     });
   };
-  const botsById = new Map(bots.map((each) => [each.id, each]));
-  const toBot = handTo === null ? undefined : botsById.get(handTo.botId);
   // A chat dropped anywhere on the conversation, or linked from its menu or from Search.
   useLayoutEffect(() =>
     showLinkBox({
       bot: (handTo ?? bot).name,
       // Without a connection the client links none.
       takes: (key) =>
+        !press &&
         connected &&
         (key === null ||
           (key !== taskKey && !taskKeys.includes(key) && listedTask(key) !== undefined)),
@@ -4122,23 +5092,12 @@ export function Composer({
     }),
   );
 
-  const allInWords = offersLinks ? linksIn(text, linkable) : [];
-  const inWords = allInWords.filter(linkable);
-  const linkedAway = linksAway(allInWords, gatewayNow);
-  const offered = inWords
-    .map(({ key }) => key)
-    .filter(
-      (key) => key !== turning && !taskKeys.includes(key) && !dismissedLinks(draftKey).has(key),
-    );
-  const wordsLink = inWords.map(({ key }) => key).join("\n");
-  useEffect(() => keepDismissed(draftKey, wordsLink.split("\n")), [draftKey, wordsLink]);
-  const [, setDismissals] = useState(0);
   const linkOffered = async () => {
     const listed = await lookUp(offered);
     const keys = listed.map(({ link }) => link.key);
     if (keys.length === 0) return;
     setTaskKeys((current) => [...current, ...keys.filter((key) => !current.includes(key))]);
-    onAnnounce(`${listed.map(({ title }) => title || UNTITLED_THREAD).join(", ")} added`);
+    onAnnounce(LINK_OFFER.added(listed));
   };
 
   /**
@@ -4175,18 +5134,24 @@ export function Composer({
       <ShelfRow
         key={message.id}
         message={message}
+        teamWait={teamWait}
         by={namedAfter(message, shelf[index - 1])}
         machines={workMachines}
+        runsHeld={runsHeld}
         taskKey={taskKey}
         stopping={view.stopping}
         asking={asking}
-        steers={canJoin(message.attachments.length > 0)}
+        steers={
+          canJoin(message.attachments.length > 0) && waitingApart?.includes(message.id) !== true
+        }
         act={act}
         engine={engine}
         offline={!connected}
         keep={(back) => {
+          if (!engine) return null;
+          if (busy()) throw new Error(EDIT_WORDS.busy);
           const behind = openQuestion(transcript, true)?.id;
-          const kept = engine ? keepEdit(gateway, taskKey, message, back, behind) : null;
+          const kept = keepEdit(gateway, taskKey, message, back, behind, { alone: true });
           if (kept === null) return null;
           const settled = () => {
             kept.settled();
@@ -4194,41 +5159,27 @@ export function Composer({
           };
           return { ...kept, settled };
         }}
-        onTakenBack={(back) => {
+        onTakenBack={(back, copy) => {
+          if (copy) {
+            // With the box taken meanwhile, or no room to set its draft aside, it waits beside it.
+            if (busy() || !editInBox(draftHome(draftKey), copy.send)) copy.beside();
+            draftBackAt.current = -Infinity;
+            focusRef.current?.focus();
+            return;
+          }
           // Its passages come back as chips, ahead of any added since.
           returnDraftApp(draftHome(draftNow.current), back.app);
           const taken = recalled(back.text);
-          bringBack(place, taken.quotes, message.quotes);
-          // Unsent words are never lost: an existing draft keeps its place, below them on the
-          // engine, a blank line between, and the caret goes after them there.
-          restoreMeant(
-            { text: taken.words, handTo: null },
-            engine ? "engine edit" : "gateway edit",
-          );
-          if (engine) {
-            // It was a message, and stays one: the question isn't answered by it.
-            setQueueFor(openQuestion(transcript, true)?.id ?? null);
-            const links = back.links ?? [];
-            setTaskKeys((current) => [
-              ...current,
-              ...links.filter((key) => !current.includes(key)),
-            ]);
-            caretAt.current = taken.words.length;
-            focusRef.current?.focus();
-          }
+          putQuotesBack(place, heldAgain(taken.quotes, message.quotes));
+          // Unsent words are never lost: an existing draft keeps its place, with them below it.
+          restoreMeant({ text: taken.words, handTo: null }, "gateway edit");
           // Kept with the draft wherever it is now, also when this composer has gone meanwhile.
           // One still shown here, sent from another window, is the same file: it is there once.
           const ids = back.attachments.map(({ id }) => id);
-          const home = draftHome(draftKey);
-          const files = engine ? filesBack(home, message.id, back) : back.attachments;
           changeFiles((current) => [
             ...current.filter((file) => !file.info || !ids.includes(file.info.id)),
-            ...files.map((info) => ({
-              ...attachedAs(info),
-              ...(engine && { onEngine: true as const }),
-            })),
+            ...back.attachments.map(attachedAs),
           ]);
-          if (engine) endPrivate(home, message.id);
         }}
         onNotice={onNotice}
       />,
@@ -4325,17 +5276,16 @@ export function Composer({
     rows.push(
       <div className="shelf-row" data-wrap="" key="choose-bot">
         <span className="shelf-text" role="status">
-          These words come from two drafts. Choose who gets them.
+          {HAND_TO_WORDS.choose}
         </span>
       </div>,
     );
   }
-  if (offered.length > 0) {
-    const titles = offered.map((key) => listedTask(key)?.title || UNTITLED_THREAD);
+  if (offer) {
     rows.push(
       <div className="shelf-row" data-wrap="" key="link-offer" data-testid="link-offer">
         <span className="shelf-text" role="status">
-          {LINK_OFFER.line((toBot ?? bot).name, titles)}
+          {offer}
         </span>
         <button type="button" className="button" data-size="sm" onClick={() => act(linkOffered)}>
           {LINK_OFFER.link(offered.length)}
@@ -4346,24 +5296,36 @@ export function Composer({
           data-variant="quiet"
           aria-label="Dismiss"
           title="Dismiss"
-          onClick={() =>
-            act(() => {
-              dismissLinks(draftKey, offered);
-              setDismissals((count) => count + 1);
-            })
-          }
+          onClick={() => act(dismissOffer)}
         >
           <CloseIcon />
         </button>
       </div>,
     );
   }
-  if (linkedAway.length > 0) {
+  if (elsewhere) {
     rows.push(
       <div className="shelf-row" data-wrap="" key="link-away" data-testid="link-away">
         <span className="shelf-text" role="status">
-          {awayLine((toBot ?? bot).name, linkedAway)}
+          {elsewhere}
         </span>
+      </div>,
+    );
+  }
+  if (edit !== null) {
+    rows.push(
+      <div className="shelf-row" data-wrap="" key="editing" data-testid="editing-waiting">
+        <span className="shelf-text" role="status">
+          {draftBelow(draftKey) ? `${EDIT_WORDS.line} ${EDIT_WORDS.back}` : EDIT_WORDS.line}
+        </span>
+        <button
+          type="button"
+          className="button"
+          data-size="sm"
+          onClick={(event) => !isSecondClick(event) && act(cancel)}
+        >
+          Cancel
+        </button>
       </div>,
     );
   }
@@ -4407,7 +5369,9 @@ export function Composer({
   } else if (team?.receives && connected)
     rows.push(
       <div className="shelf-row" data-wrap="" key="team-receives" data-testid="team-receives">
-        <span className="shelf-text">{team.receives}</span>
+        <span className="shelf-text" role={team.paused?.length ? "status" : undefined}>
+          {team.receives}
+        </span>
       </div>,
     );
   else if (openChat?.empty && connected)
@@ -4465,14 +5429,25 @@ export function Composer({
     const { week } = notice;
     if (week) {
       const drop = () => onDismissNotice(notice.id);
+      const original = "how" in week ? week.file : undefined;
+      const removed =
+        original && !readers.some((file) => file.key === original.key) ? original : null;
       noticeRows.push(
         <WeekLimitRefusal
           key={notice.id}
           shelf
-          at={{ refused: week.refused, reason: notice.reason ?? "" }}
+          at={{
+            refused: week.refused,
+            reason: removed
+              ? returned?.name === removed.name
+                ? "You removed this message’s copy of the file."
+                : `${removed.name} is no longer attached.`
+              : (notice.reason ?? ""),
+          }}
           title={notice.title}
+          hideSend={"how" in week && (chooseFile !== null || (!!removed && !!returned))}
           // Nothing is written while the connection is away or this chat not caught up.
-          disabled={!connected || ("how" in week && !canSend)}
+          disabled={!connected || removed !== null || ("how" in week && !canSend)}
           announce={onAnnounce}
           fallbackFocus={focusRef}
           onSend={() => {
@@ -4562,65 +5537,89 @@ export function Composer({
 
   const queues = view.mode === (view.asMessage ? "send" : "queue");
   // To another bot the message is only sent: this task's run is neither steered nor waited for.
-  const menuEntries: MenuEntry[] =
+  const newTaskRow: SendRow = {
+    id: "new-task",
+    entry: {
+      kind: "item",
+      label: "Start as new task",
+      hint: shortcutKeys("⇧⌘↵"),
+      onSelect: () => pick("new-task"),
+    },
+  };
+  // What a pick of the answer is for, and of a message in its place.
+  const pickedFor = [boxAsks, view.queueQuestion].join(" ");
+  const sendRows: SendRow[] =
     menu === "send" || view.menu === "idle" || handTo !== null
       ? [
-          { kind: "item", label: "Send", hint: "↵", onSelect: () => pick("send") },
-          ...(handTo !== null || !newTasks
-            ? []
-            : [
-                {
-                  kind: "item" as const,
-                  label: "Start as new task",
-                  hint: "⇧⌘↵",
-                  onSelect: () => pick("new-task"),
-                },
-              ]),
+          {
+            id: "send",
+            entry: {
+              kind: "item",
+              label: "Send",
+              hint: shortcutKeys("↵"),
+              onSelect: () => pick("send"),
+            },
+          },
+          ...(handTo !== null || !newTasks ? [] : [newTaskRow]),
         ]
       : [
           ...(view.menu === "hold"
             ? [
                 {
-                  kind: "radio" as const,
-                  label: holdLabel,
-                  hint: view.mode === "hold" ? "↵" : "",
-                  checked: view.mode === "hold",
-                  onSelect: () => pick("hold"),
+                  id: "hold" as const,
+                  about: pickedFor,
+                  entry: {
+                    kind: "radio" as const,
+                    label: holdLabel,
+                    hint: view.mode === "hold" ? shortcutKeys("↵") : "",
+                    checked: view.mode === "hold",
+                    onSelect: () => pick("hold"),
+                  },
                 },
               ]
             : decided === "queue"
               ? []
               : [
                   {
-                    kind: "radio" as const,
-                    label: sendName("steer"),
-                    hint: "↵",
-                    checked: view.mode === "steer",
-                    onSelect: () => pick("steer"),
+                    id: "steer" as const,
+                    about: runId,
+                    entry: {
+                      kind: "radio" as const,
+                      label: sendName("steer"),
+                      hint: shortcutKeys("↵"),
+                      checked: view.mode === "steer",
+                      onSelect: () => pick("steer"),
+                    },
                   },
                 ]),
           ...(decided === "steer"
             ? []
             : [
                 {
-                  kind: "radio" as const,
-                  label: view.asMessage ? "Send as message" : sendName("queue"),
-                  hint: queues && (asking || decided === "queue") ? "↵" : "⌥↵",
-                  checked: queues,
-                  onSelect: () => pick("queue"),
+                  id: "queue" as const,
+                  about: view.menu === "hold" ? pickedFor : runId,
+                  entry: {
+                    kind: "radio" as const,
+                    label: view.asMessage ? "Send as message" : sendName("queue"),
+                    hint: shortcutKeys(queues && (asking || decided === "queue") ? "↵" : "⌥↵"),
+                    checked: queues,
+                    onSelect: () => pick("queue"),
+                  },
                 },
               ]),
-          ...(newTasks
-            ? [
-                {
-                  kind: "item" as const,
-                  label: "Start as new task",
-                  hint: "⇧⌘↵",
-                  onSelect: () => pick("new-task"),
-                },
-              ]
-            : []),
+          ...(newTasks ? [newTaskRow] : []),
         ];
+  const rowsNow = {
+    menu,
+    kind: handTo === null ? view.menu : `to ${handTo.botId}`,
+    rows: sendRows,
+  };
+  // As the menu opens, its rows are kept, and go with it.
+  if ((menuOpened?.menu ?? null) !== menu) setMenuOpened(menu === null ? null : rowsNow);
+  const menuEntries = rowsInPlace(menuOpened, rowsNow, () => {
+    setMenu(null);
+    focusRef.current?.focus();
+  });
 
   function pick(how: SendMode | "new-task") {
     setMenu(null);
@@ -4639,17 +5638,30 @@ export function Composer({
 
   const closeMenu = useCallback(
     (refocus: boolean) => {
-      if (refocus) trigger?.focus();
+      if (refocus) {
+        // The menu still owns the keyboard, so the window's shortcuts are blocked.
+        // Try the opener directly. It may have disappeared with the run.
+        trigger?.focus();
+        if (document.activeElement !== trigger) focusRef.current?.focus();
+      }
       setMenuState(null);
     },
-    [trigger],
+    [trigger, focusRef],
   );
 
   const answerMask = mask(
     privateAnswer,
     text,
     undefined,
-    holding !== null ? holdingId : missingFiles.length ? missingId : undefined,
+    holding !== null
+      ? holdingId
+      : staysHolding.length > 0
+        ? refusedId
+        : filesUnsure
+          ? unsureId
+          : missingFiles.length
+            ? missingId
+            : undefined,
   );
   const showMode = view.modeWord !== null && text.trim().length > 0 && handTo === null;
   // Only the engine says what a link lets its reader read; a link it refused lets it read nothing.
@@ -4679,7 +5691,7 @@ export function Composer({
 
   return (
     <footer className="composer" data-testid="composer" data-keeps-words="">
-      {connected && quoteWrap && gatewayId && !reading && (
+      {connected && quoteWrap && gatewayId && !openFile && (
         <QuoteAction
           wrap={quoteWrap}
           place={place}
@@ -4697,7 +5709,66 @@ export function Composer({
             {rows}
             {missingFiles.length > 0 && (
               <div className="shelf-row" data-standing="" data-wrap="" role="status" id={missingId}>
-                <span className="shelf-text">{missingFileNote(missingFiles)}</span>
+                <span className="shelf-text">{missingFileNote(missingFiles, filesUnsure)}</span>
+              </div>
+            )}
+            {stuckFiles.length > 0 && (
+              <div className="shelf-row" data-standing="" data-wrap="" role="status">
+                <span className="shelf-text">
+                  {stuckNote(stuckFiles.map(({ fileName }) => fileName))}
+                </span>
+              </div>
+            )}
+            {refusedSays !== null && (
+              <div className="shelf-row" data-standing="" data-wrap="">
+                <span className="shelf-text" id={refusedId}>
+                  {refusedSays}
+                </span>
+                <button
+                  type="button"
+                  className="button"
+                  data-size="sm"
+                  onClick={() => {
+                    removeFiles(stillThere);
+                  }}
+                >
+                  Try again
+                </button>
+                {staysHolding.length > 0 && (
+                  <button
+                    type="button"
+                    className="button"
+                    data-size="sm"
+                    onClick={() => {
+                      const all = stillOn.filter(({ id }) =>
+                        staysHolding.some(({ key, info }) => id === (info?.id ?? key)),
+                      );
+                      keepRefused(draftKey, all);
+                      if (staysHolding.some(isOpen)) setReadingOff(false);
+                      focusRef.current?.focus();
+                    }}
+                  >
+                    {staysHolding.length === 1 ? "Keep it" : "Keep them"}
+                  </button>
+                )}
+              </div>
+            )}
+            {filesUnsure && (
+              <div className="shelf-row" data-standing="" data-wrap="">
+                <span className="shelf-text" role="status" id={unsureId}>
+                  {unsureSays.note}
+                </span>
+                <button
+                  type="button"
+                  className="button"
+                  data-size="sm"
+                  onClick={() => {
+                    sureOfFiles(draftKey);
+                    focusRef.current?.focus();
+                  }}
+                >
+                  {unsureSays.keep}
+                </button>
               </div>
             )}
           </div>
@@ -4725,7 +5796,7 @@ export function Composer({
                 </p>
               ) : menuRows.error ? (
                 <MenuFailed error={menuRows.error} failure={menuRows.failure} />
-              ) : (
+              ) : shownRows.length === 0 ? null : (
                 <ul
                   id="composer-menu"
                   role="listbox"
@@ -4779,6 +5850,11 @@ export function Composer({
                   data-testid="composer-menu-more"
                 >
                   {AT_MENU_WORDS.more(MAX_SHOWN)}
+                </p>
+              )}
+              {menuPartial && (
+                <p className="composer-menu-note" role="status" data-testid="composer-menu-partial">
+                  {AT_MENU_WORDS.partial}
                 </p>
               )}
             </div>
@@ -4892,6 +5968,7 @@ export function Composer({
                         <button
                           type="button"
                           className="thread-link-open"
+                          data-apart={!!apart || undefined}
                           aria-label={`Open ${title}${apart && `, ${apart}`}`}
                           title={`Open ${title}. Your draft stays.`}
                           onClick={() => threadLinks!.open(task.botId, key, focusRef.current)}
@@ -4925,7 +6002,15 @@ export function Composer({
                 {files.map((file, at) => {
                   const twin = twins[at];
                   const named = twin ? `${file.name}, ${twin.place}` : file.name;
-                  const apart = twin && [twin.place, twin.changed].filter(Boolean).join(" · ");
+                  const apart = [
+                    twin?.place,
+                    twin?.changed,
+                    chooseFile && file.reading && file.reading.page !== null
+                      ? pageChip(file.reading.page)
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
                   const size = saving(file) ? "Saving…" : attachedSize(file.bytes);
                   return (
                     <li
@@ -4985,6 +6070,7 @@ export function Composer({
                           <FileIcon />
                           <div className="chip-unread" role="alert">
                             <b title={named}>{named}</b>
+                            {twin?.changed && <span className="chip-apart">{twin.changed}</span>}
                             <span>{refusalOf(file)}</span>
                           </div>
                           <ChooseAgain
@@ -5011,15 +6097,7 @@ export function Composer({
                         className="chip-remove"
                         aria-label={`Remove ${file.name}${apart ? `, ${apart}` : ""}`}
                         onClick={() => {
-                          // What the host holds for it is free again at once.
-                          if (file.info && !file.missing)
-                            void bridge.send({
-                              type: "releaseAttachments",
-                              attachmentIds: [file.info.id],
-                            });
-                          setFiles((current) => current.filter((each) => each.key !== file.key));
-                          if (twin) onAnnounce(`Removed ${named}`);
-                          focusRef.current?.focus();
+                          if (removeFiles([file]) && twin) onAnnounce(`Removed ${named}`);
                         }}
                       >
                         <CloseIcon />
@@ -5033,12 +6111,21 @@ export function Composer({
                   {reach}
                 </p>
               )}
+              {chooseFile && (
+                <p className="attachments-note" role="alert">
+                  {chooseFile}
+                </p>
+              )}
               {linksNote && (
                 <p className="attachments-note" role="status">
                   {linksNote}
                 </p>
               )}
-              {tooMuch && <p className="attachments-note">{linksNote ? whole : refusalReason}</p>}
+              {tooMuch && (
+                <p className="attachments-note">
+                  {linksNote || chooseFile ? whole : refusalReason}
+                </p>
+              )}
             </div>
           )}
           {batchRefusal?.limit === fileLimit && (
@@ -5071,6 +6158,7 @@ export function Composer({
               type="button"
               className="icon-button"
               aria-label="Attach files"
+              disabled={!!press}
               title="Attach files"
               onClick={() => {
                 pickerOpens();
@@ -5098,13 +6186,20 @@ export function Composer({
               aria-label={fieldName}
               {...answerMask.field}
               data-testid="composer-input"
-              readOnly={themeCommand.asking || undefined}
+              readOnly={!!press || themeCommand.asking || undefined}
+              aria-busy={!!press || undefined}
               onChange={(event) => {
                 const { value } = event.target;
                 if (placing.current) {
                   selected.current = null;
                   return setText(value, placing.current);
                 }
+                if (swapped.current) {
+                  const typed = event.nativeEvent as InputEvent | undefined;
+                  if (typed?.inputType === "insertText") swapped.current.typed += typed.data ?? "";
+                  return;
+                }
+                draftBackAt.current = -Infinity;
                 const caret = event.target.selectionStart ?? value.length;
                 const over = selected.current?.of === text ? selected.current.from : null;
                 selected.current = null;
@@ -5137,7 +6232,7 @@ export function Composer({
                   : undefined
               }
               onKeyDown={onFieldKey}
-              onPaste={onPaste}
+              onPaste={press ? undefined : onPaste}
             />
             {answerMask.control}
             {holding !== null && (
@@ -5145,15 +6240,23 @@ export function Composer({
                 {holding}
               </span>
             )}
-            {reading?.chip && reading.page !== null && (
+            {page !== null && (
               <span className="chip page-chip" data-testid="page-chip">
-                {pageChip(reading.page)}
+                {pageChip(page)}
                 <button
                   type="button"
                   className="chip-remove"
-                  aria-label={`Remove ${pageChip(reading.page)}`}
+                  aria-label={`Remove ${pageChip(page)}`}
                   onClick={() => {
-                    dropReadingChip();
+                    if (returned)
+                      setFiles((current) =>
+                        current.map((file) =>
+                          file.key === returned.key && file.reading
+                            ? { ...file, reading: { ...file.reading, page: null } }
+                            : file,
+                        ),
+                      );
+                    else dropReadingChip();
                     focusRef.current?.focus();
                   }}
                 >
@@ -5166,6 +6269,7 @@ export function Composer({
                 ref={modeRef}
                 type="button"
                 className="send-mode"
+                disabled={!!press}
                 aria-haspopup="menu"
                 aria-expanded={menu === "mode"}
                 aria-label={`How to send: ${view.modeWord}`}
@@ -5174,6 +6278,11 @@ export function Composer({
                 {view.modeWord}
                 <ChevronIcon />
               </button>
+            )}
+            {press && (
+              <span className="composer-status" role="status">
+                Sending…
+              </span>
             )}
             {view.stopping && (
               <span className="composer-status">
@@ -5199,7 +6308,7 @@ export function Composer({
                 className="icon-button stop-button"
                 data-all={stopsAll ? "" : undefined}
                 aria-label={stopName}
-                title={`${stopName} (⌘.)`}
+                title={`${stopName} (${shortcutKeys("⌘.")})`}
                 data-testid="stop"
                 onClick={() => act(stop)}
               >
@@ -5211,6 +6320,7 @@ export function Composer({
                 type="button"
                 className="icon-button"
                 data-variant="quiet"
+                disabled={!!press}
                 aria-label={DICTATION_WORDS.dictate}
                 title={DICTATION_WORDS.dictate}
                 data-testid="dictate"
@@ -5250,7 +6360,14 @@ export function Composer({
             )}
             {/* A bot that is gone has no face: Send names it, and nobody else answers. */}
             {openChat && !stopsAll && (handTo === null || toBot) && (
-              <AnswersNext bot={toBot ?? bot} named={handTo !== null} />
+              <span
+                className="composer-answers"
+                data-named={handTo ? "" : undefined}
+                data-testid="composer-answers"
+                aria-hidden="true"
+              >
+                <Avatar key={(toBot ?? bot).id} bot={toBot ?? bot} />
+              </span>
             )}
             <button
               ref={sendRef}
@@ -5351,7 +6468,12 @@ export function Composer({
               />
             ) : (
               <DictationNote
-                line={{ kind: "failed", message: recordingFor(kept.kept.service), started: true }}
+                line={{
+                  kind: "failed",
+                  message: recordingFor(kept.kept.service),
+                  started: true,
+                  resumeWith: kept.kept.service,
+                }}
                 openSettings={undefined}
                 onDiscard={() => dictation?.drop()}
               />
@@ -5417,6 +6539,19 @@ function editField(field: HTMLTextAreaElement, start: number, end: number, words
 function isLive(run: Run): boolean {
   return run.state === "running" || run.state === "waiting" || run.state === "stopping";
 }
+
+/** What a queued message waits for: the run before it, or the update the engine just started on. */
+const queuedWords = (runsHeld: boolean) =>
+  runsHeld ? "Sends after the update" : "Sends when it's done";
+
+/** The chat's waiting messages that its run can't be told, by whose words it holds (`waitingApart`). */
+export const useWaitingApart = (taskKey: string | undefined): string[] | undefined =>
+  useClawtrateSelector(
+    (state) =>
+      Object.values(state.tasksByBot)
+        .flat()
+        .find((task) => task.key === taskKey)?.waitingApart,
+  );
 
 /** What a waiting message asks of the bot of `taskKey` as it is now (`askedWhere`). */
 function useAskedWhere(meantFor: MeantFor, taskKey: string) {
@@ -5489,8 +6624,10 @@ function SendWith({
  */
 export function ShelfRow({
   message,
+  teamWait = null,
   by = null,
   machines,
+  runsHeld = false,
   taskKey,
   stopping,
   asking,
@@ -5505,13 +6642,16 @@ export function ShelfRow({
   takesBack = true,
 }: {
   message: OutgoingMessage;
+  teamWait?: string | null;
   /** With a team, someone else's name, over the first of their messages in a row. */
   by?: string | null;
   machines?: readonly WorkMachine[] | undefined;
+  /** The engine runs nothing until its update is over (`ClawtrateState.runsHeld`). */
+  runsHeld?: boolean;
   taskKey: string;
   stopping: boolean;
   asking: boolean;
-  /** False when the engine says the running turn takes no message: it refuses Tell it now then. */
+  /** False when the engine says the running turn doesn't take it: it refuses Tell it now then. */
   steers: boolean;
   /**
    * Nothing written now: the connection is away or its chat not caught up. Send, Try again, Send
@@ -5529,10 +6669,13 @@ export function ShelfRow({
   takesBack?: boolean;
   /** Runs an action whose control then goes away, keeping focus somewhere useful. */
   act: (action: () => unknown) => void;
-  /** On the engine, keeps a copy of what Edit takes out of the chat, before it does (`keepEdit`). */
+  /**
+   * On the engine, keeps a copy of what Edit takes out of the chat, before it does (`keepEdit`).
+   * Throws why it can't be edited now.
+   */
   keep?: (back: TakenBack) => KeptEdit | null;
   /** Edit: the held message's words and files, held again, back where it was written. */
-  onTakenBack: (back: TakenBack) => void;
+  onTakenBack: (back: TakenBack, copy: KeptEdit | null) => void;
   onNotice: (notice: Omit<Notice, "id">) => void;
 }) {
   const bridge = useBridge();
@@ -5543,7 +6686,7 @@ export function ShelfRow({
   const wait = waitingComputer(machines, message.waitsFor, canEdit);
   // Nothing can be told on a computer that isn't connected, nor while it asks where to go.
   const meantFor = message.onItsWay ? undefined : message.meantFor;
-  const waits = wait !== undefined || meantFor !== undefined;
+  const waits = wait !== undefined || meantFor !== undefined || teamWait !== null;
   const noRoom = useNoRoom(message);
   useLayoutEffect(() => {
     if (waits && steering.current) {
@@ -5654,7 +6797,7 @@ export function ShelfRow({
         reason: error instanceof Error ? error.message : String(error),
       });
     }
-    onTakenBack(back);
+    onTakenBack(back, kept);
     // On the disk in the draft before it goes from beside it.
     kept?.settled();
   };
@@ -5663,11 +6806,11 @@ export function ShelfRow({
   const going = message.onItsWay === true;
   const label = going
     ? message.unanswered
-      ? "Send unconfirmed"
+      ? ON_ITS_WAY_WORDS.unconfirmed
       : message.takingBack
         ? "Taking it back…"
         : message.carried === "waiting"
-          ? "Sends when reconnected"
+          ? ON_ITS_WAY_WORDS.unconfirmed
           : message.carried === "again"
             ? "Sending again…"
             : "Sending"
@@ -5675,8 +6818,8 @@ export function ShelfRow({
       ? "Held until you answer"
       : meantFor
         ? null
-        : (wait?.label ?? "Sends when it's done");
-  const explained = meantFor !== undefined || wait?.removed === true;
+        : (teamWait ?? wait?.label ?? queuedWords(runsHeld));
+  const explained = meantFor !== undefined || wait?.removed === true || teamWait !== null;
   const edit = (
     <button
       ref={canEdit ? recovery : undefined}
@@ -5730,6 +6873,7 @@ export function ShelfRow({
         !stopping &&
         !asking &&
         steers &&
+        message.via === undefined &&
         !message.apart &&
         !closed &&
         !waits && (
@@ -5769,7 +6913,7 @@ export function ShelfRow({
           {...writing}
           ref={canEdit ? undefined : recovery}
           aria-describedby={explained ? reasonId : undefined}
-          onClick={() => send("cancelQueued")}
+          onClick={(event) => !isSecondClick(event) && send("cancelQueued")}
         >
           Cancel
         </button>

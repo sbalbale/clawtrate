@@ -293,6 +293,7 @@ Source: https://github.com/lucide-icons/lucide, 0.503.0. Licence: ISC.
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/ui/src/icons.tsx`        | `icons/bell.svg, icons/audio-lines.svg, icons/blocks.svg, icons/refresh-ccw.svg, icons/shield-check.svg, icons/arrow-left.svg (0.503.0)` |
 | `packages/ui/src/apps/AppTile.tsx` | `icons/ (0.503.0): one for each name in AppTile.tsx's ICONS`                                                                             |
+| `packages/ui/src/widgets/icons.ts` | `icons/ (0.503.0): paths in WIDGET_ICON_PATHS`                                                                                           |
 
 ```text
 ISC License
@@ -597,7 +598,7 @@ SOFTWARE.
 
 ### Antigravity logo
 
-Source: https://antigravity.google/press (Google's own press-kit file "Icon - one color" (antigravity-symbol-one-color.svg), its one path and viewBox unchanged, drawn in the text colour as Google gives it in near-black and in white).
+Source: https://antigravity.google/press (Google's own press-kit file "Icon - one color" (antigravity-symbol-one-color.svg), its one path and viewBox unchanged, drawn in Google's own near-black (#121317) on a light theme and in white on a dark one).
 
 The Antigravity name and mark belong to Google LLC. The mark appears unchanged beside the program's name, only to identify the program.
 

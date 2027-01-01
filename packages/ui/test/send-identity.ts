@@ -9,6 +9,7 @@ import {
   validateAttachmentMeta,
   type BridgeCommand,
   type ClawtrateBridge,
+  type ClawtrateState,
 } from "@clawtrate/core";
 import { createElement, type FunctionComponent } from "react";
 import { createEngineSession } from "../../engine-client/src/index.ts";
@@ -207,9 +208,17 @@ export async function chat(at: World, who: Peer, open?: string) {
   const { gatewayId } = who.client.state.connection;
   const attachFiles: { current: AttachFiles | null } = { current: null };
   const [notices, said]: [string[], string[]] = [[], []];
+  // As in the app's window: all that is drawn reads by the host's one subscription.
+  const readers = new Set<(state: ClawtrateState) => void>();
+  who.client.store.subscribe((state) => {
+    for (const each of readers) each(state);
+  });
   const bridge = {
     getState: () => who.client.state,
-    subscribe: (listener: never) => who.client.store.subscribe(listener),
+    subscribe: (listener: (state: ClawtrateState) => void) => {
+      readers.add(listener);
+      return () => readers.delete(listener);
+    },
     invoke: apply,
     send: async (command: BridgeCommand) => void (await apply(command)),
     attach: async (file: { name: string; type: string; data: ArrayBuffer }) =>
@@ -272,6 +281,18 @@ export async function chat(at: World, who: Peer, open?: string) {
       const line = byTestId("next-run");
       return line === undefined ? "" : textOf(line);
     },
+    /** What Send does with what is typed: the word beside it, "" where there is none, and its name. */
+    sends() {
+      const [word] = tree.root.findAll(
+        ({ type, props }) => type === "button" && props.className === "send-mode",
+      );
+      return [word ? textOf(word) : "", byTestId("send")!.props["aria-label"] as string];
+    },
+    /** Whether a waiting message's row has Tell it now. */
+    offersNow: () =>
+      tree.root
+        .findAll(({ type, props }) => type === "button" && props.className === "button")
+        .some((each) => textOf(each) === "Tell it now"),
     press: () =>
       act(async () => (byTestId("send")!.props.onClick as (e: object) => void)({ detail: 0 })),
     async button(name: string) {

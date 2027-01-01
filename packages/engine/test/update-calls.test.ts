@@ -161,8 +161,8 @@ describe("engine.update", () => {
     expect(await second).toEqual(answer);
   });
 
-  it("answers not-packaged with no way to start the program, and unexpected when starting it throws", async () => {
-    const failed = { value: { result: "failed", reason: "not-packaged" } };
+  it("#8715: an engine the desktop app runs says so with not-packaged, and one whose program can't be started says unexpected", async () => {
+    const failed = { value: { result: "failed", reason: "not-packaged", inApp: true } };
     expect(await callers(undefined)["engine.update"]!({}, signal)).toEqual(failed);
     expect(await callers(undefined)["engine.update.check"]!({}, signal)).toEqual(failed);
     const throws: StartUpdate = () => Promise.reject(new Error("EACCES /engine/home"));
@@ -185,6 +185,24 @@ describe("engine.update", () => {
     });
     for (const missing of ["0", "-5", "1.5", '"2 GB"', "null"])
       expect(outcomeOf(`{"refused":"no-room","missing":${missing}}\n`), missing).toEqual(failed);
+  });
+
+  it("#8386: passes on what is needed and what is free, and no pair that isn't too little room", () => {
+    const failed = { result: "failed", reason: "no-room", missing: 1_200_000_000 };
+    const outcome = (room: unknown) =>
+      outcomeOf(`${JSON.stringify({ refused: "no-room", missing: 1_200_000_000, room })}\n`);
+    const room = { needed: 3_000_000_000, free: 1_800_000_000 };
+    expect(outcome(room)).toEqual({ ...failed, room });
+    expect(outcome({ ...room, more: "words" })).toEqual({ ...failed, room });
+    for (const other of [
+      ...[undefined, null, 3, "3 GB", {}, { needed: 3 }, { needed: 3, free: "1" }],
+      ...[
+        { needed: 3, free: -1 },
+        { needed: 3, free: 3 },
+        { needed: 1.5, free: 1 },
+      ],
+    ])
+      expect(outcome(other), JSON.stringify(other)).toEqual(failed);
   });
 
   it("passes on what the program printed last, and nothing it did not say as an answer", () => {

@@ -50,7 +50,7 @@ import {
 import { withEfforts, type Setting } from "./config.ts";
 import { startPrintedSignIn } from "./device-sign-in.ts";
 import { lacksKeyStore } from "./key-store.ts";
-import { acpLaunch, findAcpProgram, type AcpAgent } from "./launch.ts";
+import { acpLaunch, findAcpProgram, shortRunEnv, type AcpAgent } from "./launch.ts";
 import { newLocalAccess, putFile, type LocalAccess } from "./local-access.ts";
 import { askLocal } from "./local-status.ts";
 import type { OpenCodeRule } from "./opencode-rules.ts";
@@ -91,6 +91,7 @@ const launchWith =
       agent.ownStart?.({
         access: given.access,
         env: input.env,
+        permissionMode: input.permissionMode,
         ...(given.file === undefined ? {} : { file: given.file }),
       });
     return acpLaunch(
@@ -355,7 +356,10 @@ export class AcpAdapter implements AgentAdapter {
       const { freeLimit: limit, rulesInForce: rules } = agent;
       const asks = takes !== "none" && typeof heldTo === "string" && limit?.of(heldTo) === true;
       const run = (): StartedProgram => {
-        const own = takes === "all" ? agent.ownFile?.(input, host) : undefined;
+        // A program too old to ask is still given it for a bot that never asks.
+        const has =
+          takes === "all" || (takes === "local" && input.permissionMode === "full-access");
+        const own = has ? agent.ownFile?.(input, host) : undefined;
         const file = own && putFile(own);
         let held: ProgramLaunch;
         let process: CodexProcess;
@@ -627,13 +631,36 @@ export class AcpAdapter implements AgentAdapter {
     // A folder of its own is only ever given through the agent's own variable.
     if (input.home !== undefined && agent.homeVariable === undefined) return COULD_NOT_LOOK;
     const start = this.#options.startProgram ?? spawnProgram;
-    const resultOf = (args: readonly string[], signal = input.signal, more = {}) => {
-      const launch = acpLaunch({ ...agent, args }, program, input, host);
+    const resultOf = (
+      args: readonly string[],
+      env: LookInput["env"],
+      signal = input.signal,
+      more = {},
+    ) => {
+      const launch = acpLaunch({ ...agent, args }, program, { ...input, env }, host);
       return runProgram(start, { ...launch, stdin: "", ...more }, agent.name, signal);
     };
+    let leaves: Promise<boolean> | undefined;
+    /**
+     * Whether this look's runs leave what the program installs to a bot's start (`shortRun`): only
+     * where it says that the person added no plugin. Asked once a run needs it.
+     */
+    const leavesInstall = () =>
+      (leaves ??= (async () => {
+        if (agent.shortRun === undefined) return false;
+        const { args, none } = agent.shortRun.plugins;
+        const { code, stdout } = await resultOf(args, shortRunEnv(agent, input.env, input.cwd));
+        return code === 0 && none(stdout);
+      })().catch(() => false));
+    /** Of a run that would begin to install what the program needs, and end before it is done. */
+    const short = async () =>
+      (await leavesInstall()) ? shortRunEnv(agent, input.env, input.cwd) : input.env;
     /** One short run of the program with `args`: what it printed, or undefined when it failed. */
-    const runOf = async (args: readonly string[]): Promise<string | undefined> => {
-      const { code, stdout } = await resultOf(args);
+    const runOf = async (
+      args: readonly string[],
+      env?: LookInput["env"],
+    ): Promise<string | undefined> => {
+      const { code, stdout } = await resultOf(args, env ?? (await short()));
       return code === 0 ? stdout : undefined;
     };
     /** Whether it is signed in, as its own short run says (`signInList`); undefined for neither. */
@@ -641,12 +668,15 @@ export class AcpAdapter implements AgentAdapter {
       const list = agent.signInList;
       if (list === undefined) return undefined;
       if ("read" in list) {
-        const said = await runOf(list.args);
+        const said = await runOf(list.args, input.env);
         return said === undefined ? undefined : list.read(said);
       }
       // Only how it ended is read: nothing it prints is kept.
       const drop = () => {};
-      const { code } = await resultOf(list.args, input.signal, { onStdout: drop, onStderr: drop });
+      const { code } = await resultOf(list.args, input.env, input.signal, {
+        onStdout: drop,
+        onStderr: drop,
+      });
       return code === list.exits.signedIn
         ? true
         : code === list.exits.signedOut
@@ -656,7 +686,7 @@ export class AcpAdapter implements AgentAdapter {
     /** Its own models with their prices, a long list: only whole, as one cut names too few. */
     const pricesOf = async (args: readonly string[], signal: AbortSignal) => {
       const kept = { keepChars: PRICES_KEEP_CHARS };
-      const { code, stdout, stdoutCut } = await resultOf(args, signal, kept);
+      const { code, stdout, stdoutCut } = await resultOf(args, await short(), signal, kept);
       return code === 0 && !stdoutCut ? stdout : undefined;
     };
     const run = async (): Promise<AgentLook> => {
@@ -713,7 +743,9 @@ export class AcpAdapter implements AgentAdapter {
         // A new install's first list is the one it came with, and the next run's the current one.
         if (isFree !== undefined && isFree.size > 0)
           models = models.filter((model) => !prices!.of(model.id) || isFree.has(model.id));
-        const own = await this.#ownModel(program, input, host, runOf, asked).catch(
+        // Its own model can come from the person's state folder.
+        const env = (await leavesInstall()) ? shortRunEnv(agent, input.env) : input.env;
+        const own = await this.#ownModel(program, { ...input, env }, host, runOf, asked).catch(
           (): OwnModel => ({}),
         );
         const listed = models.map((model) => {
@@ -739,7 +771,8 @@ export class AcpAdapter implements AgentAdapter {
     const stopped = new Promise<AgentLook>((resolve) =>
       input.signal.addEventListener("abort", () => resolve(COULD_NOT_LOOK), { once: true }),
     );
-    return Promise.race([this.#oneAtATime(run), stopped]);
+    const seen = await Promise.race([this.#oneAtATime(run), stopped]);
+    return host.platform === "win32" && "needs" in seen ? { ...seen, program } : seen;
   }
 
   /**

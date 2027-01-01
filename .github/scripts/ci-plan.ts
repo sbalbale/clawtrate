@@ -125,6 +125,7 @@ export const DESKTOP_PACKAGE_PATHS = [
   "apps/desktop/electron.vite.config.ts",
   "apps/desktop/src/main/**",
   "apps/desktop/src/window-keys.ts",
+  "apps/desktop/src/page-edits.ts",
   "apps/desktop/src/preload/**",
   "apps/desktop/src/renderer/**",
   "apps/desktop/src/setup/**",
@@ -357,6 +358,8 @@ export const VISUAL_ENGINE_PATHS = [
   "packages/engine/package.json",
   "packages/engine/src/wire/apps.ts",
   "packages/engine/src/wire/frames.ts",
+  // The chat opens a bot's settings link with the engine's own labels and parser.
+  "packages/engine/src/wire/setting-link.ts",
   // The Mac app shows a computer's name by the engine's own rule.
   "packages/engine/src/computer-name.ts",
   // Every screen names a subscription with the engine's own function.
@@ -381,14 +384,24 @@ export const VISUAL_ENGINE_PATHS = [
   "packages/engine/src/bots/ask-words.ts",
   // The sidebar says why a change to the computers didn't work in the words of a bot's line for it.
   "packages/engine/src/computer-stop-words.ts",
+  // Search and Find compare words by the engine's own rule, without case and accents.
+  "packages/engine/src/fold.ts",
   // The memory page reads items with the engine's parser.
   "packages/engine/src/memory/items.ts",
   // The skill page splits and joins a skill's front matter with the engine's own code.
   "packages/engine/src/bots/skill-file.ts",
   // The chat reads tags in replies as the engine does for Search and quotes.
   "packages/engine/src/reply-tags.ts",
+  // The chat reads bold and italics as the engine does for Search and quotes.
+  "packages/engine/src/gfm.ts",
+  // The chat ends a bare web address where the engine does.
+  "packages/engine/src/bare-addresses.ts",
+  // VoiceOver hears a finished reply in the words the engine reads in it.
+  "packages/engine/src/tasks/words.ts",
   // A question's card and its words elsewhere read its Markdown with the engine's own code.
   "packages/engine/src/question-words.ts",
+  // The chat and engine recognize the same HTML and SVG replies.
+  "packages/engine/src/reply-markup.ts",
   // The brief fixture works out a routine's next run as the engine does.
   "packages/engine/src/checkins/schedule.ts",
   // Routines says a schedule in the words a routine's approval card has.
@@ -423,10 +436,14 @@ export const VISUAL_ENGINE_PATHS = [
  * loads. Changes to `ci.yml` itself still run every job.
  */
 const OTHER_WORKFLOW_PATHS = [
+  ".github/dependabot.yml",
+  ".github/scripts/windows-trial-build.sh",
   ".github/workflows/background-update.yml",
   ".github/workflows/codeql.yml",
   ".github/workflows/engine-proofs.yml",
+  ".github/workflows/engine-real-update.yml",
   ".github/workflows/first-run.yml",
+  ".github/workflows/full-checks.yml",
   ".github/workflows/ios.yml",
   ".github/workflows/mark-proof.yml",
   ".github/workflows/pictures.yml",
@@ -435,7 +452,10 @@ const OTHER_WORKFLOW_PATHS = [
   ".github/workflows/release-candidate.yml",
   ".github/workflows/site.yml",
   ".github/workflows/stale-drafts.yml",
+  ".github/workflows/testflight.yml",
   ".github/workflows/two-engines.yml",
+  ".github/workflows/windows-beta-trial.yml",
+  ".github/workflows/windows-beta.yml",
   ".coderabbit.yaml",
   ".gitattributes",
   ".gitignore",
@@ -478,14 +498,16 @@ const NO_BROWSER_PATHS = [
   PACKAGE_TESTS,
 ];
 
-/** The made-up files and designs the screenshot tests and their fixture draw, and a helper of theirs. */
+/** What the screenshot tests and their fixture draw, the first window's size, and a helper of theirs. */
 export const VISUAL_SHARED_PATHS = [
   "apps/desktop/src/host/return-logo.ts",
   "apps/desktop/src/host/return-page.ts",
+  "apps/desktop/src/main/window-bounds.ts",
   "e2e/pick-from.ts",
   "packages/core/test/big-picture-fixture.ts",
   "packages/core/test/guides-published.ts",
   "packages/core/test/sent-attachments-rows.ts",
+  "packages/core/test/widget-samples.ts",
   "packages/ui/test/docx-fixtures.ts",
   "packages/ui/test/pptx-fixtures.ts",
   "packages/ui/test/studio-design.ts",
@@ -545,6 +567,7 @@ export const E2E_ENGINE_SHARED_PATHS = [
   "packages/engine/test/google-server.ts",
   "packages/engine/test/ports.ts",
   "packages/engine/test/socket.ts",
+  "packages/engine/test/stand-in-mac.ts",
   "packages/import/test/hermes/hermes-tables.ts",
   "packages/import/test/hermes/make-hermes-home.ts",
   "packages/import/test/make-home.ts",
@@ -696,6 +719,7 @@ const CLIENT_TESTS = [
   "packages/engine/test/chat-service-read.test.ts",
   "packages/engine/test/chat-service-work.test.ts",
   "packages/engine/test/mac-level.test.ts",
+  "packages/engine/test/tools.test.ts",
   "tools/credits/test/**/*.test.ts",
   "tools/brand/test/**/*.test.ts",
 ];
@@ -720,6 +744,7 @@ const REPOSITORY_TESTS = ["test/**/*.test.ts", HOME_GUARD];
 const PHONE_WORKSPACE_TESTS = [
   HOME_GUARD,
   "apps/mobile/test/**/*.test.ts",
+  "packages/engine-client/test/link.test.ts",
   "packages/ui/test/appearance-paint.test.ts",
   "packages/ui/test/turn-error-row.test.ts",
   "packages/ui/test/who-answers.test.ts",

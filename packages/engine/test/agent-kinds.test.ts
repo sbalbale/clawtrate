@@ -58,6 +58,7 @@ import {
   isOffered,
   KNOWN_AGENTS,
   NOT_OFFERED_LINE,
+  SIGN_IN_COMMANDS,
 } from "../src/wire/frames.ts";
 import { BEFORE_MADE_HOME, recordPath, testRecord } from "./helpers.ts";
 import { manualClock } from "./socket.ts";
@@ -91,17 +92,19 @@ describe("the agents an engine knows and the ones it offers", () => {
     expect(new Set(programs).size).toBe(KNOWN_AGENTS.length);
     for (const kind of KNOWN_AGENTS) {
       const own = SIGN_INS[kind].program;
-      expect(signInCommand(kind).split(" ")[0]).toBe(own);
+      expect(signInCommand(kind, "darwin").split(" ")[0]).toBe(own);
       for (const other of KNOWN_AGENTS.filter((each) => each !== kind)) {
-        // By its words: Copilot's name has pi's in it.
-        expect(signInCommand(kind).split(" ")).not.toContain(SIGN_INS[other].program);
         for (const platform of ["darwin", "linux", "win32"] as const) {
+          // By its words: Copilot's name has pi's in it.
+          expect(signInCommand(kind, platform).split(/[^\w.-]+/u)).not.toContain(
+            SIGN_INS[other].program,
+          );
           expect(installLine(kind, platform)).not.toBe(installLine(other, platform));
         }
       }
     }
     // OpenCode's: its own sign-in, and its maker's own line, never Codex's.
-    expect(signInCommand("opencode")).toBe("opencode auth login");
+    expect(signInCommand("opencode", "linux")).toBe("opencode auth login");
     expect(SIGN_INS.opencode).toEqual({
       program: "opencode",
       args: ["auth", "login"],
@@ -113,10 +116,12 @@ describe("the agents an engine knows and the ones it offers", () => {
         "curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6",
       );
     }
-    expect(installLine("opencode", "win32")).toBe("npm install -g opencode-ai@1");
+    expect(installLine("opencode", "win32")).toBe(
+      "npm.cmd install -g --allow-scripts=opencode-ai opencode-ai@1",
+    );
     expect(installLine("opencode", "aix")).toBeUndefined();
     // Kiro's: its own sign-in, and its maker's own line for each system.
-    expect(signInCommand("kiro")).toBe("kiro-cli login");
+    expect(signInCommand("kiro", "linux")).toBe("kiro-cli login");
     expect(SIGN_INS.kiro).toEqual({ program: "kiro-cli", args: ["login"], homeVariable: null });
     for (const platform of ["darwin", "linux"] as const) {
       expect(installLine("kiro", platform)).toBe(
@@ -125,12 +130,35 @@ describe("the agents an engine knows and the ones it offers", () => {
     }
     expect(installLine("kiro", "win32")).toBe("irm 'https://cli.kiro.dev/install.ps1' | iex");
     expect(installLine("kiro", "aix")).toBeUndefined();
-    // pi's: its own sign-in to a provider, and its maker's own line for each system.
-    expect(signInCommand("pi")).toBe("pi auth login <provider>");
-    expect(SIGN_INS.pi).toEqual({ program: "pi", args: ["auth", "login"], homeVariable: null });
+    // pi's: its own screen, where /login chooses a provider, and its maker's own line for each system.
+    expect(signInCommand("pi", "linux")).toBe("pi");
+    expect(SIGN_INS.pi).toEqual({ program: "pi", args: [], homeVariable: null });
     for (const platform of ["darwin", "linux"] as const)
       expect(installLine("pi", platform)).toBe("curl -fsSL https://pi.dev/install.sh | sh");
     expect(installLine("pi", "win32")).toBe("irm https://pi.dev/install.ps1 | iex");
+  });
+
+  it("#8657: no line shown on Windows starts an npm .ps1, which PowerShell blocks by default; other systems keep theirs", () => {
+    expect(installLine("opencode", "win32")).toBe(
+      "npm.cmd install -g --allow-scripts=opencode-ai opencode-ai@1",
+    );
+    expect(installLine("copilot", "win32")).toBe("npm.cmd install -g @github/copilot@1");
+    // `cmd` takes the `.cmd` npm put there, or the `.exe` of a copy that came another way, and
+    // nothing in the folder the person is in.
+    expect(KNOWN_AGENTS.map((kind) => signInCommand(kind, "win32")).toSorted()).toEqual([
+      'cmd /c "set NoDefaultCurrentDirectoryInExePath=1& agy login"',
+      'cmd /c "set NoDefaultCurrentDirectoryInExePath=1& claude auth login"',
+      'cmd /c "set NoDefaultCurrentDirectoryInExePath=1& codex login"',
+      'cmd /c "set NoDefaultCurrentDirectoryInExePath=1& copilot login"',
+      'cmd /c "set NoDefaultCurrentDirectoryInExePath=1& opencode auth login"',
+      'cmd /c "set NoDefaultCurrentDirectoryInExePath=1& pi"',
+      "kiro-cli login",
+    ]);
+    for (const kind of KNOWN_AGENTS)
+      for (const platform of ["darwin", "linux"] as const) {
+        expect(installLine(kind, platform)).not.toMatch(/npm|cmd/u);
+        expect(signInCommand(kind, platform)).toBe(SIGN_IN_COMMANDS[kind]);
+      }
   });
 
   it("says which kinds need a chosen model: OpenCode, Kiro, GitHub Copilot, pi and Antigravity", () => {

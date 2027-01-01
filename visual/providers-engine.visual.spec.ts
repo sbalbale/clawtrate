@@ -22,6 +22,8 @@ import {
   pictureOnly,
 } from "./fixture.ts";
 
+const stamp = expect.objectContaining({ target: expect.any(Number), hello: expect.any(Number) });
+
 const PANE = `scene=main&${OTTO_DISK}&access=admin&panel=open&tab=settings`;
 const ADMIN = `scene=main&${OTTO_DISK}&access=admin&panel=closed`;
 
@@ -593,6 +595,40 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
   test.describe(`What a bot runs on, on the engine, at ${size.name}`, () => {
     test.use(contextFor(size));
 
+    test("#8666: the owner can review the engine update without resetting the free model choice", async ({
+      page,
+    }) => {
+      const settings = await openProviders(page);
+      await page.evaluate(() => {
+        (window as unknown as Removals).clawtrateFixture.setState((state) => {
+          // The engine inside the app updates with the app. This one has an update of its own.
+          const { bundledEngine: _inApp, ...connection } = state.connection;
+          return {
+            ...state,
+            connection: { ...connection, serverVersion: "9.0.0" },
+            engineUpdate: { phase: "available", current: "9.0.0", newest: "9.1.0" },
+            freeModelChoice: "legacy",
+          };
+        });
+      });
+      const row = settings.getByTestId("free-models-choice");
+      const view = row.getByRole("button", { name: "View engine updates" });
+      await expect(row).toContainText(
+        "The engine on this Mac needs an update to change this choice.",
+      );
+      await expect(row.getByRole("button")).toHaveCount(1);
+      await view.scrollIntoViewIfNeeded();
+      await picture(page, `providers-engine-needed-dark-${size.name}.png`);
+      await keepEveryCommand(page);
+      await view.click();
+      await expect(settingsPage(page).getByTestId("updates-computers")).toContainText("9.1.0");
+      expect(
+        (await commands(page)).filter(
+          ({ type }) => type === "resetFreeModels" || type === "updateEngine",
+        ),
+      ).toEqual([]);
+    });
+
     test("#6461: Providers lets the owner ask again on this computer and retry a refused change", async ({
       page,
     }) => {
@@ -608,7 +644,9 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
           });
         }, value);
       await saved("legacy");
-      await expect(choice).toContainText("Update Clawtrate on this Mac");
+      await expect(choice).toContainText(
+        "The engine on this Mac needs an update to change this choice.",
+      );
       await expect(ask).toHaveCount(0);
       await saved("chosen");
       await expect(ask).toBeEnabled();
@@ -1284,6 +1322,62 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
           model: "default",
         }),
       ]);
+    });
+
+    test("#8812: used up: no button at the reset for a message the engine would refuse there", async ({
+      page,
+    }) => {
+      await usedUp(page, ["claude:claude"]);
+      const card = page.getByTestId("used-up");
+      // As on the engine: the message is in the chat, the run names it, and `marked` says the rest.
+      const asked = (marked: boolean) =>
+        page.evaluate((marked) => {
+          const { clawtrateFixture } = window as unknown as {
+            clawtrateFixture: { setState: (f: (s: ClawtrateState) => ClawtrateState) => void };
+          };
+          clawtrateFixture.setState((state) => ({
+            ...state,
+            transcripts: Object.fromEntries(
+              Object.entries(state.transcripts).map(([key, transcript]) => {
+                const run = transcript.runs.find((each) => each.error?.kind === "usage-limit");
+                const text = transcript.outbox[0]?.text;
+                const items = transcript.items.filter(({ id }) => id !== "asked");
+                const before = transcript.items.find(({ id }) => id === "asked");
+                if (!run || (!text && !before)) return [key, transcript];
+                const message = before ?? {
+                  id: "asked",
+                  role: "user" as const,
+                  timestamp: run.startedAt,
+                  blocks: [{ kind: "text" as const, text: text! }],
+                  model: null,
+                };
+                return [
+                  key,
+                  {
+                    ...transcript,
+                    items: [...items, { ...message, ...(marked && { notAtReset: true as const }) }],
+                    runs: transcript.runs.map((each) =>
+                      each === run
+                        ? { ...run, anchorItemId: "asked", anchorKeyed: true as const }
+                        : each,
+                    ),
+                    outbox: [],
+                  },
+                ];
+              }),
+            ),
+          }));
+        }, marked);
+      await asked(false);
+      await expect(page.getByText("backup log from last night")).toHaveCount(1);
+      await expect(card.getByTestId("try-at-reset")).toBeVisible();
+      await asked(true);
+      await expect(card.getByRole("button")).toHaveText([
+        "Move to Claude Code · Work",
+        "View in Providers",
+        "Get help",
+      ]);
+      await picture(page, `used-up-not-at-reset-dark-${size.name}.png`);
     });
 
     test("#5276: used up: its message waits for the reset with Cancel, and says after that it was tried again", async ({
@@ -2690,7 +2784,9 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       await keepCommands(page);
       await control.click();
       await expect(control).toBeEnabled();
-      expect(await commands(page)).toEqual([{ type: "setNewBotsStart", profileId: "codex:side" }]);
+      expect(await commands(page)).toEqual([
+        { type: "setNewBotsStart", profileId: "codex:side", stamp },
+      ]);
 
       await refuseCommands(page, "That subscription does not exist.");
       await control.click();
@@ -2781,7 +2877,7 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       await confirm.click();
       await expect(confirm).toBeDisabled();
       expect(await commands(page)).toEqual([
-        { type: "confirmAccountHome", profileId: "claude:work" },
+        { type: "confirmAccountHome", profileId: "claude:work", stamp },
       ]);
     });
 
@@ -2837,8 +2933,7 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       await openFixture(page, `scene=not-run-no-account&access=admin&${OTTO_DISK}`);
       await expect(page.getByTestId("turn-error")).toBeVisible();
       await providers(page, false, false, true);
-      const line =
-        "Work's folder has moved or changed, so this didn't run. Confirm it in Settings.";
+      const line = "Work's folder has moved or changed, so this didn't run.";
       // Otto runs on Claude Code's own now; the turn names Work, which it was to run on.
       const fail = (kind: string) =>
         page.evaluate(
@@ -2891,8 +2986,8 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       await expect(work).toBeDisabled();
       await expect(side).toBeDisabled();
       expect(await commands(page)).toEqual([
-        { type: "confirmAccountHome", profileId: "claude:work" },
-        { type: "confirmAccountHome", profileId: "codex:side" },
+        { type: "confirmAccountHome", profileId: "claude:work", stamp },
+        { type: "confirmAccountHome", profileId: "codex:side", stamp },
       ]);
     });
 

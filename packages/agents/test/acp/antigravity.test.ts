@@ -128,22 +128,25 @@ describe("Antigravity's own readings", () => {
       "agy version 1.6.4",
       "Antigravity CLI v1.6.4 (4f2c1e0)",
       "Google Antigravity version: 1.6.4",
-      "1.6.4-4620199824064512",
       "\u001b[1m1.6.4\u001b[0m\n",
     ])
       expect(antigravityVersion(said), said).toBe("1.6.4");
   });
 
-  it("#6989: a pre-release keeps its word, and comes before the release it leads to", () => {
-    expect(antigravityVersion("1.5.30-beta.2\n")).toBe("1.5.30-beta.2");
+  it("#6989: a version keeps what follows a dash, and comes before the release it leads to", () => {
+    expect(antigravityVersion("1.6.4-beta.2\n")).toBe("1.6.4-beta.2");
     expect(antigravityVersion("agy 1.6.4-rc.1")).toBe("1.6.4-rc.1");
-    expect(isFrom("1.5.30-beta.2", "1.5.30")).toBe(false);
-    expect(isFrom("1.5.31-beta.2", "1.5.30")).toBe(true);
-    // A build's number after a dash is no pre-release.
-    expect(isFrom("1.5.30-4620199824064512", "1.5.30")).toBe(true);
-    // Nor is a machine's name.
-    expect(isFrom("1.5.30-linux-x64", "1.5.30")).toBe(true);
-    expect(isFrom("1.5.30", "1.5.30")).toBe(true);
+    expect(antigravityVersion("1.6.4-1")).toBe("1.6.4-1");
+    expect(antigravityVersion("1.6.4-4620199824064512")).toBe("1.6.4-4620199824064512");
+    expect(antigravityVersion("1.6.4+build.7")).toBe("1.6.4");
+    // Whether a pre-release, a build or a machine follows the dash can't be told: each comes first.
+    for (const version of ["1.6.4-beta.2", "1.6.4-1", "1.6.4-experimental", "1.6.4-linux-x64"])
+      expect(isFrom(version, ANTIGRAVITY.from!.runs), version).toBe(false);
+    expect(isFrom("1.6.5-beta.2", ANTIGRAVITY.from!.runs)).toBe(true);
+    expect(isFrom("1.6.4", ANTIGRAVITY.from!.runs)).toBe(true);
+    expect(isFrom("1.6.4+build.7", ANTIGRAVITY.from!.runs)).toBe(true);
+    // A first version with a dash of its own is met by another with one.
+    expect(isFrom("1.6.4-rc.2", "1.6.4-rc.1")).toBe(true);
   });
 
   it("#6989: reads no version from an editor's launcher of the same name, or from anything else", () => {
@@ -542,22 +545,24 @@ describe("Antigravity's stand-in program, run for real", () => {
     expect(starts()).toEqual(["--version", "--version"]);
   });
 
-  it("#6989: a version too old to keep the person's permission rules runs nothing more", async () => {
-    const { env, starts } = onFake({ FAKE_AGY_VERSION: "1.5.29" });
-    const adapter = onProgram();
-    expect(await adapter.look(lookOf(env))).toEqual({
-      found: true,
-      needs: "runs",
-      tooOld: "1.5.29",
-    });
-    const opening = adapter.openSession(sessionOf(env));
-    await expect(opening).rejects.toBeInstanceOf(ProgramNeedsError);
-    await expect(opening).rejects.toThrow("Update Antigravity to use this bot.");
-    expect(starts()).toEqual(["--version", "--version"]);
+  it("#6989: a version before 1.6.4, or 1.6.4 with anything after a dash, runs nothing more", async () => {
+    for (const version of ["1.5.30", "1.6.3", "1.6.4-1", "1.6.4-experimental"]) {
+      const { env, starts } = onFake({ FAKE_AGY_VERSION: version });
+      const adapter = onProgram();
+      expect(await adapter.look(lookOf(env)), version).toEqual({
+        found: true,
+        needs: "runs",
+        tooOld: version,
+      });
+      const opening = adapter.openSession(sessionOf(env));
+      await expect(opening).rejects.toBeInstanceOf(ProgramNeedsError);
+      await expect(opening).rejects.toThrow("Update Antigravity to use this bot.");
+      expect(starts(), version).toEqual(["--version", "--version"]);
+    }
   });
 
-  it("#6989: the first version that keeps them runs", async () => {
-    const { env } = onFake({ FAKE_AGY_VERSION: "1.5.30" });
+  it("#6989: 1.6.4, the first whose agy acp asks for its questions, runs", async () => {
+    const { env } = onFake({ FAKE_AGY_VERSION: "1.6.4" });
     const look = await onProgram().look(lookOf(env, { readModels: () => false }));
     expect(look).toEqual({ found: true, signedIn: true });
   });

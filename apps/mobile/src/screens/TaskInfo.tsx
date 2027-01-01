@@ -7,10 +7,12 @@ import {
   type Bot,
   type ClawtrateState,
   type GatewayStamp,
+  type HandedFileList,
   type Task,
   type TaskFileList,
   type Transcript,
   type WorkspacePage,
+  takesAnswer,
 } from "@clawtrate/core";
 import {
   useCallback,
@@ -27,6 +29,7 @@ import {
   Image,
   Pressable,
   ScrollView,
+  type ScrollViewProps,
   View,
   type ViewStyle,
 } from "react-native";
@@ -34,6 +37,7 @@ import { ClockRow, ScreenFrame, useSidePaneIndicators } from "../components/Scre
 import { NameValueRow } from "../components/NameValueRow.tsx";
 import { contextValue, stampTime } from "../../../../packages/ui/src/format.ts";
 import { workPlace } from "../../../../packages/ui/src/bots/works-on-words.ts";
+import { useKeyedRead } from "../../../../packages/ui/src/routines/read.ts";
 import { botListStamp } from "../../../../packages/ui/src/stamp.ts";
 import {
   folderOf,
@@ -42,6 +46,7 @@ import {
   uncheckedSentence,
 } from "../../../../packages/ui/src/work/files-format.ts";
 import { typeWords } from "../../../../packages/ui/src/work/file-kind.ts";
+import { saveInPieces } from "../bot-files.ts";
 import { BotDocument, BotFiles } from "../components/BotFiles.tsx";
 import { ChevronIcon, FileIcon, FolderIcon } from "../components/icons.tsx";
 import { useReduceMotion } from "../components/motion.ts";
@@ -52,13 +57,15 @@ import { useVerticalBar, VerticalBar } from "../components/VerticalBar.tsx";
 import { NavBar, useNavBar } from "../components/NavBar.tsx";
 import { BackButton } from "../components/Top.tsx";
 import { VirtualScreen } from "../components/VirtualScreen.tsx";
-import { Button, Txt } from "../components/ui.tsx";
+import { Button, PhoneSettings, Txt } from "../components/ui.tsx";
 import { PREVIEW_WORDS } from "../host/preview.ts";
-import { createViewer } from "../host/share.ts";
+import { createViewer, SHARE_WORDS } from "../host/share.ts";
+import { sendableDecisions } from "../../../../packages/ui/src/cards/model.ts";
 import { canLoadHere } from "../presentation/bot-files.ts";
 import { isNotAvailable, NOT_YET } from "../not-available.ts";
 import { useRuntime, type Runtime } from "../runtime.ts";
 import { useMachine } from "../machine.ts";
+import { elsewhere } from "../presentation/composer.ts";
 import { notConnected } from "../presentation/gateway-state.ts";
 import { dismissSheet, showSheet } from "../system-sheet.ts";
 import {
@@ -89,6 +96,7 @@ type Scope = { connectedAt: number | null; current: () => number | null };
 type ReadState<T> = {
   value: T | null;
   readOn: number | null;
+  version: string | number | null;
   loading: boolean;
   error: string | null;
   /** The engine doesn't answer it yet (`not-available.ts`). */
@@ -100,11 +108,13 @@ function useFileRead<T>(scope: Scope, load: Loader<T>, version: string | number)
   const [state, setState] = useState<ReadState<T>>({
     value: null,
     readOn: null,
+    version: null,
     loading: false,
     error: null,
     notYet: false,
   });
   const { connectedAt, current } = scope;
+  const seen = useRef(version);
   const request = useRef<object | null>(null);
   const failed = useRef<Loader<T> | null>(null);
 
@@ -118,6 +128,7 @@ function useFileRead<T>(scope: Scope, load: Loader<T>, version: string | number)
   const fetch = useCallback(
     (loader = load) => {
       if (connectedAt === null || current() !== connectedAt) return;
+      const requested = seen.current;
       const ticket = {};
       request.current = ticket;
       const live = () => request.current === ticket && current() === connectedAt;
@@ -126,7 +137,14 @@ function useFileRead<T>(scope: Scope, load: Loader<T>, version: string | number)
         (value) => {
           if (!live() || value === null) return;
           failed.current = null;
-          setState({ value, readOn: connectedAt, loading: false, error: null, notYet: false });
+          setState({
+            value,
+            version: requested,
+            readOn: connectedAt,
+            loading: false,
+            error: null,
+            notYet: false,
+          });
         },
         (error: unknown) => {
           if (!live()) return;
@@ -153,7 +171,6 @@ function useFileRead<T>(scope: Scope, load: Loader<T>, version: string | number)
     };
   }, [fetch]);
 
-  const seen = useRef(version);
   useEffect(() => {
     if (seen.current === version) return;
     seen.current = version;
@@ -260,19 +277,25 @@ function Trouble({
   retry,
   online,
   preview = false,
+  onPhotosOn,
 }: {
   text: string;
   /** Null where the refusal says asking again won't help. */
   retry: (() => void) | null;
   online: boolean;
   preview?: boolean;
+  onPhotosOn?: () => void;
 }) {
+  const { photosOff } = useRuntime();
   useEffect(() => {
     if (!preview) announce(text);
   }, [preview, text]);
   return (
     <View testID="task-files-error" style={{ gap: S["space-2"], alignItems: "flex-start" }}>
       <Txt>{text}</Txt>
+      {text === SHARE_WORDS.photosOff && (
+        <PhoneSettings onReturn={() => photosOff() || onPhotosOn?.()} />
+      )}
       {retry && <Button label="Try again" onPress={retry} disabled={!online} style={target} />}
     </View>
   );
@@ -375,22 +398,35 @@ function Folder({
   pages: Map<string, { connectedAt: number; page: WorkspacePage }>;
   preview: boolean;
 }) {
-  const { send, redact } = useRuntime();
+  const { send, redact, engine } = useRuntime();
   const [sort, setSort] = useState<Sort>("name");
-  const load = useCallback(
-    () => send({ type: "listWorkspace", botId: bot.id, path, offset: 0 }),
-    [send, bot.id, path],
-  );
+  // How many entries were on screen, also before a file here was opened: read again, the folder is
+  // read as far.
+  const loaded = useRef(pages.get(path)?.page.entries.length ?? 0);
+  const load = useCallback(async () => {
+    const read = (offset: number) => send({ type: "listWorkspace", botId: bot.id, path, offset });
+    let page = await read(0);
+    while (page.nextOffset < page.totalEntries && page.entries.length < loaded.current) {
+      const next = await read(page.nextOffset);
+      page = { ...next, entries: [...page.entries, ...next.entries] };
+    }
+    return page;
+  }, [send, bot.id, path]);
   const folder = useFileRead<WorkspacePage>(
     preview ? { ...scope, connectedAt: null } : scope,
     load,
     version,
   );
   const cached = pages.get(path);
-  const page = preview && cached?.connectedAt === scope.connectedAt ? cached.page : folder.value;
+  // What was read before stands in until the folder is read again, so its place is there to keep.
+  const page =
+    (preview || !folder.value) && cached?.connectedAt === scope.connectedAt
+      ? cached.page
+      : folder.value;
   useLayoutEffect(() => {
-    if (!preview && folder.value && folder.readOn !== null)
-      pages.set(path, { connectedAt: folder.readOn, page: folder.value });
+    if (preview || !folder.value || folder.readOn === null) return;
+    pages.set(path, { connectedAt: folder.readOn, page: folder.value });
+    loaded.current = folder.value.entries.length;
   }, [folder.readOn, folder.value, pages, path, preview]);
   const online = scope.connectedAt !== null;
   const marks = workspaceMarks(list, changeMarks(transcript));
@@ -444,9 +480,12 @@ function Folder({
         })}
       {page && page.nextOffset < page.totalEntries && (
         <>
-          <Txt color="text-muted">
-            {page.entries.length} of {page.totalEntries} items
-          </Txt>
+          {/* The engine gives no count before a folder's last page. */}
+          {!engine && (
+            <Txt color="text-muted">
+              {page.entries.length} of {page.totalEntries} items
+            </Txt>
+          )}
           <Button
             label="Show more"
             onPress={() =>
@@ -472,6 +511,7 @@ function Folder({
 }
 
 function Reader({
+  opened,
   scope,
   subscribe,
   file,
@@ -481,6 +521,7 @@ function Reader({
   list,
   transcript,
 }: {
+  opened: GatewayStamp;
   scope: Scope;
   subscribe: Runtime["client"]["store"]["subscribe"];
   file: FileSelection;
@@ -490,7 +531,7 @@ function Reader({
   list: TaskFileList | null;
   transcript: Transcript | undefined;
 }) {
-  const { redact, send, shareFile, previews, engine, client } = useRuntime();
+  const { redact, send, shareFile, workFile, previews, engine, client } = useRuntime();
   const machine = useMachine();
   const load = useCallback<Loader<Preview>>(
     (current) =>
@@ -512,7 +553,8 @@ function Reader({
           ),
     [send, client, subscribe, file, taskKey, bot.id, bot.name, bot.worksOn, machines],
   );
-  const read = useFileRead(scope, load, previewVersion(transcript, list, file));
+  const version = previewVersion(transcript, list, file);
+  const read = useFileRead(scope, load, version);
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -523,7 +565,26 @@ function Reader({
   const value = read.value;
   const { connectedAt, current } = scope;
   const online = connectedAt !== null;
-  const canShare = online && read.readOn === connectedAt;
+  const canShare =
+    online &&
+    read.readOn === connectedAt &&
+    read.version === version &&
+    !read.loading &&
+    read.error === null;
+  const large =
+    value?.status === "cannot-show" &&
+    value.limit.code === "text-too-large" &&
+    value.limit.savable &&
+    workFile &&
+    file.source !== "attachment"
+      ? () =>
+          workFile(
+            opened,
+            file.source === "task"
+              ? { kind: "task", key: taskKey!, path: file.path }
+              : { kind: "workspace", botId: bot.id, path: file.path },
+          )
+      : null;
   useLayoutEffect(
     () => () => {
       activeShare.current?.leave();
@@ -601,7 +662,7 @@ function Reader({
 
   const share = () => {
     if (
-      value?.status !== "content" ||
+      (!large && value?.status !== "content") ||
       !canShare ||
       current() !== connectedAt ||
       activeShare.current ||
@@ -615,7 +676,13 @@ function Reader({
     });
     setSharing(true);
     setShareError(null);
-    void shareFile(name, value.data, viewer)
+    const save = async () => {
+      if (value?.status === "content") return shareFile(name, value.data, viewer);
+      const result = await saveInPieces(large!, name, shareFile, viewer);
+      if (result.status === "failed") throw new Error(result.message);
+      return result.status;
+    };
+    void save()
       .then(
         (outcome) => {
           if (viewer.gone()) return;
@@ -649,7 +716,7 @@ function Reader({
       {size !== null && <Txt color="text-muted">{formatSize(size)}</Txt>}
       {time !== null && <Txt color="text-muted">{time}</Txt>}
       {mimeType && <Txt color="text-muted">{typeWords(name, mimeType)}</Txt>}
-      {value?.status === "content" && (
+      {(value?.status === "content" || large) && (
         <View style={styles.controls}>
           {document !== null && (
             <Button
@@ -661,14 +728,16 @@ function Reader({
               style={target}
             />
           )}
-          <Button
-            label="Share"
-            hint="Opens the share sheet"
-            onPress={share}
-            busy={sharing}
-            disabled={!canShare || sharing || previewing}
-            style={target}
-          />
+          {!large && (
+            <Button
+              label="Share"
+              hint="Opens the share sheet"
+              onPress={share}
+              busy={sharing}
+              disabled={!canShare || sharing || previewing}
+              style={target}
+            />
+          )}
           <Button
             label="Save to Files"
             hint="Choose Save to Files in the share sheet"
@@ -680,7 +749,14 @@ function Reader({
         </View>
       )}
       {previewError?.file === value && <Txt>{previewError.message}</Txt>}
-      {shareError !== null && <Trouble text={shareError} retry={share} online={canShare} />}
+      {shareError !== null && (
+        <Trouble
+          text={shareError}
+          retry={share}
+          online={canShare}
+          onPhotosOn={() => setShareError(null)}
+        />
+      )}
       {(failed !== null || imageFailed || value?.status === "missing") && (
         <Trouble
           text={redact(
@@ -697,9 +773,13 @@ function Reader({
       )}
       {read.loading && <Txt color="text-muted">Opening…</Txt>}
       {!value && !online && <Txt color="text-muted">{notConnected(machine)}</Txt>}
-      {body?.kind === "note" && value?.status !== "failed" && value?.status !== "missing" && (
-        <Txt>{redact(body.text)}</Txt>
-      )}
+      {body?.kind === "note" &&
+        value?.status !== "failed" &&
+        value?.status !== "missing" &&
+        // Preview, above, is how a document is seen.
+        !(document && value?.status === "content" && value.kind === "document") && (
+          <Txt>{redact(body.text)}</Txt>
+        )}
       {body?.kind === "text" && (
         <View testID="task-file-text">
           {body.markdown ? (
@@ -729,6 +809,84 @@ function Reader({
   );
 }
 
+function useSentInChat(
+  taskKey: string | null,
+  opened: GatewayStamp,
+  connection: ClawtrateState["connection"],
+  online: boolean,
+  transcript: Transcript | undefined,
+) {
+  const { send, engine, readOn } = useRuntime();
+  const history = transcript && readOn(transcript.items);
+  const here =
+    taskKey !== null &&
+    !elsewhere(opened, connection) &&
+    (!transcript?.sessionKey || transcript.sessionKey === taskKey) &&
+    (!history || !elsewhere(history, opened));
+  const older = here && engine && (transcript?.hasMore || transcript?.status === "loading");
+  const key = JSON.stringify([older && taskKey, opened.gatewayId, opened.target, connection.hello]);
+  const [pages, setPages] = useState<{
+    key: string;
+    connectedAt: number | null;
+    after: number | null;
+    page: HandedFileList | null;
+    files: HandedFileList["files"];
+  }>({ key, connectedAt: connection.connectedAt, after: null, page: null, files: [] });
+  const { after, page, files } = pages;
+  const [read, retry] = useKeyedRead(
+    older && online ? JSON.stringify([key, connection.connectedAt, after]) : null,
+    () => send({ type: "listHandedFiles", key: taskKey!, stamp: opened, after }),
+    send,
+  );
+  const shown = useMemo(
+    () => (here && transcript ? handedOverEntries(transcript, files) : null),
+    [here, transcript, files],
+  );
+  if (pages.key !== key || (online && pages.connectedAt !== connection.connectedAt))
+    setPages({ key, connectedAt: connection.connectedAt, after: null, page: null, files: [] });
+  else if (read.status === "ready" && read.value !== page) {
+    // Keep overlaps in case a new snapshot holds fewer messages. Only stop on a file
+    // the person hasn't seen, including when history caught up during the read.
+    const { files: added, next } = read.value;
+    const more = next != null && added.every((file) => shown?.seen.has(file.artifactId));
+    setPages({
+      ...pages,
+      page: read.value,
+      files: [...files, ...added],
+      after: more ? next : after,
+    });
+  }
+  const entries = shown?.entries ?? [];
+  const next = page?.next;
+  return {
+    entries,
+    drawnOn: history ?? { ...opened, connectedAt: connection.connectedAt },
+    loading: older && online && read.status === "loading",
+    empty: older && read.status === "ready" && next == null && entries.length === 0,
+    offline: older && !online,
+    error: older && online && read.status === "error" ? read.error : null,
+    retry,
+    more: older && online && next != null ? () => setPages({ ...pages, after: next }) : null,
+  };
+}
+
+/** A page that opens where it was left: Back to a long folder, from a file in it, keeps its place. */
+function KeptPlace({
+  places,
+  at,
+  ...props
+}: ScrollViewProps & { places: Map<string, number>; at: string }) {
+  const [y] = useState(() => places.get(at) ?? 0);
+  return (
+    <ScrollView
+      {...props}
+      contentOffset={{ x: 0, y }}
+      scrollEventThrottle={16}
+      onScroll={({ nativeEvent }) => places.set(at, nativeEvent.contentOffset.y)}
+    />
+  );
+}
+
 export function TaskInfo({
   state,
   opened,
@@ -742,6 +900,7 @@ export function TaskInfo({
   besideChat = false,
   ownScreen = false,
   attachment,
+  searchFile,
   model,
 }: {
   state: ClawtrateState;
@@ -756,6 +915,7 @@ export function TaskInfo({
   /** Its own screen on the stack, whose swipe from its first page is the system's. */
   ownScreen?: boolean;
   attachment?: Attachment | undefined;
+  searchFile?: string | undefined;
   onPreviewChat: ((reveal: BackReveal | null) => void) | undefined;
   /**
    * Opens at a Model page: Get help's Change model on a run of this chat (#5230), at the chat's own
@@ -765,7 +925,7 @@ export function TaskInfo({
 }) {
   const indicators = useSidePaneIndicators(besideChat);
   const { c } = useTheme();
-  const { send, client, redact, redactExcerpt = redact, readOn, engine } = useRuntime();
+  const { send, client, redact, redactExcerpt = redact, engine } = useRuntime();
   const current = useCallback(() => fileConnection(client.store.get(), opened), [client, opened]);
   const scope = { connectedAt: fileConnection(state, opened), current };
   const [sort, setSort] = useState<Sort>("modified");
@@ -773,7 +933,18 @@ export function TaskInfo({
     task ? [] : [{ path: "", name: "Files" }],
   );
   const [pages] = useState(() => new Map<string, { connectedAt: number; page: WorkspacePage }>());
-  const [file, setFile] = useState<FileSelection | null>(attachment ?? null);
+  const [places] = useState(() => new Map<string, number>());
+  const [file, setFile] = useState<FileSelection | null>(() =>
+    searchFile
+      ? {
+          source: "workspace",
+          path: searchFile,
+          name: searchFile.slice(searchFile.lastIndexOf("/") + 1),
+          size: null,
+          updatedAt: null,
+        }
+      : (attachment ?? null),
+  );
   const [pickingModel, setPickingModel] = useState<"task" | "bot" | false>(model ?? false);
   // The bot's page over a chat changes more than the chat: its title says whose it is.
   const modelTitle = pickingModel === "bot" ? `${redact(bot.name)}'s model` : "Model";
@@ -795,6 +966,20 @@ export function TaskInfo({
     : "";
   const context = contextValue(task?.context);
   const place = workPlace(bot, state.workMachines, state.connection);
+  const screen = state.connection.virtualScreen
+    ? "watch"
+    : state.connection.macComputer && !state.connection.macAccessOnly && bot.canUseMac !== undefined
+      ? "paired"
+      : "unavailable";
+  const settingsCard =
+    task?.macNeeds && state.connection.canApprove
+      ? transcript?.approvals.find(
+          (card) =>
+            card.action?.computer === task.macNeeds &&
+            takesAnswer(card) &&
+            sendableDecisions(card, false, state.connection).has("allow-once"),
+        )?.id
+      : undefined;
   const version = transcript ? finishedChanges(transcript) : 0;
   const taskKey = task?.key ?? null;
   const load = useCallback(
@@ -824,14 +1009,29 @@ export function TaskInfo({
   const folder = folders.at(-1);
   const parent = file ? folder : folders.at(-2);
   const start =
-    !!attachment || (task === undefined ? folder?.path === "" && !file : !file && !folder);
-  const returnTo = besideChat ? "Back" : task === undefined ? "Back to profile" : "Back to chat";
+    !!searchFile ||
+    !!attachment ||
+    (task === undefined ? folder?.path === "" && !file : !file && !folder);
+  const returnTo = searchFile
+    ? "Back to Search"
+    : besideChat
+      ? "Back"
+      : task === undefined
+        ? "Back to profile"
+        : "Back to chat";
   const rootTitle = task === undefined ? "Files" : "this task's files";
   const back = start ? returnTo : `Back to ${parent?.name ?? rootTitle}`;
   const parentBack = (file ? folders.at(-2) : folders.at(-3))?.name ?? rootTitle;
+  const pageKey = (folder: { path: string } | undefined, file: FileSelection | null) =>
+    JSON.stringify([
+      folder?.path,
+      file?.source,
+      file?.source === "attachment" ? file.artifactId : file?.path,
+    ]);
   const goBack = () => {
+    if (!pickingModel) places.delete(pageKey(folder, file));
     if (pickingModel) setPickingModel(false);
-    else if (attachment) onClose();
+    else if (attachment || searchFile) onClose();
     else if (file) setFile(null);
     else if (folder && !start) {
       pages.delete(folder.path);
@@ -847,13 +1047,21 @@ export function TaskInfo({
   const noFiles = emptyList && unchecked === 0;
   // Null: a command with no time (the engine's, #2504) may have run since the check.
   const commandsRan = list && transcript ? commandsSince(transcript, list.checkedAt) : false;
-  const handedOver = transcript && handedOverEntries(transcript);
+  const sent = useSentInChat(
+    attachment ? null : taskKey,
+    opened,
+    state.connection,
+    online,
+    transcript,
+  );
+  const showSent =
+    sent.entries.length > 0 || sent.loading || sent.offline || sent.empty || sent.error !== null;
+  const machine = useMachine();
   const navBar = useNavBar();
   // On the folded Duo iOS draws the system bar's items in the vertical bar: the rail is there
   // either way, and the page keeps clear of it.
   const rail = useVerticalBar();
   const vertical = rail && !navBar;
-  const fileKey = file?.source === "attachment" ? file.artifactId : file?.path;
 
   const page = (
     folder: { path: string; name: string } | undefined,
@@ -861,9 +1069,12 @@ export function TaskInfo({
     backLabel: string,
     preview = false,
   ) => {
+    const key = pageKey(folder, file);
     const content = (
-      <ScrollView
-        key={JSON.stringify([folder?.path, file?.source, fileKey])}
+      <KeptPlace
+        key={key}
+        places={places}
+        at={key}
         keyboardShouldPersistTaps="handled"
         {...indicators}
         // Under the bar no page title parts the first line from it.
@@ -888,6 +1099,7 @@ export function TaskInfo({
         )}
         {file ? (
           <Reader
+            opened={opened}
             scope={scope}
             subscribe={client.store.subscribe}
             file={file}
@@ -958,16 +1170,22 @@ export function TaskInfo({
             {!preview &&
               online &&
               engine &&
-              state.connection.virtualScreen &&
+              !bot.worksOn &&
               state.connection.scopes.includes("manage") && (
                 <VirtualScreen
                   key={JSON.stringify([
                     opened.gatewayId,
                     opened.target,
                     state.connection.hello,
+                    scope.connectedAt,
                     task.key,
+                    task.sessionId,
+                    screen,
                   ])}
                   taskKey={task.key}
+                  mode={screen}
+                  needs={task.macNeeds}
+                  settingsCard={settingsCard}
                   stamp={{ ...opened, hello: state.connection.hello }}
                 />
               )}
@@ -988,18 +1206,18 @@ export function TaskInfo({
             <Txt accessibilityRole="header" size={S["text-lg"]} weight="strong">
               Files
             </Txt>
-            {transcript && handedOver && handedOver.length > 0 && (
+            {showSent && (
               <View testID="task-handed-over-files" style={styles.group}>
                 <Txt accessibilityRole="header" weight="medium">
-                  Handed over
+                  Sent in chat
                 </Txt>
-                {handedOver.map((entry) =>
+                {sent.entries.map((entry) =>
                   "files" in entry ? (
                     <BotFiles
                       key={`${entry.id}:${entry.files[0]!.artifactId}`}
                       taskKey={task.key}
                       files={entry.files.map((file) => ({ ...file, name: redact(file.name) }))}
-                      drawnOn={readOn(transcript.items)}
+                      drawnOn={sent.drawnOn}
                       canLoad={canLoadHere(engine === true, state.connection.gatewayUrl)}
                       onScreen={false}
                       onOpen={besideChat ? setFile : undefined}
@@ -1014,13 +1232,40 @@ export function TaskInfo({
                         ...file,
                         name: redact(file.name),
                       }))}
-                      drawnOn={readOn(transcript.items)}
+                      drawnOn={sent.drawnOn}
                       canLoad={canLoadHere(engine === true, state.connection.gatewayUrl)}
                       onScreen={false}
                       onOpen={besideChat ? setFile : undefined}
                     />
                   ),
                 )}
+                {sent.loading ? (
+                  <Txt color="text-muted" accessibilityState={{ busy: true }}>
+                    Loading files…
+                  </Txt>
+                ) : sent.offline ? (
+                  <Txt color="text-muted">{notConnected(machine)}</Txt>
+                ) : sent.error !== null ? (
+                  isNotAvailable(sent.error) ? (
+                    <Txt color="text-muted">Only files from loaded messages are shown.</Txt>
+                  ) : (
+                    <Trouble
+                      text={redact(`Couldn't load the files sent in chat. ${sent.error}`)}
+                      preview={preview}
+                      retry={sent.retry}
+                      online={online}
+                    />
+                  )
+                ) : sent.empty ? (
+                  <Txt color="text-muted">No files yet</Txt>
+                ) : sent.more ? (
+                  <Button
+                    label="Show more"
+                    spoken="Show more files sent in chat"
+                    onPress={sent.more}
+                    style={target}
+                  />
+                ) : null}
               </View>
             )}
             {listing.notYet ? (
@@ -1051,7 +1296,7 @@ export function TaskInfo({
                 online={online}
               />
             )}
-            {noFiles && !handedOver?.length && <Txt>No files yet</Txt>}
+            {noFiles && !showSent && <Txt>No files yet</Txt>}
             {(["modified", "read"] as const).map((kind) => {
               const entries = sorted.filter((entry) => entry.kind === kind);
               if (entries.length === 0) return null;
@@ -1111,7 +1356,7 @@ export function TaskInfo({
             />
           </>
         ) : null}
-      </ScrollView>
+      </KeptPlace>
     );
     return (
       <ScreenFrame
@@ -1164,7 +1409,7 @@ export function TaskInfo({
         />
       )}
       <SwipeBack
-        page={pickingModel ? "model" : JSON.stringify([folder?.path, file?.source, fileKey])}
+        page={pickingModel ? "model" : pageKey(folder, file)}
         left={left}
         onBack={ownScreen && start && !pickingModel ? undefined : goBack}
         onPreview={start && !pickingModel ? onPreviewChat : undefined}

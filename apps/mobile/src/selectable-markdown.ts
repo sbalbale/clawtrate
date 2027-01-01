@@ -2,13 +2,16 @@
 // character-for-character with the engine's `replyWords` offsets so any in-place selection maps
 // back to the exact passage (even when a phrase appears more than once).
 
-import { MAX_QUOTE_CHARS } from "@clawtrate/core";
+import { MAX_QUOTE_CHARS, readsRightToLeft } from "@clawtrate/core";
 import {
   besideShown,
+  blockReadsRightToLeft,
   carriesCredential,
   inlineText,
+  itemMarker,
   LINK_JOINER,
   parseMarkdown,
+  shownBeside,
   spokenText,
   type Block,
   type Inline,
@@ -32,6 +35,8 @@ export type SelectableRun = {
   headIndent: number;
   firstLineHeadIndent: number;
   blockquote: boolean;
+  /** In a block read from right to left (`blockReadsRightToLeft`). */
+  rightToLeft?: true;
 };
 
 export type SelectableLink = { kind: "url"; url: string } | { kind: "file"; url: string };
@@ -160,6 +165,7 @@ function skipInlines(nodes: Inline[], words: string, cursor: { at: number }) {
 }
 
 function skipBlock(block: Block, words: string, cursor: { at: number }) {
+  if (block.uncounted) return;
   switch (block.t) {
     case "p":
     case "h":
@@ -201,6 +207,9 @@ type ParagraphStyle = {
   spacing: number;
 };
 
+/** Room for a list's marker, in points at the default text size. */
+const markerWidth = (marker: string) => (marker === "• " ? 13 : 20);
+
 function styleOf(fmt: Format): RunStyle {
   if (fmt.heading) return "heading";
   if (fmt.strong && fmt.em) return "boldItalic";
@@ -235,6 +244,8 @@ export function buildSelectableDoc(
   let spokenParts: string[] = [];
   let hasSpokenAdditions = false;
   let lastParagraphIndex = -1;
+  let direction: Pick<SelectableRun, "rightToLeft"> = {};
+  let uncounted = false;
 
   const flushSelectable = () => {
     if (currentRuns.length === 0) {
@@ -273,7 +284,7 @@ export function buildSelectableDoc(
     decorative = false,
   ) => {
     if (text.length === 0) return;
-    const offsets = alignToWords(text, words, cursor, decorative);
+    const offsets = alignToWords(text, words, cursor, decorative || uncounted);
     currentRuns.push({
       text,
       style: fmt.style,
@@ -286,6 +297,7 @@ export function buildSelectableDoc(
       headIndent: para.headIndent,
       firstLineHeadIndent: para.firstLineHeadIndent,
       blockquote: para.blockquote,
+      ...direction,
     });
     currentOffsets.push(...offsets);
     currentPlain += text;
@@ -307,6 +319,7 @@ export function buildSelectableDoc(
         headIndent: prev.headIndent,
         firstLineHeadIndent: prev.firstLineHeadIndent,
         blockquote: prev.blockquote,
+        ...(prev.rightToLeft && { rightToLeft: true }),
       });
       currentOffsets.push(-1);
       currentPlain += "\n";
@@ -335,13 +348,27 @@ export function buildSelectableDoc(
           break;
         case "break":
           pushRun("\n", { style: "body", color: fmt.color }, para, true);
-          if (words[cursor.at] === "\n") cursor.at += 1;
+          if (!uncounted && words[cursor.at] === "\n") cursor.at += 1;
           break;
         case "thread":
           pushRun(
             options.redact(node.title),
             { style: styleOf(fmt), color: fmt.color, strikethrough: fmt.del },
             para,
+          );
+          break;
+        case "beside":
+          pushRun(
+            shownBeside(node.text, options.redact),
+            {
+              style: styleOf(fmt),
+              color: fmt.color,
+              strikethrough: fmt.del,
+              underline: fmt.underline,
+              linkIndex: fmt.linkIndex,
+            },
+            para,
+            true,
           );
           break;
         case "strong":
@@ -404,11 +431,14 @@ export function buildSelectableDoc(
     prefix: string | null,
     spacing: number,
   ) => {
+    const outer = uncounted;
+    const around = direction;
+    uncounted ||= block.uncounted === true;
     switch (block.t) {
       case "p":
       case "h": {
         const para: ParagraphStyle = {
-          headIndent: indent + (prefix ? (prefix === "• " ? 13 : 20) : 0),
+          headIndent: indent + (prefix ? markerWidth(prefix) : 0),
           firstLineHeadIndent: indent,
           blockquote,
           spacing,
@@ -422,7 +452,7 @@ export function buildSelectableDoc(
           hasSpokenAdditions = true;
           spokenParts.push(prefix ? `${prefix}${spoken}` : spoken);
         } else {
-          const fallback = inlineText(block.children);
+          const fallback = inlineText(block.children, options.redact);
           spokenParts.push(prefix ? `${prefix}${fallback}` : fallback);
         }
         emitInlines(
@@ -438,16 +468,43 @@ export function buildSelectableDoc(
           },
           para,
         );
+        // To iOS each line is a paragraph: one after a break stands under the first one's words,
+        // and only the last has the space below.
+        const lines = currentRuns
+          .splice(lastParagraphIndex)
+          .flatMap((run) => run.text.split(/(?<=\n)/).map((text) => ({ ...run, text })));
+        const lastBreak = lines.findLastIndex((run) => run.text.endsWith("\n"));
+        // Each line of a sentence and its translation is read its own way; an item's, its list's.
+        let lineStart = 0;
+        if (!prefix && lastBreak >= 0)
+          lines.forEach((run, at) => {
+            if (!run.text.endsWith("\n") && at < lines.length - 1) return;
+            const line = lines.slice(lineStart, at + 1);
+            lineStart = at + 1;
+            const said = line.map((part) => (part.style === "mono" ? "" : part.text)).join("");
+            if (!/\p{L}/u.test(said)) return;
+            for (const part of line) {
+              delete part.rightToLeft;
+              if (readsRightToLeft(said)) part.rightToLeft = true;
+            }
+          });
+        let firstLineHeadIndent = indent;
+        lines.forEach((run, at) => {
+          const paragraphSpacing = at <= lastBreak ? 0 : spacing;
+          currentRuns.push({ ...run, paragraphSpacing, firstLineHeadIndent });
+          if (run.text.endsWith("\n")) firstLineHeadIndent = para.headIndent;
+        });
         break;
       }
       case "list":
         block.items.forEach((item, index) => {
-          const marker = block.ordered ? `${block.start + index}. ` : "• ";
+          const marker = itemMarker(block, index);
           item.forEach((child, childIndex) => {
             const isLast = index === block.items.length - 1 && childIndex === item.length - 1;
             emitBlock(
               child,
-              indent,
+              // What follows an item's first line, a list inside it included, stands under its words.
+              childIndex === 0 ? indent : indent + markerWidth(marker),
               blockquote,
               childIndex === 0 ? marker : null,
               isLast ? spacing : S["space-1"],
@@ -457,6 +514,7 @@ export function buildSelectableDoc(
         break;
       case "quote":
         block.children.forEach((child, index) => {
+          direction = blockReadsRightToLeft(child) ? { rightToLeft: true } : {};
           emitBlock(
             child,
             indent + S["space-3"] + 2,
@@ -469,15 +527,18 @@ export function buildSelectableDoc(
       default:
         break;
     }
+    uncounted = outer;
+    direction = around;
   };
 
   for (const block of blocks) {
     if (isInlineSelectableBlock(block, options.hasThreadLinks)) {
       currentBlocks.push(block);
+      direction = blockReadsRightToLeft(block) ? { rightToLeft: true } : {};
       emitBlock(block, 0, false, null, S["space-2"]);
     } else if (block.t === "code") {
       flushSelectable();
-      const offsets = alignToWords(block.text, words, cursor);
+      const offsets = alignToWords(block.text, words, cursor, block.uncounted);
       segments.push({ kind: "code", text: block.text, wordOffsets: offsets });
     } else {
       flushSelectable();

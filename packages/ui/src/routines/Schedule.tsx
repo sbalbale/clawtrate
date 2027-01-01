@@ -2,7 +2,7 @@
 // then the ones with no run left and the paused ones; and the templates a new routine can start
 // from. A row opens the routine's page; with admin access it has its switch and its menu.
 
-import type { Bot, Routine, WorkMachine } from "@clawtrate/core";
+import { CLOCK_HOURS, type Bot, type Routine, type WorkMachine } from "@clawtrate/core";
 import type { MouseEvent, ReactNode } from "react";
 import { Avatar } from "../Avatar.tsx";
 import { ChevronIcon, ClockIcon, MoreIcon, PlusIcon } from "../icons.tsx";
@@ -16,6 +16,7 @@ import {
   TimeZoneLine,
   type RoutineActions,
 } from "./Actions.tsx";
+import { timePassed } from "./recovery-words.ts";
 import { runNoteWords } from "./refusals.ts";
 import { AT_A_TIME, draftOf } from "./draft.ts";
 import {
@@ -33,6 +34,7 @@ import { WaitingChat } from "./WaitingChat.tsx";
 import { ROUTINE_TEMPLATES, type RoutineTemplate } from "./templates.ts";
 import {
   folderWaitWords,
+  isOver,
   missedWords,
   ordered,
   ownWhen,
@@ -65,12 +67,13 @@ export const monthDay = (ms: number) =>
     day: "numeric",
   }).format(ms);
 
-/** "6:00 PM" as its time and its half of the day, in `tz`. */
+/** "6:00 PM" as its time and its half of the day, none on a 24-hour clock, in `tz`. */
 function clockParts(ms: number, tz: string): [string, string] {
   const words = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
     hour: "numeric",
     minute: "2-digit",
+    ...CLOCK_HOURS,
   }).format(ms);
   const [time = words, half = ""] = words.split(/\s+/u);
   return [time, half];
@@ -112,13 +115,16 @@ function cadence(routine: Routine, clock?: ReturnType<typeof rowClock>): string 
   if (words.written) return "Custom schedule";
   // With no next run, the button's name still includes the scheduled time shown on the row.
   if (clock?.time && clock.next === null) return words.text + (clock.zone ? ` ${clock.zone}` : "");
-  return words.text.replace(/ at \d{1,2}:\d{2}\s[AP]M$/u, "");
+  return words.text.replace(/ at \d{1,2}:\d{2}(?:\s[AP]M)?$/u, "");
 }
+
+/** Off, with a time still to come once it is resumed. */
+const isPaused = (routine: Routine, now: number) => !routine.enabled && !isOver(routine, now);
 
 /** Its heading: the day of its next run, or Paused, or No next run. */
 function groupOf(routine: Routine, now: number): string {
-  if (!routine.enabled) return "Paused";
-  if (routine.nextRunAt === null) return "No next run";
+  if (isPaused(routine, now)) return "Paused";
+  if (!routine.enabled || routine.nextRunAt === null) return "No next run";
   return dayHeading(routine.nextRunAt, now);
 }
 
@@ -142,11 +148,22 @@ function doneToday(routine: Routine, now: number): string | null {
   return routine.lastEndedAt == null ? "Done today" : `Done ${day}`;
 }
 
+function limitSkip(routine: Routine): string | null {
+  if (!routine.enabled || routine.lastStatus !== "skipped") return null;
+  if (routine.lastSkip === "run-limit") return "Skipped at its daily run limit";
+  return routine.lastSkip === "week-limit" ? WEEK_LIMIT_WORDS.skipped : null;
+}
+
 /** Its last run, for a screen reader, on the viewer's day: "Last today, done", "No runs yet". */
 function lastWords(routine: Routine, now: number, wait?: string): string {
   if (routine.lastRunAt === null) return "No runs yet";
-  const day = when(routine.lastRunAt, now, viewerZone()).replace(/ \d+:\d+\s[AP]M$/u, "");
+  const day = when(routine.lastRunAt, now, viewerZone()).replace(/ \d+:\d+(?:\s[AP]M)?$/u, "");
   if (routine.waitingSessionKey && routine.lastStatus === "ok") return `Last ${day}`;
+  const limit = limitSkip(routine);
+  if (limit) {
+    const earlier = wait && routine.lastTurn === "running" ? `, ${wait}` : "";
+    return `Last ${day}, ${limit}${earlier}`;
+  }
   const outcome =
     routine.lastStatus === "error"
       ? lastCutOff(routine)
@@ -206,7 +223,9 @@ function RowLine({
     routine.lastSkip === "plan-out" && (routine.enabled || skippedOnce(routine))
       ? routine.lastError?.replace(/\.$/u, "")
       : undefined;
+  const limit = limitSkip(routine);
   const done = doneToday(routine, now);
+  const told = !isPaused(routine, now);
   return (
     <span className={done ? "r-row-line r-done" : "r-row-line"}>
       {who} · {cadence(routine)}
@@ -214,11 +233,11 @@ function RowLine({
       {/* One that didn't run at its bot's weekly or daily run limit says so under its row. */}
       {skippedOnce(routine) && !routine.notRun && !planOut && "\u00a0· Skipped"}
       {planOut && ` · Skipped: ${planOut}`}
-      {routine.enabled && routine.lastSkip === "week-limit" && ` · ${WEEK_LIMIT_WORDS.skipped}`}
+      {limit && ` · ${limit}`}
       {runningNow(routine) && ` · ${wait ?? "Running now"}`}
-      {routine.enabled && lastCutOff(routine) && " · Last run disconnected"}
-      {routine.enabled && routine.lastTurn === "no-brief" && " · Last run posted no brief"}
-      {routine.enabled && lastFailed(routine) && (
+      {told && lastCutOff(routine) && " · Last run disconnected"}
+      {told && routine.lastTurn === "no-brief" && " · Last run posted no brief"}
+      {told && lastFailed(routine) && (
         <>
           {" · "}
           <span data-tone="danger">Last run failed</span>
@@ -249,6 +268,7 @@ export function rowLabel(
   if (routine.runningAt !== null) return `${routine.name}, ${bot}, running${pending}`;
   const how = cadence(routine, clock);
   if (!routine.enabled) {
+    const over = isOver(routine, now);
     const skipped = missed
       ? `, ${spoken(missed)}`
       : routine.notRun
@@ -258,7 +278,9 @@ export function rowLabel(
           : "";
     // A one-time one is off once it is sent, and its run may still wait or go on.
     const runs = runningNow(routine) ? `, ${(wait ?? "Running now").toLowerCase()}` : "";
-    return `${routine.name}, ${bot}${waiting}, paused, ${how}${runs}${skipped}${pending}${made}`;
+    const last = over && !runs && !skipped ? `, ${lastWords(routine, now).toLowerCase()}` : "";
+    const off = over ? `${how}, no next run` : `paused, ${how}`;
+    return `${routine.name}, ${bot}${waiting}, ${off}${runs}${skipped}${pending}${last}${made}`;
   }
   const said = missed ?? doneToday(routine, now);
   // A miss may come while an earlier run still waits or goes on: the row's line says that too.
@@ -273,16 +295,16 @@ export function rowLabel(
   return `${routine.name}, ${bot}${waiting}, ${how}${next}${pending}, ${last}${made}`;
 }
 
-function Mark({ routine, wait }: { routine: Routine; wait: string | undefined }) {
+function Mark({ routine, now, wait }: { routine: Routine; now: number; wait: string | undefined }) {
   const state = routine.waitingSessionKey
     ? "waiting"
     : runningNow(routine)
       ? wait
         ? "queued"
         : "working"
-      : routine.enabled && lastFailed(routine)
+      : !isPaused(routine, now) && lastFailed(routine)
         ? "failed"
-        : routine.enabled && lastCutOff(routine)
+        : !isPaused(routine, now) && lastCutOff(routine)
           ? "stopped"
           : null;
   return state && <span className="glyph" data-state={state} aria-hidden="true" />;
@@ -382,7 +404,10 @@ export function ScheduleList({
   announce: (text: string) => void;
 }) {
   const groups = new Map<string, Routine[]>();
-  for (const routine of ordered(routines)) {
+  const listed = ordered(routines).sort(
+    (a, b) => Number(isPaused(a, now)) - Number(isPaused(b, now)),
+  );
+  for (const routine of listed) {
     const heading = groupOf(routine, now);
     groups.set(heading, [...(groups.get(heading) ?? []), routine]);
   }
@@ -454,7 +479,7 @@ export function ScheduleList({
                       </span>
                       <span className="r-row-text">
                         <span className="r-row-name">
-                          <Mark routine={routine} wait={wait} />
+                          <Mark routine={routine} now={now} wait={wait} />
                           {routine.name}
                         </span>
                         <RowLine routine={routine} bot={owner.name} now={now} wait={wait} />
@@ -472,7 +497,9 @@ export function ScheduleList({
                     </button>
                     {admin && (
                       <div className="r-row-actions">
-                        <RoutineSwitch routine={routine} bot={owner.name} actions={actions} />
+                        {(routine.enabled || !timePassed(routine.schedule, now)) && (
+                          <RoutineSwitch routine={routine} bot={owner.name} actions={actions} />
+                        )}
                         <button
                           type="button"
                           className="icon-button r-more"

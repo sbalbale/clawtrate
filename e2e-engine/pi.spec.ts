@@ -41,7 +41,9 @@ test("#6986: signed in to no provider, pi's row on the welcome shows pi's own si
     const row = page.getByTestId("first-run").locator('[data-agent="pi"]');
     await expect(row).toHaveAttribute("data-state", "not-signed-in");
     await expect(row.locator(".fr-name")).toHaveText("pi");
-    await expect(row.locator("code")).toHaveText("pi auth login <provider>");
+    // Whole as it is copied, with the words of what to do in pi kept outside it.
+    await expect(row.locator("code")).toHaveText("pi");
+    await expect(row).toContainText("type /login and choose a provider");
     await expect(row.getByRole("button", { name: "Check again" })).toBeVisible();
     // pi's own list of its models said it has none: nothing was signed in or renewed.
     expect(runs(engine.log).some((args) => args.includes("--list-models"))).toBe(true);

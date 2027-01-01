@@ -88,9 +88,10 @@ export const OWN_SETTINGS_FOLDERS: readonly (readonly string[])[] = [
  *   in `.agent/`, `_agents/` and `_agent/`, and `.gemini/config.json`, which can name a folder of
  *   the person's to load more from.
  * - OpenCode: nothing, as it is started with its folder's setup off (`OPENCODE_NO_FOLDER_SETUP`).
- * - pi: `AGENTS.override.md`, `AGENTS.md` and `CLAUDE.md`. Its adapter starts it with its folder's
- *   own settings off (`--no-approve`), but for where it keeps its conversations (`sessionDir` in
- *   `.pi/settings.json`). A pi started otherwise also loads `.pi/`, its settings, tool servers,
+ * - pi: nothing but where it keeps its conversations (`sessionDir` in `.pi/settings.json`), as its
+ *   adapter starts it with its folder's own settings off (`--no-approve`) and reading no
+ *   `AGENTS.md` (`--no-context-files`). A pi started otherwise also loads `AGENTS.override.md`,
+ *   `AGENTS.md` and `CLAUDE.md`, `.pi/`, its settings, tool servers,
  *   extensions, skills, prompts and system prompt, and `.agents/skills`, so they are listed too.
  */
 export const LOADED_FILES: readonly string[] = [
@@ -164,6 +165,19 @@ export function* wordsRun(text: string): Generator<string> {
     for (const word of value!.replace(WORK_FOLDER, "./").split(/[\s"'`=,;:()[\]{}|&<>\\]+/))
       if (word !== "") yield word;
 }
+
+/**
+ * Antigravity's hooks, in its own folders and their plugins: it runs a command they name from the
+ * folder of that `hooks.json` (antigravity.google/docs/hooks).
+ */
+const HOOKS_IN_OWN_FOLDER = /^[._]agents?\/(?:.*\/)?hooks\.json$/i;
+
+/**
+ * The folder, in the bot's, from which the program that loads the settings file at `path` runs
+ * what it names: that file's own folder for one that says so, the bot's folder ("") for the rest.
+ */
+export const runsFrom = (path: string): string =>
+  HOOKS_IN_OWN_FOLDER.test(path) ? path.slice(0, path.lastIndexOf("/")) : "";
 
 /** `path` read from `cwd`, kept as written (`..`, `.` and links are for `systemPath`). */
 export function fromFolder(cwd: string, path: string, home?: string): string {

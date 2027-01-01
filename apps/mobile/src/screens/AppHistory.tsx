@@ -1,6 +1,5 @@
 import {
   gatewayStamp,
-  type AppActivity,
   type AppDetail,
   type BridgeCommand,
   type ClawtrateState,
@@ -30,15 +29,26 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Alert, useWindowDimensions, View } from "react-native";
-import { activityValue, entryFacts, verb, who } from "../../../../packages/ui/src/apps/words.ts";
+import { Alert, ScrollView, useWindowDimensions, View } from "react-native";
+import {
+  REFRESH_FAILED,
+  useActivityUpdates,
+  type Activity,
+} from "../../../../packages/ui/src/apps/activity.ts";
+import {
+  activityValue,
+  entryFacts,
+  purgeBody,
+  verb,
+  who,
+} from "../../../../packages/ui/src/apps/words.ts";
 import { clockTime, listDay } from "../../../../packages/ui/src/format.ts";
 import { ClockRow, ScreenFrame } from "../components/ScreenFrame.tsx";
 import { Button, Name, Txt } from "../components/ui.tsx";
 import { activityDays, appRights, APPS_WORDS as W } from "../presentation/apps.ts";
 import { refusalWords } from "../presentation/composer.ts";
 import { useRuntime } from "../runtime.ts";
-import { accessibilitySize, S, TOUCH, useTheme } from "../theme/index.ts";
+import { accessibilitySize, S, stacked, TOUCH, useTheme } from "../theme/index.ts";
 
 const AppFrame = lazy(() => import("../components/AppFrame.tsx"));
 
@@ -48,7 +58,7 @@ export type HistoryParams = {
   previewing?: boolean;
 };
 
-type History = AppDetail | (AppActivity & { earlierFailed?: boolean }) | RemovedApp[];
+type History = AppDetail | Activity | RemovedApp[];
 
 export function AppHistory({
   state,
@@ -58,11 +68,11 @@ export function AppHistory({
   onClose,
 }: HistoryParams & { state: ClawtrateState; onClose: () => void }) {
   const { c, scheme } = useTheme();
-  const { send, redact } = useRuntime();
+  const { send, redact, openApps } = useRuntime();
   const { use, manage } = appRights(state);
   const { gatewayId, target, connectedAt, status } = state.connection;
   const connected = status === "connected";
-  const version = state.apps?.find((app) => app.id === appId)?.version;
+  const { version, changed } = state.apps?.find((app) => app.id === appId) ?? {};
   const [data, setData] = useState<History | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
@@ -95,6 +105,14 @@ export function AppHistory({
   }, [send, redact, connected, connectedAt, gatewayId, target, version, appId, page, reads]);
 
   const stamp = gatewayStamp(state.connection);
+  const readActivity = (before?: number) =>
+    send({
+      type: "readAppActivity",
+      appId: appId!,
+      stamp,
+      ...(before !== undefined && { before }),
+    });
+  useActivityUpdates(data && "changes" in data ? data : null, changed, busy, readActivity, setData);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -110,7 +128,8 @@ export function AppHistory({
   ) => {
     setBusy(true);
     try {
-      await send(command);
+      if (command.type === "purgeApp") await openApps.purge(command);
+      else await send(command);
       if (!mounted.current) return;
       if (command.type === "useAppVersion") onClose();
       else refresh();
@@ -120,9 +139,7 @@ export function AppHistory({
         userInterfaceStyle: scheme,
       });
       if (command.type === "undoAppChange") {
-        const latest = await send({ type: "readAppActivity", appId: command.appId, stamp }).catch(
-          () => null,
-        );
+        const latest = await readActivity().catch(() => null);
         if (latest?.changes.some((row) => row.change === command.change))
           setData((current) => (current === data ? latest : current));
       } else refresh();
@@ -130,23 +147,34 @@ export function AppHistory({
       setBusy(false);
     }
   };
-  const purge = (app: RemovedApp) =>
+  const purge = async (app: RemovedApp, confirmed?: number | null) => {
+    const pending = await openApps.waitingEntries(app.id);
+    if (!mounted.current) return;
+    if (pending === confirmed)
+      return run({ type: "purgeApp", appId: app.id, removedAt: app.removedAt, stamp });
     Alert.alert(
       W.purgeTitle(redact(app.name)),
-      W.purgeBody(app.recordCount),
+      purgeBody(app, pending),
       [
         { text: W.cancel, style: "cancel" },
         {
           text: W.purge,
           style: "destructive",
-          onPress: () =>
-            void run({ type: "purgeApp", appId: app.id, removedAt: app.removedAt, stamp }),
+          onPress: () => void purge(app, pending),
         },
       ],
       { userInterfaceStyle: scheme },
     );
+  };
 
   const { fontScale } = useWindowDimensions();
+  const large = stacked(fontScale);
+  const Instructions = large ? ScrollView : View;
+  const spacing = {
+    paddingHorizontal: S["space-4"],
+    gap: S["space-2"],
+    paddingBottom: S["space-2"],
+  };
   const Row = accessibilitySize(fontScale) ? VStack : HStack;
   const details = [frame({ maxWidth: Infinity, alignment: "leading" })];
   const section = [listRowBackground(c["bg-bubble"])];
@@ -196,7 +224,7 @@ export function AppHistory({
                         name,
                         () => void run({ type: "restoreApp", appId: app.id, stamp }),
                       )}
-                      {button(`app-purge-${app.id}`, W.purge, name, () => purge(app))}
+                      {button(`app-purge-${app.id}`, W.purge, name, () => void purge(app))}
                     </Row>
                   )}
                 </VStack>
@@ -204,24 +232,27 @@ export function AppHistory({
             );
           });
     if ("changes" in data) {
-      const { changes, next, earlierFailed } = data;
-      if (!changes.length) return line(W.noChanges);
+      const { changes, next, earlierFailed, refreshFailed = false } = data;
+      if (!changes.length) return line(refreshFailed ? REFRESH_FAILED : W.noChanges);
       const earlier = async (before: number) => {
         setBusy(true);
-        const more = await send({ type: "readAppActivity", appId: appId!, before, stamp }).catch(
-          () => null,
-        );
+        const more = await readActivity(before).catch(() => null);
         setData((current) =>
           current !== data
             ? current
             : more
-              ? { changes: [...changes, ...more.changes], next: more.next }
+              ? {
+                  changes: [...changes, ...more.changes],
+                  next: more.next,
+                  refreshFailed,
+                }
               : { ...data, earlierFailed: true },
         );
         setBusy(false);
       };
       return (
         <>
+          {refreshFailed && line(REFRESH_FAILED)}
           {Array.from(activityDays(changes), ([day, group]) => (
             <Section key={day} title={day} modifiers={section}>
               {group.map(({ change, at, by, op, restored, title: entry, fields, undoable }) => {
@@ -325,12 +356,9 @@ export function AppHistory({
         </View>
       ) : preview !== null && "versions" in data ? (
         <>
-          <View
-            style={{
-              paddingHorizontal: S["space-4"],
-              gap: S["space-2"],
-              paddingBottom: S["space-2"],
-            }}
+          <Instructions
+            style={large ? { flexGrow: 0, maxHeight: "40%" } : spacing}
+            contentContainerStyle={large ? spacing : undefined}
           >
             <Txt>{preview === data.version ? W.nowCurrent : W.previewCopy}</Txt>
             {use && manage && preview !== data.version && (
@@ -345,7 +373,7 @@ export function AppHistory({
                 }
               />
             )}
-          </View>
+          </Instructions>
           <Suspense fallback={<Txt>{W.loading}</Txt>}>
             <AppFrame trial appId={data.id} title={redact(data.name)} version={preview} />
           </Suspense>

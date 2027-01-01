@@ -120,6 +120,15 @@ describe("checking", () => {
         { reason: "no-room", missing: 1_600_000_000 },
         { reason: "failed", detail: "no-room", missing: 1_600_000_000 },
       ],
+      // #8386: one that says what is needed and what is free, and one that says no such pair.
+      [
+        { reason: "no-room", missing: 1, room: { needed: 3, free: 2 } },
+        { reason: "failed", detail: "no-room", missing: 1, room: { needed: 3, free: 2 } },
+      ],
+      [
+        { reason: "no-room", missing: 1, room: { needed: 2, free: 3 } },
+        { reason: "failed", detail: "no-room", missing: 1 },
+      ],
       // An engine from before the number, and one that says no number.
       [{ reason: "no-room" }, { reason: "failed", detail: "no-room" }],
       [
@@ -137,6 +146,20 @@ describe("checking", () => {
       s.calls[0]!.answer({ result: "failed", ...answer });
       await s.settle();
       expect(s.shown()).toEqual({ phase: "failed", asked: true, ...kept });
+    }
+  });
+
+  it("#8715: keeps that the Clawtrate app there updates it, only where the engine says so", async () => {
+    for (const [answer, kept] of [
+      [{ inApp: true }, { detail: "in-app" }],
+      [{}, {}],
+      [{ inApp: "yes" }, {}],
+    ] as const) {
+      const s = stand();
+      s.updates.check();
+      s.calls[0]!.answer({ result: "failed", reason: "not-packaged", ...answer });
+      await s.settle();
+      expect(s.shown()).toEqual({ phase: "failed", reason: "not-packaged", ...kept });
     }
   });
 
@@ -376,6 +399,19 @@ describe("updating", () => {
     expect(now.shown()).toEqual({ phase: "restarting" });
     now.clock.advance(1);
     expect(now.shown()).toEqual({ phase: "restarting", long: true });
+  });
+
+  it("#8340: a later version replaces an unseen update result on another computer", async () => {
+    const s = stand();
+    s.updates.update(false);
+    s.calls[0]!.fail(new OutcomeUnknownError());
+    await s.settle();
+    s.welcome("start-2", "2.0.0");
+    s.welcome("start-3", "2.0.0");
+    expect(s.shown()).toEqual({ phase: "updated", from: "1.0.0", to: "2.0.0" });
+    s.welcome("start-4", "1.0.0");
+    expect(s.shown()).toBeUndefined();
+    expect(s.calls).toHaveLength(1);
   });
 
   it("#5465: puts away how an update ended once the engine is on another version, updated another way", async () => {
@@ -960,4 +996,35 @@ describe("through the session", () => {
       .filter((frame) => frame.kind === "engine.update");
     expect(sent.map((frame) => frame.payload)).toEqual([{ now: true }, { now: true }]);
   });
+});
+
+it("#8111: an update waiting on a helper goes ahead as soon as the team holds its task", () => {
+  const s = stand();
+  s.tasks("queued");
+  s.updates.update(false);
+  expect(s.calls).toEqual([]);
+  s.store.update((state) => ({
+    ...state,
+    tasksByBot: {
+      ada: state.tasksByBot.ada!.map((task) => ({ ...task, teamHeld: true as const })),
+    },
+  }));
+  expect(s.calls.map((call) => call.kind)).toEqual(["engine.update"]);
+});
+
+it("#8164: a released app can still check and start an update against a newer engine", async () => {
+  const s = stand();
+  s.welcome("new-start", "0.2.258");
+  s.updates.check();
+  s.calls[0]!.answer({ result: "available", current: "0.2.258", newest: "0.2.259" });
+  await s.settle();
+  expect(s.shown()).toMatchObject({ phase: "available", newest: "0.2.259" });
+  s.updates.update(false);
+  expect(s.calls.map(({ kind, payload }) => [kind, payload])).toEqual([
+    ["engine.update.check", {}],
+    ["engine.update", {}],
+  ]);
+  s.calls[1]!.answer({ result: "updated", from: "0.2.258", to: "0.2.259" });
+  await s.settle();
+  expect(s.shown()).toMatchObject({ phase: "updated", atNextStart: true });
 });
