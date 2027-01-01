@@ -1,18 +1,37 @@
 // What a missed run's line shows before Run now: the routine as the engine has it at this moment,
 // its whole instruction and where it runs. The line can be older than an edit. Each read comes with
 // the engine's guard for exactly what it gave, and a run is only ever started with that guard.
-import { isRoutineRunGuard, type ConnectionState, type Routine, type Task } from "@clawtrate/core";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import {
+  isRoutineRunGuard,
+  type ConnectionState,
+  type Routine,
+  type RoutineWhole,
+  type Task,
+} from "@clawtrate/core";
+import { type FocusEvent, type ReactNode, useContext, useLayoutEffect, useRef } from "react";
 import { useBridge } from "../bridge.tsx";
+import { BriefShellContext } from "../brief/BriefReply.tsx";
+import { machineName } from "../format.ts";
 import { useKeyedRead } from "./read.ts";
-import { ROUTINE_FILES, RUN_REVIEW as W } from "./words.ts";
+import { fileLabel, isOver, ROUTINE_FILES, RUN_REVIEW as W, TEAM_HOLD, teamHold } from "./words.ts";
 
 export type RunReview =
   | { status: "checking" }
   | { status: "failed"; error: string }
-  /** It can't be run from here, and why. Nothing of the routine is shown with it. */
-  | { status: "blocked"; why: string }
-  | { status: "ready"; routine: Routine; runGuard: string };
+  /**
+   * A blocked review shows no instruction. Its own page can still open. Offer a new
+   * read alongside that link only when this engine can return a complete review.
+   */
+  | { status: "blocked"; why: string; again?: true; open?: Pick<Routine, "id" | "botId"> }
+  | { status: "ready"; routine: RoutineWhole; runGuard: string };
+
+/** A team pause needs the checks on the routine's own page, even with a valid run guard. */
+function teamPause(routine: Routine): RunReview | null {
+  const hold = routine.unconfirmedTeam ? "team-lost" : teamHold(routine);
+  if (!hold) return null;
+  const { id, botId } = routine;
+  return { status: "blocked", why: `Paused. ${TEAM_HOLD[hold].why}`, open: { id, botId } };
+}
 
 /**
  * Reads the routine for its review, and again whenever the connection or the routine as listed is
@@ -28,14 +47,18 @@ export function useRunReview(
 ): [RunReview | null, () => void] {
   const bridge = useBridge();
   const { gatewayId, target, connectedAt, clientId, deviceId, hello } = connection;
+  // Drop an open review as soon as the list reports the hold. Clearing it requires a new read.
+  const pause = listed && teamPause(listed);
   const key =
     listed &&
+    !pause &&
     connected &&
     gatewayId !== null &&
     JSON.stringify([
       ...[gatewayId, target, connectedAt, clientId, deviceId, hello, listedOn],
       ...[listed.id, listed.botId, listed.change, listed.name, listed.text, listed.enabled],
-      ...[listed.target, listed.sharedSessionKey, listed.deliver, listed.files],
+      ...[listed.target, listed.sharedSessionKey, listed.deliver],
+      ...[listed.fileIds, listed.lostFiles],
     ]);
   const [read, again] = useKeyedRead(
     key || null,
@@ -48,16 +71,24 @@ export function useRunReview(
       }),
     bridge,
   );
-  if (!listed) return [null, again];
+  if (!listed || pause) return [pause, again];
   if (read.status === "loading") return [{ status: "checking" }, again];
   if (read.status === "error") return [{ status: "failed", error: read.error }, again];
   const routine = read.value;
   const blocked = (why: string): [RunReview, () => void] => [{ status: "blocked", why }, again];
   if (routine === null) return blocked(W.unread);
   if (!offered(routine)) return blocked(W.notNow);
+  const held = teamPause(routine);
+  if (held) return [held, again];
   if (routine.files?.some((file) => file.lost)) return blocked(ROUTINE_FILES.lost(routine.files));
   if (routine.textCut) return blocked(W.tooLong);
-  if (!isRoutineRunGuard(routine.runGuard)) return blocked(W.noGuard);
+  // An engine that keeps routines' files gives guards too: both came in one release.
+  if (!isRoutineRunGuard(routine.runGuard)) {
+    const open = { id: routine.id, botId: routine.botId };
+    return connection.routineFiles
+      ? [{ status: "blocked", why: W.noGuard, open, again: true }, again]
+      : [{ status: "blocked", why: W.older(machineName(connection)), open }, again];
+  }
   return [{ status: "ready", routine, runGuard: routine.runGuard }, again];
 }
 
@@ -74,6 +105,7 @@ function runsIn(routine: Routine, tasks: readonly Task[], here: string | null, b
 
 export function RunReviewCard({
   review,
+  now,
   tasks,
   taskKey,
   bot,
@@ -83,6 +115,7 @@ export function RunReviewCard({
   onAgain,
 }: {
   review: RunReview;
+  now: number;
   /**
    * What is said in place of the routine until the person asks to see it: another instruction than
    * the one they had, or a press that ran nothing. A press meant for what stood here before finds
@@ -99,17 +132,33 @@ export function RunReviewCard({
   button: ReactNode;
   onAgain: () => void;
 }) {
+  const shell = useContext(BriefShellContext);
   const card = useRef<HTMLDivElement>(null);
-  // Shown by its button, which goes: the keyboard goes to what it showed, and not to Run now.
-  const asked = useRef(false);
+  // The button someone was on, until they go elsewhere. It goes while the routine is read again, and
+  // the card has the keyboard until it is back. Nothing brings the keyboard to Run now.
+  const place = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (!asked.current || !card.current) return;
-    asked.current = false;
-    card.current.focus({ preventScroll: true });
+    const at = document.activeElement;
+    if (!place.current || !card.current) return;
+    if (at && at !== document.body && at !== card.current) return;
+    const back = card.current.querySelector<HTMLElement>(`[data-place="${place.current}"]`);
+    (back ?? card.current).focus({ preventScroll: true });
   });
-  if (review.status !== "ready")
+  const keeps = {
+    ...{ ref: card, tabIndex: -1, className: "run-review", "data-testid": "run-review" },
+    onFocus({ target }: FocusEvent<HTMLDivElement>) {
+      if (target !== card.current) place.current = target.dataset.place;
+    },
+    onBlur({ target }: FocusEvent<HTMLDivElement>) {
+      // With the window left, the button still has it.
+      if (document.activeElement !== target) place.current = undefined;
+    },
+  };
+  if (review.status !== "ready") {
+    const routine = review.status === "blocked" && review.open;
+    const open = routine && shell ? () => shell.openRoutine(routine) : null;
     return (
-      <div className="run-review" data-testid="run-review" data-status={review.status}>
+      <div {...keeps} data-status={review.status}>
         <p className="run-review-said" role="status">
           {review.status === "checking"
             ? W.checking
@@ -117,16 +166,29 @@ export function RunReviewCard({
               ? W.failed(review.error)
               : review.why}
         </p>
-        {review.status !== "checking" && (
-          <button type="button" className="button" data-size="sm" onClick={onAgain}>
+        {open && (
+          <button type="button" className="button" data-size="sm" data-place="open" onClick={open}>
+            Open in Routines
+          </button>
+        )}
+        {(review.status === "failed" ||
+          (review.status === "blocked" && (!review.open || review.again))) && (
+          <button
+            type="button"
+            className="button"
+            data-size="sm"
+            data-place="again"
+            onClick={onAgain}
+          >
             Check again
           </button>
         )}
       </div>
     );
+  }
   if (held !== null)
     return (
-      <div className="run-review" data-testid="run-review" data-status="held">
+      <div {...keeps} data-status="held">
         <p
           className={held === "refused" ? "r-hint r-run-note" : "run-review-said"}
           role="status"
@@ -139,8 +201,10 @@ export function RunReviewCard({
           type="button"
           className="button"
           data-size="sm"
+          data-place="review"
           onClick={() => {
-            asked.current = true;
+            // Its button goes: the keyboard goes to what it shows.
+            place.current = "shown";
             onReveal();
           }}
         >
@@ -149,29 +213,22 @@ export function RunReviewCard({
       </div>
     );
   const { routine } = review;
+  const { files } = routine;
   return (
-    <div
-      ref={card}
-      tabIndex={-1}
-      className="run-review"
-      role="group"
-      aria-label={W.label(routine.name)}
-      data-testid="run-review"
-      data-status="ready"
-    >
+    <div {...keeps} role="group" aria-label={W.label(routine.name)} data-status="ready">
       <p className="run-review-name" data-testid="run-review-name">
         {routine.name}
       </p>
       <p className="run-review-text" data-testid="run-review-text">
         {routine.text}
       </p>
-      {routine.files && (
+      {files && (
         <p data-testid="run-review-files">
-          {W.files(routine.files.map((file) => file.name).join(", "))}
+          {W.files(files.map((file) => fileLabel(file, files)).join(", "))}
         </p>
       )}
       <p data-testid="run-review-where">{runsIn(routine, tasks, taskKey, bot)}</p>
-      <p className="run-review-said">{W.once(routine.enabled)}</p>
+      <p className="run-review-said">{W.once(routine.enabled || isOver(routine, now))}</p>
       {button}
     </div>
   );

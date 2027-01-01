@@ -195,7 +195,13 @@ export class Mentions {
   /** One line an hour for someone with no link here. In a server everyone can read it. */
   async #stranger({ user, channel, server }: Heard): Promise<void> {
     const content = server === null ? LINES.notLinked() : LINES.serverNotLinked(named(user));
-    await this.#call({ call: "post", channel, content, hourly: user });
+    await this.#call({
+      call: "post",
+      channel,
+      content,
+      hourly: user,
+      button: { press: "open", linkBot: true },
+    });
   }
 
   async #take(link: Link, message: Heard, known?: Thread): Promise<void> {
@@ -215,6 +221,14 @@ export class Mentions {
       const content = server === null ? LINES.busy(bot) : LINES.serverCouldnt();
       return void (await this.#call({ call: "post", channel, content, hourly: user }));
     }
+    // A file is a question too. A bare mention needs only a hint where it was written.
+    if (
+      server !== null &&
+      !message.text.trim() &&
+      !message.files.length &&
+      !message.quoted?.files.length
+    )
+      return void (await this.#call({ call: "post", channel, content: LINES.askQuestion() }));
     if (server !== null && !inThread) {
       // Everyone reads its name too, so it says nothing of the bot.
       const name = LINES.threadName();

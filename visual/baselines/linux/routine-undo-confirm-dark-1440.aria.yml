@@ -133,6 +133,9 @@
         - button "More for Inbox tidy-up, Pip"
   - region "Start from a template":
     - heading "Start from a template" [level=2]
+    - button "Use the Morning brief template":
+      - strong: Morning brief
+      - text: What's worth your time today.
     - button "Use the Reading roundup template":
       - strong: Reading roundup
       - text: This week's best writing on your work.
@@ -143,7 +146,7 @@
   - status
   - alertdialog "Delete Plan the week for Pip?":
     - heading "Delete Plan the week for Pip?" [level=2]
-    - paragraph: It won't run again, and Clawtrate can't show its runs afterwards. Its last run was Nov 13 at 10:40 PM.
+    - paragraph: It won't run again, and Clawtrate can't show its runs afterwards. Its last run was Nov 13 at 5:40 PM.
     - button "Cancel"
     - button "Delete"
 - status

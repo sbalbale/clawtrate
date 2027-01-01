@@ -4,6 +4,8 @@
 import { type Page, test } from "@playwright/test";
 import type { BridgeCommand, ClawtrateBridge } from "../packages/core/src/bridge.ts";
 import type { ClawtrateState } from "../packages/core/src/types.ts";
+import { PAGE_ENGINE_UPDATE, PAGE_UPDATE } from "../packages/core/src/page-merge.ts";
+import { timesSaid, watchLiveRegions } from "./live-regions.ts";
 import { BUDGET } from "../tools/budget-page.ts";
 import { contextFor, expect, openFixture, OTTO_DISK, settle, SIZES } from "./fixture.ts";
 
@@ -37,6 +39,46 @@ for (const size of SIZES.filter((each) => each.phone || each.name === "1440"))
         else await expect(inside(page).getByRole("img", { name: /^Squat, one-rep/ })).toBeVisible();
         await settle(page);
         await expect(page).toHaveScreenshot(`app-${scene}-dark-${size.name}.png`);
+      });
+
+    for (const target of ["app", "engine"] as const)
+      test(`#8666: a saved page keeps the change when the ${target} needs an update`, async ({
+        page,
+      }) => {
+        await openFixture(page, ALONE("filled", "app-budget"));
+        const toggle = inside(page).getByRole("switch", { name: BUDGET.toggle });
+        await expect(toggle).toBeChecked();
+        await page.evaluate(
+          ({ why, engine }) => {
+            const { clawtrateFixture: fixture } = window as unknown as {
+              clawtrateFixture: {
+                setState(change: (state: ClawtrateState) => ClawtrateState): void;
+                invoke(command: { type: string }): Promise<unknown>;
+              };
+            };
+            const invoke = fixture.invoke.bind(fixture);
+            fixture.invoke = async (command) =>
+              command.type === "setAppValues" ? { outcome: "refused", why } : invoke(command);
+            fixture.setState((state) => ({
+              ...state,
+              connection: { ...state.connection, pageEdits: !engine, computer: "Studio" },
+            }));
+          },
+          { why: target === "app" ? PAGE_UPDATE : PAGE_ENGINE_UPDATE, engine: target === "engine" },
+        );
+        await toggle.uncheck();
+        const bar = page.getByRole("group", { name: "1 entry not saved" });
+        await expect(bar).toContainText(
+          target === "app"
+            ? "The Clawtrate app on this device needs an update"
+            : "The engine on Studio needs an update",
+        );
+        await expect(toggle).not.toBeChecked();
+        await expect(bar.getByRole("button", { name: "Try again" })).toHaveCount(
+          target === "app" ? 1 : 0,
+        );
+        await settle(page);
+        await expect(page).toHaveScreenshot(`saved-page-${target}-needed-dark-${size.name}.png`);
       });
 
     test("#6634: a set's weight and reps are typed, and its form lines up with the page", async ({
@@ -82,6 +124,17 @@ for (const size of SIZES.filter((each) => each.phone || each.name === "1440"))
 
 test.describe("Apps, what isn't in", () => {
   test.use(contextFor(SIZES[0]!));
+
+  test("#8427: Save to Apps says it saved once and keeps the keyboard on Open in Apps", async ({
+    page,
+  }) => {
+    await openFixture(page, `${CHAT}&apps=chat`);
+    const card = page.getByTestId("app-card");
+    await watchLiveRegions(page);
+    await card.getByRole("button", { name: "Save to Apps" }).press("Enter");
+    await expect(card.getByRole("button", { name: "Open in Apps" })).toBeFocused();
+    await expect.poll(() => timesSaid(page, "Saved to Apps")).toBe(1);
+  });
 
   test("#6634: a set logged offline goes in once on reconnect without a press", async ({
     page,
@@ -187,6 +240,64 @@ test.describe("Apps, what isn't in", () => {
     await other.close();
   });
 
+  async function twoRefusals(page: Page, sets = 1) {
+    await openFixture(page, ALONE("refused"));
+    await page.evaluate((count) => {
+      const key = Object.keys(localStorage).find((name) => name.endsWith(":write-waiting"))!;
+      const first = JSON.parse(localStorage.getItem(key)!);
+      const op = first.change.ops[0];
+      for (const [order, id] of ["write-waiting", "write-second"].entries()) {
+        const ops = Array.from({ length: count }, (_, i) => ({
+          ...op,
+          id: `sets-${order}-${i}`,
+          values: { ...op.values, reps: order ? 7 : 3 },
+        }));
+        localStorage.setItem(
+          key.replace("write-waiting", id),
+          JSON.stringify({ ...first, id, order, change: { ops } }),
+        );
+      }
+    }, sets);
+    await page.goto(`/?${ALONE("filled")}&theme=dark`);
+    const first = page.getByRole("group", { name: "2 entries not saved" });
+    await expect(first).toContainText("Reps 3");
+    return first;
+  }
+
+  for (const action of ["Try again", "Discard"]) {
+    test(`#7302: a double-click on ${action} leaves the next change for review`, async ({
+      page,
+    }) => {
+      const first = await twoRefusals(page);
+      await expect(first.getByRole("button", { name: "Try again" })).toBeEnabled();
+      await first.getByRole("button", { name: action }).dblclick();
+      const second = page.getByRole("group", { name: "1 entry not saved" });
+      await expect(second).toContainText("Reps 7");
+      expect(await sent(page)).toHaveLength(action === "Discard" ? 0 : 1);
+      await second.getByRole("button", { name: action }).click();
+      await expect(second).toHaveCount(0);
+      expect(await sent(page)).toHaveLength(action === "Discard" ? 0 : 2);
+    });
+  }
+
+  test("#7302: the buttons follow the whole comparison and the next one starts at the top", async ({
+    page,
+  }) => {
+    const first = await twoRefusals(page, 20);
+    const retry = first.getByRole("button", { name: "Try again" });
+    const discard = first.getByRole("button", { name: "Discard" });
+    await expect(retry).toBeEnabled();
+    await expect(retry).not.toBeInViewport();
+    await expect(discard).not.toBeInViewport();
+    await retry.scrollIntoViewIfNeeded();
+    await expect(retry).toBeInViewport();
+    await discard.click();
+    const second = page.getByRole("group", { name: "1 entry not saved" });
+    await expect(second).toContainText("Reps 7");
+    expect(await second.evaluate((bar) => bar.scrollTop)).toBe(0);
+    await expect(second.getByRole("button", { name: "Try again" })).not.toBeInViewport();
+  });
+
   test("#6634: a refused entry says why and Try again sends the set it kept", async ({ page }) => {
     await openFixture(page, ALONE("refused"));
     const bar = page.getByRole("group", { name: "1 entry not saved" });
@@ -247,9 +358,10 @@ test.describe("Apps, what isn't in", () => {
   });
 
   test("#6634: discarding a saved page change puts the switch back too", async ({ page }) => {
-    await openFixture(page, ALONE("offline", "app-budget"));
+    await openFixture(page, ALONE("filled", "app-budget"));
     const toggle = inside(page).getByRole("switch", { name: BUDGET.toggle });
     await expect(toggle).toBeChecked();
+    await connected(page, false);
     await toggle.uncheck();
     await surface(page).getByRole("button", { name: "Discard" }).click();
     await expect(toggle).toBeChecked();
@@ -267,9 +379,14 @@ test.describe("Apps, what isn't in", () => {
     expect(await sent(page)).toEqual([]);
   });
 
-  test("#6634: a reader of a shared chat cannot save its page as an app", async ({ page }) => {
+  test("#7032: a writer can save a page as an app and a reader cannot", async ({ page }) => {
     await openFixture(page, `scene=page-budget&${OTTO_DISK}&access=admin&panel=closed&apps=none`);
+    const sheet = page.getByTestId("interactive-page");
     const save = page.getByRole("button", { name: "Save as app" });
+    // The page has started and has something to set, which is when it would be offered.
+    const toggle = sheet.frameLocator("iframe").getByRole("switch", { name: BUDGET.toggle });
+    await toggle.check();
+    await expect(sheet.getByRole("button", { name: "Restart page" })).toBeVisible();
     await expect(save).toBeVisible();
     await page.evaluate(() => {
       const { clawtrateFixture } = window as unknown as {
@@ -286,10 +403,10 @@ test.describe("Apps, what isn't in", () => {
       }));
     });
     await expect(save).toHaveCount(0);
-    await expect(page.getByTestId("interactive-page")).toBeVisible();
+    await expect(toggle).toBeChecked();
   });
 
-  test("#6634: a page with a control is saved as an app with what is set on it", async ({
+  test("#7032: a page saved as an app opens with what was set on it, and keeps a change", async ({
     page,
   }) => {
     await openFixture(page, `${CHAT}&scene=page-budget&apps=none`.replace("scene=main&", ""));
@@ -308,7 +425,7 @@ test.describe("Apps, what isn't in", () => {
       .poll(() => sent(page))
       .toMatchObject([
         { type: "savePageAsApp", values: [["deposit", "on"]] },
-        { type: "setAppValues", values: [["deposit", "off"]] },
+        { type: "setAppValues", was: [["deposit", "on"]], set: [["deposit", "off"]] },
       ]);
   });
 });

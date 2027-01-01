@@ -6,15 +6,18 @@ const REPO = "sidebandstudio/clawtrate";
 export const NATIVE_JOBS = {
   macos: ["macos"],
   "macos-package": ["macos-package"],
-  windows: ["windows", "windows-probe"],
+  windows: ["windows", "windows-engine", "windows-probe"],
   "windows-package": ["windows-package"],
-  "linux-launch": ["linux-launch"],
-  engine: ["engine-package (linux-x64)", "engine-package (linux-arm64)"],
+  engine: [
+    "engine-package (linux-x64, ubuntu-24.04)",
+    "engine-package (linux-arm64, ubuntu-24.04-arm)",
+  ],
   "linux-package": [
     "linux-package",
     "linux-package-install (amd64)",
     "linux-package-install (arm64)",
   ],
+  "linux-launch": ["linux-launch"],
 } as const;
 const shards = (id: string, length: number) => Array.from({ length }, (_, i) => `${id} (${i + 1})`);
 const visualJobs = shards("visual-linux", 16);

@@ -208,15 +208,20 @@ test("F-212: an item another editor changed meanwhile is refused, and the draft 
   const memory = await openMemory(page);
   const item = memory.getByRole("listitem").filter({ hasText: revised });
   await item.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = memory.getByLabel("Memory text");
+  await expect(editor).toHaveValue(revised);
+  await editor.fill("My unsaved draft.");
+  await expect(editor).toHaveValue("My unsaved draft.");
+  // Only now: the open page follows the file, and moves the form as it does. A fill halfway through
+  // that move types into a field that is gone.
   const newer = "Another editor saved this revision.";
   await seedWriteMemory(own.url, botId, "MEMORY.md", newer);
-  const editor = memory.getByLabel("Memory text");
-  await editor.fill("My unsaved draft.");
+  const changed = memory.getByRole("status").filter({ hasText: "changed while you were editing" });
+  await expect(changed).toBeVisible();
+  await expect(editor).toHaveValue("My unsaved draft.");
   await memory.getByRole("button", { name: "Save memory" }).click();
   await expect(memory.getByRole("alert")).toContainText("changed since it was listed");
-  await expect(
-    memory.getByRole("status").filter({ hasText: "changed while you were editing" }),
-  ).toBeVisible();
+  await expect(changed).toBeVisible();
   await expect(editor).toHaveValue("My unsaved draft.");
   expect(await memoryFile("MEMORY.md")).toBe(newer);
 });
@@ -263,9 +268,15 @@ test("#6382: Save keeps the link and a refused edit keeps the draft", async ({ p
   expect(await memoryFile("MEMORY.md")).toBe(read + rest);
 
   // Only the address changed elsewhere: that change stands, and the draft is there after a reload.
+  await editor.fill("Read my plan.");
+  await expect(editor).toHaveValue("Read my plan.");
   const elsewhere = read.replace("/plan)", "/plan-2)") + rest;
   await seedWriteMemory(own.url, botId, "MEMORY.md", elsewhere);
-  await editor.fill("Read my plan.");
+  // The form has moved to the list's head, with the draft in it.
+  await expect(
+    memory.getByRole("status").filter({ hasText: "changed while you were editing" }),
+  ).toBeVisible();
+  await expect(editor).toHaveValue("Read my plan.");
   await save.click();
   await expect(memory.getByRole("alert")).toContainText("changed since it was listed");
   await openMemory(page);
@@ -325,9 +336,11 @@ test("#6451: Add keeps line breaks, spacing and links in both places, for that b
   await expect(editor).toHaveValue(note);
   await memory.getByRole("button", { name: "Cancel", exact: true }).click();
 
-  /** What a new task of the bot is given as it starts. */
+  // Start both tasks from Otto. Opening Planner first folds Otto's list and moves
+  // Planner's New task button out from under the pointer.
+  const ottoRow = page.getByTestId("bot-list").getByRole("button", { name: /^Otto(,|$)/ });
   const given = async (name: string) => {
-    await openBot(page, name);
+    await expect(ottoRow).toHaveAttribute("aria-current", "true");
     await page.getByRole("button", { name: `New task with ${name}`, exact: true }).click();
     await expect(
       page
@@ -372,6 +385,28 @@ test("#6451: Add keeps line breaks, spacing and links in both places, for that b
   expect(profileFile()).toBe(`${kept}\n- ${monthly}\n`);
 });
 
+test("#8482: the open Memory page follows another device, with the words being typed and the scroll left", async ({
+  page,
+}) => {
+  const notes = Array.from({ length: 8 }, (_, n) => `- Bed ${n + 1} is planted.\n`).join("");
+  await seedWriteMemory(own.url, botId, "MEMORY.md", notes);
+  await page.setViewportSize({ width: 1280, height: 420 });
+  const memory = await openMemory(page);
+  await memory.getByRole("button", { name: "Add something Otto remembers" }).click();
+  const editor = memory.getByLabel("Memory text");
+  await editor.pressSequentially("Water the");
+  const top = () => editor.evaluate((node) => node.getBoundingClientRect().top);
+  const before = await top();
+  await seedWriteMemory(own.url, botId, "MEMORY.md", notes.replace("Bed 8", "Bed 9"));
+  await expect(memory.getByText("Bed 9 is planted.")).toBeAttached();
+  await expect(memory.getByText("Bed 8 is planted.")).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  expect(await top()).toBe(before);
+  await page.keyboard.type(" beans.");
+  await expect(editor).toHaveValue("Water the beans.");
+  await memory.getByRole("button", { name: "Cancel", exact: true }).click();
+});
+
 test("F-211: a memory file too large to read says so in its own group, and the others stay usable", async ({
   page,
 }) => {
@@ -388,4 +423,118 @@ test("F-211: a memory file too large to read says so in its own group, and the o
   const about = group(page, "About you").getByRole("listitem").filter({ hasText: known });
   await expect(about.getByRole("button", { name: "Edit", exact: true })).toBeEnabled();
   await expect(memory.getByRole("button", { name: "Add something about you" })).toBeVisible();
+});
+
+test("#8113: review files, cancel, save only checked notes with their sources and undo once", async ({
+  page,
+}) => {
+  const id = await seedBot(own.url, "Scout");
+  const before = "- Leave early.\n";
+  await seedWriteMemory(own.url, id, "MEMORY.md", before);
+  const otherNotes = (await itemsOf(id)).filter((item) => item.scope !== "bot");
+  const memory = await openMemory(page, "Scout");
+  const pick = async () => {
+    const chooser = page.waitForEvent("filechooser");
+    await memory.getByRole("button", { name: "Add from files" }).click();
+    await (
+      await chooser
+    ).setFiles([
+      {
+        name: "Travel plans.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from(
+          "# Trip\n- Leave early.\n- Pack boots.\n- Meet by the\n  station.\n\n" +
+            "Take a short break. ".repeat(140),
+        ),
+      },
+      {
+        name: "weekend.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Pack boots.\nBring water."),
+      },
+    ]);
+  };
+  await pick();
+  await expect(memory.getByText(/Already in memory/)).toBeVisible();
+  await expect(memory.getByRole("checkbox", { name: /Take a short break/ })).toHaveCount(2);
+  await expect(memory.getByRole("checkbox", { name: /Leave early/ })).toBeDisabled();
+  await expect(memory.getByText(/Also in Travel plans.md/)).toBeVisible();
+  const save = memory.getByRole("button", { name: "Save selected" });
+  await expect(save).toBeDisabled();
+  await memory.getByRole("checkbox", { name: /Meet by the station/ }).check();
+  await memory.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect((await seedReadMemory(own.url, id, "MEMORY.md")).content).toBe(before);
+  await pick();
+  await expect(save).toBeDisabled();
+  await memory.getByRole("checkbox", { name: /Meet by the station/ }).check();
+  await memory.getByRole("checkbox", { name: /Bring water/ }).check();
+  expect((await seedReadMemory(own.url, id, "MEMORY.md")).content).toBe(before);
+  await save.click();
+  await expect(memory.getByText("Saved 2 notes.")).toBeVisible();
+  const saved = await itemsOf(id);
+  expect(saved.filter((item) => item.scope !== "bot")).toEqual(otherNotes);
+  const items = saved.filter((item) => item.scope === "bot");
+  expect(items.map((item) => item.text)).toEqual([
+    "Leave early.",
+    "Meet by the station.",
+    "Bring water.",
+  ]);
+  expect(items.slice(1).map((item) => item.source)).toEqual(
+    ["Travel plans.md", "weekend.txt"].map((name) => ({
+      by: "person",
+      importedFile: name,
+    })),
+  );
+  await expect(memory.getByText(/· weekend.txt/)).toBeVisible();
+  const undo = memory.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeInViewport();
+  await undo.click();
+  await expect(memory.getByText("Import undone.")).toBeVisible();
+  await expect(memory.getByText("Bring water.")).toHaveCount(0);
+  expect((await seedReadMemory(own.url, id, "MEMORY.md")).content).toBe(before);
+});
+
+test("#8113: Preview context and reconnect keep both checked notes and the import's Undo", async ({
+  page,
+}) => {
+  const id = await seedBot(own.url, "Walker");
+  const memory = await openMemory(page, "Walker");
+  const preview = async () => {
+    await memory.getByRole("button", { name: "Preview context" }).click();
+    await page.getByRole("button", { name: "Back to memory" }).click();
+  };
+  const chooser = page.waitForEvent("filechooser");
+  await memory.getByRole("button", { name: "Add from files" }).click();
+  await (
+    await chooser
+  ).setFiles({
+    name: "packing.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Pack boots.\nBring water."),
+  });
+  const boots = memory.getByRole("checkbox", { name: /Pack boots/ });
+  const save = memory.getByRole("button", { name: "Save selected" });
+  await boots.check();
+  await preview();
+  await expect(boots).toBeChecked();
+  own.drop();
+  await expect(save).toBeDisabled();
+  await expect(boots).toBeChecked();
+  own.redial();
+  await expect(save).toBeEnabled();
+  await save.click();
+  const undo = memory.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeVisible();
+  await expect(
+    memory.getByRole("listitem").filter({ hasText: "Pack boots." }).locator("small"),
+  ).toContainText("packing.txt");
+  await preview();
+  await expect(undo).toBeEnabled();
+  own.drop();
+  await expect(undo).toBeDisabled();
+  own.redial();
+  await expect(undo).toBeEnabled();
+  await undo.click();
+  await expect(memory.getByText("Import undone.")).toBeVisible();
+  expect((await itemsOf(id)).filter((item) => item.scope === "bot")).toEqual([]);
 });

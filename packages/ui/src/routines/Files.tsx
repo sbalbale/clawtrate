@@ -15,13 +15,12 @@ import { sizeWords } from "../bots/file-words.ts";
 import { FileIcon, PlusIcon } from "../icons.tsx";
 import type { Draft } from "./draft.ts";
 import { viewerZone, when } from "./schedule.ts";
-import { ROUTINE_FILES } from "./words.ts";
+import type { RoutineFiles } from "./useRoutineFiles.ts";
+import { fileLabel, nameKey, ROUTINE_FILES } from "./words.ts";
 
 /** How long the person has stopped typing before the chat's files are looked at. */
 const PAUSE_MS = 300;
 const NONE: RoutineFilesNamed = { uses: [], choose: [] };
-
-const nameKey = (name: string) => name.normalize("NFC").toLowerCase();
 
 const asFile = ({ id, name, type, size }: RoutineChatFile): RoutineFile => ({
   id,
@@ -29,6 +28,24 @@ const asFile = ({ id, name, type, size }: RoutineChatFile): RoutineFile => ({
   type,
   size,
 });
+
+/** The engine lists the newest first. Keep that order even when times and sizes round alike. */
+export function fileChoices(files: readonly RoutineChatFile[], now: number, more = 0) {
+  const zone = viewerZone();
+  const labels = files.map((file) =>
+    ROUTINE_FILES.one(file, when(file.at, now, zone), sizeWords(file.size)),
+  );
+  return files.map((file, index) => {
+    const label = labels[index]!;
+    return {
+      file,
+      label:
+        labels.indexOf(label) === labels.lastIndexOf(label)
+          ? label
+          : `${label} · ${index + 1} of ${files.length + more}, newest first`,
+    };
+  });
+}
 
 /**
  * What an instruction names in the chat `chat`, read once the person stops typing; the last answer
@@ -118,7 +135,7 @@ export function filesProblem(
   if (choose[0]) return `Choose which ${choose[0].name} to use.`;
   // A new routine never starts out missing a file; one that is already made may be kept so.
   const lost = asNew ? files.find((file) => file.lost) : undefined;
-  if (lost) return `Choose ${lost.name} again, or remove it.`;
+  if (lost) return `Choose ${fileLabel(lost, files)} again, or remove it.`;
   if (more > 0) return ROUTINE_FILES.more(more);
   if (held !== undefined) return held;
   return files.length > MAX_ROUTINE_FILES
@@ -132,6 +149,82 @@ const leaveOut = (draft: Draft, name: string): Draft => ({
   without: [...(draft.without ?? []), nameKey(name)],
 });
 
+/** The place of the files while a routine's own aren't read: none is listed, added or removed. */
+export function UnreadFiles({
+  read,
+  error,
+  stays,
+  onRetry,
+  onLeaveOut,
+}: {
+  read: RoutineFiles;
+  error: string | undefined;
+  /** A save now leaves them, and looks for none the instructions name. */
+  stays: boolean;
+  onRetry: (retry: () => void) => void;
+  /** For a routine still to be made: go on without them. */
+  onLeaveOut?: (() => void) | undefined;
+}) {
+  return (
+    <div
+      className="r-field r-files"
+      role="group"
+      aria-labelledby="e-files"
+      {...(error ? { "aria-describedby": "e-files-error" } : {})}
+      tabIndex={-1}
+      data-field="files"
+      data-testid="files"
+    >
+      <span className="r-label" id="e-files">
+        {ROUTINE_FILES.label}
+      </span>
+      <div aria-live="polite" className="r-files-body">
+        {read.status !== "error" ? (
+          <p className="r-hint">
+            {read.status === "ready" ? ROUTINE_FILES.changed : ROUTINE_FILES.loading}
+          </p>
+        ) : (
+          <>
+            <p className="r-hint">
+              {ROUTINE_FILES.unread} {read.error}
+            </p>
+            {stays && <p className="r-hint">{ROUTINE_FILES.asTheyAre}</p>}
+            <div className="r-inline">
+              <button
+                type="button"
+                className="button"
+                data-size="sm"
+                onClick={() => onRetry(read.retry)}
+              >
+                Try again
+              </button>
+              {onLeaveOut && (
+                <button
+                  type="button"
+                  className="button"
+                  data-size="sm"
+                  data-variant="quiet"
+                  onClick={onLeaveOut}
+                >
+                  {ROUTINE_FILES.leaveOut}
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+      {error && (
+        <p className="r-error" id="e-files-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The editor keeps this even while the discard question takes the form's place. */
+export type Upload = { name: string } | { problem: string } | null;
+
 export function Files({
   draft,
   found,
@@ -144,7 +237,8 @@ export function Files({
   readOnly,
   error,
   onDraft,
-  onAdding,
+  upload,
+  onUpload,
 }: {
   draft: Draft;
   found: RoutineFilesNamed;
@@ -160,22 +254,15 @@ export function Files({
   readOnly: boolean;
   error: string | undefined;
   onDraft: (change: (draft: Draft) => Draft) => void;
-  /** Told while a file is on its way: a save would leave it out. */
-  onAdding: (adding: boolean) => void;
+  upload: Upload;
+  onUpload: (next: Upload) => void;
 }) {
   const bridge = useBridge();
   const picker = useRef<HTMLInputElement>(null);
   /** The lost file the next one chosen stands in for; null to add one. */
   const replaces = useRef<string | null>(null);
-  const [adding, setAdding] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-    };
-  }, []);
+  const adding = upload && "name" in upload ? upload.name : null;
+  const problem = upload && "problem" in upload ? upload.problem : null;
   const { files, choose, held } = draftFiles(draft, found);
   const described = [held && "e-files-held", error && "e-files-error"].filter(Boolean).join(" ");
 
@@ -185,10 +272,8 @@ export function Files({
   };
   const add = async (file: File | undefined) => {
     const lost = replaces.current;
-    if (file === undefined || chat === null) return;
-    setProblem(null);
-    setAdding(file.name);
-    onAdding(true);
+    if (file === undefined || chat === null || adding !== null) return;
+    onUpload({ name: file.name });
     try {
       const type = file.type || "application/octet-stream";
       const data = await file.arrayBuffer();
@@ -199,7 +284,7 @@ export function Files({
         attachmentId: held.id,
         stamp,
       });
-      if (!live.current) return;
+      // Also while the editor asks whether to discard, in this form's place: Keep editing has it.
       onDraft((each) => {
         // Moved to another bot meanwhile: the file is in this one's chat.
         if (each.botId !== draft.botId) return each;
@@ -211,13 +296,9 @@ export function Files({
             : [...own, added],
         };
       });
+      onUpload(null);
     } catch (cause) {
-      if (live.current) setProblem(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (live.current) {
-        setAdding(null);
-        onAdding(false);
-      }
+      onUpload({ problem: cause instanceof Error ? cause.message : String(cause) });
     }
   };
   const remove = (file: RoutineFile) =>
@@ -253,11 +334,11 @@ export function Files({
                 <span className="r-file-name">
                   {file.lost ? (
                     <>
-                      <bdi>{file.name}</bdi> is missing.
+                      <bdi>{fileLabel(file, files)}</bdi> is missing.
                     </>
                   ) : (
                     <>
-                      Uses <bdi>{file.name}</bdi>
+                      Uses <bdi>{fileLabel(file, files)}</bdi>
                     </>
                   )}
                 </span>
@@ -270,7 +351,7 @@ export function Files({
                         data-size="sm"
                         data-b-focus=""
                         disabled={adding !== null}
-                        aria-label={`Choose ${file.name} again`}
+                        aria-label={`Choose ${fileLabel(file, files)} again`}
                         onClick={() => pick(file.id)}
                       >
                         Choose again
@@ -281,7 +362,7 @@ export function Files({
                       className="button"
                       data-size="sm"
                       data-variant="quiet"
-                      aria-label={`Remove ${file.name}`}
+                      aria-label={`Remove ${fileLabel(file, files)}`}
                       onClick={() => remove(file)}
                     >
                       Remove
@@ -306,7 +387,7 @@ export function Files({
               aria-label={ROUTINE_FILES.which(name)}
             >
               <p>{ROUTINE_FILES.which(name)}</p>
-              {same.map((file) => (
+              {fileChoices(same, now, more).map(({ file, label }) => (
                 <button
                   key={file.id}
                   type="button"
@@ -316,7 +397,7 @@ export function Files({
                     onDraft((each) => ({ ...each, files: [...(each.files ?? []), asFile(file)] }))
                   }
                 >
-                  {ROUTINE_FILES.one(file, when(file.at, now, viewerZone()), sizeWords(file.size))}
+                  {label}
                 </button>
               ))}
               {more !== undefined && <p className="r-hint">{ROUTINE_FILES.older(more)}</p>}
