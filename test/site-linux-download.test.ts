@@ -158,6 +158,8 @@ describe("the Linux download page", () => {
       "Clawtrate-0.3.0.deb\nid",
       "../Clawtrate-0.3.0.deb",
       "-Clawtrate-0.3.0.deb",
+      ".Clawtrate-0.3.0.deb",
+      "+Clawtrate-0.3.0.deb",
       "Clawtrate-0.3.0.AppImage",
       "",
     ]) {

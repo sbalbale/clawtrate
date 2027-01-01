@@ -1045,8 +1045,9 @@ test("#6985: website edits check the download pages, which read the guide and /d
   const { vitest } = await run();
   expect(vitest).toContain("./test/site-linux-download.test.ts");
   expect(vitest).toContain("./test/site-windows-download.test.ts");
-  put("site/download/index.html");
-  const edited = await run();
+  const download = repository();
+  download.put("site/download/index.html");
+  const edited = await download.run();
   expect(edited.vitest).toContain("./test/site-linux-download.test.ts");
   expect(edited.vitest).toContain("./test/site-windows-download.test.ts");
 });

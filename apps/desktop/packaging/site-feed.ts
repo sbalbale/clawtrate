@@ -922,7 +922,7 @@ export function fillWindowsPage(html: string, windows: WindowsBeta | null): stri
 
 /**
  * The names a Linux package may have: letters, digits, dots, plus signs, hyphens and underscores,
- * not starting with a hyphen, ending in `.deb`. The page puts a name unquoted into the lines a
+ * starting with a letter, digit or underscore and ending in `.deb`. The page puts a name unquoted into the lines a
  * person copies into Terminal, so a space, a quote or `$` there could run something else.
  */
 const LINUX_PACKAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._+-]*\.deb$/;
