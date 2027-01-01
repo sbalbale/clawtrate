@@ -25,7 +25,7 @@ import {
 } from "../../src/index.ts";
 import type { CodexProcess } from "../../src/codex/transport.ts";
 import type { WindowsFiles } from "../../src/find.ts";
-import { PiAdapter, type PiAdapterOptions } from "../../src/pi/adapter.ts";
+import { PI_MODELS_MAX, PiAdapter, type PiAdapterOptions } from "../../src/pi/adapter.ts";
 import {
   findPi,
   PI_OLD_PACKAGE_LINE,
@@ -562,6 +562,26 @@ describe("#6986: a pi session, run for real on a stand-in", () => {
 });
 
 describe("#6986: pi's sign-in", () => {
+  it("#6986: a look of a long list keeps pi's own model first before it cuts the list, and asks the levels only of the models it keeps", async () => {
+    // 60 models ahead of the one pi starts on, all of which think.
+    const fake = onFake({
+      FAKE_PI_PROVIDERS: "many,fake",
+      FAKE_PI_MANY: "60",
+      FAKE_PI_DEFAULT: "fake/deep",
+    });
+    const seen = await fake.adapter.look(fake.look());
+    const models = seen.models!;
+    expect(models).toHaveLength(PI_MODELS_MAX);
+    expect(models[0]).toMatchObject({ id: "fake/deep", isDefault: true, defaultEffort: "medium" });
+    expect(models.filter((model) => model.isDefault)).toHaveLength(1);
+    expect(models.slice(1).map((model) => model.id)).toEqual(
+      Array.from({ length: PI_MODELS_MAX - 1 }, (_, at) => `many/m-${at + 1}`),
+    );
+    // Set once each, to read its levels: the models kept, and none past them.
+    const set = fake.reads("set_model").map((read) => `${read.provider}/${read.modelId}`);
+    expect(set).toEqual(models.map((model) => model.id));
+  });
+
   it("#6986: a look reads pi's models, the levels each thinks at and the one it starts on", async () => {
     const fake = onFake({ FAKE_PI_PROVIDERS: "fake,other" });
     expect(await fake.adapter.look(fake.look())).toEqual({

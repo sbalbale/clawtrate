@@ -8,6 +8,8 @@
 // - The providers signed in are FAKE_PI_PROVIDERS, split at commas: "fake" when it is not set, none
 //   when it is empty. The models are fake/quick (no thinking) and fake/deep, and other/model-1.
 //   Each model in FAKE_PI_REFUSE_MODELS, split at commas, is listed but can't be set.
+//   FAKE_PI_MANY=<n> lists n more models that think first, many/m-1 to many/m-<n>, of the provider
+//   "many". FAKE_PI_DEFAULT names the model it starts on, in place of the first it can run.
 // - `auth check --provider <p> --json` says whether <p> is signed in. Without `--no-refresh` it
 //   fails, as a check that could renew a sign-in.
 // - `--list-models` lists the models it can run, or says there are none.
@@ -62,6 +64,15 @@ const CATALOG = [
   },
   { provider: "other", id: "model-1", name: "Model One", reasoning: true, levels: ["off", "high"] },
 ];
+CATALOG.unshift(
+  ...Array.from({ length: Number(process.env.FAKE_PI_MANY ?? 0) }, (_, at) => ({
+    provider: "many",
+    id: `m-${at + 1}`,
+    name: `M ${at + 1}`,
+    reasoning: true,
+    levels: ["off", "low"],
+  })),
+);
 const shown = ({ levels: _levels, ...model }) => ({
   ...model,
   api: "fake",
@@ -136,7 +147,12 @@ if (modelArg === undefined && available().length === 0) {
   process.exit(1);
 }
 const byName = (named) => CATALOG.find((model) => `${model.provider}/${model.id}` === named);
-let model = modelArg === undefined ? available()[0] : byName(modelArg);
+let model =
+  modelArg === undefined
+    ? process.env.FAKE_PI_DEFAULT === undefined
+      ? available()[0]
+      : byName(process.env.FAKE_PI_DEFAULT)
+    : byName(modelArg);
 if (model === undefined) {
   process.stderr.write(
     `Model "${modelArg}" not found. Use --list-models to see available models.\n`,

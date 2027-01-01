@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   loadedAs,
+  PI_MODELS_MAX,
   PiAdapter,
   ScriptedAgent,
   type AgentAdapter,
@@ -30,6 +31,7 @@ import {
   AGENTS,
   isOffered,
   KNOWN_AGENTS,
+  MODELS_MAX,
   NOT_OFFERED_LINE,
   offerUnreleased,
   SLASH_COMMAND_LINES,
@@ -162,6 +164,10 @@ describe("#6986: pi, offered", () => {
     expect(signInNeededLine("pi")).toBe("pi isn't signed in.");
     // pi asks before nothing, so no slash command could turn its asking off.
     expect(SLASH_COMMAND_LINES).not.toHaveProperty("pi");
+  });
+
+  it("#6986: a look of pi keeps as many models as the engine does, so pi's own, first, is never cut", () => {
+    expect(PI_MODELS_MAX).toBe(MODELS_MAX);
   });
 
   it("#6986: its row lists the models pi can run, its own marked, each with the levels of thinking pi offers", async () => {
