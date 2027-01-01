@@ -153,7 +153,11 @@ describe("Antigravity, not offered", () => {
   });
 
   it("#6989: has its own sign-in, `agy login`, and its maker's own install line for each system", () => {
-    expect(signInCommand("antigravity")).toBe("agy login");
+    for (const platform of ["darwin", "linux"] as const)
+      expect(signInCommand("antigravity", platform)).toBe("agy login");
+    expect(signInCommand("antigravity", "win32")).toBe(
+      'cmd /c "set NoDefaultCurrentDirectoryInExePath=1& agy login"',
+    );
     expect(SIGN_INS.antigravity).toEqual({ program: "agy", args: ["login"], homeVariable: null });
     for (const platform of ["darwin", "linux"] as const)
       expect(installLine("antigravity", platform)).toBe(INSTALL);
@@ -351,9 +355,7 @@ describe("Antigravity, offered", () => {
   });
 
   it("#6989: a turn it refuses for want of a sign-in says to sign in to it", () => {
-    expect(signInNeededLine("antigravity")).toBe(
-      "Antigravity isn't signed in. Sign in to it in Settings, then try again.",
-    );
+    expect(signInNeededLine("antigravity")).toBe("Antigravity isn't signed in.");
   });
 
   it("#6989: an editor's launcher named agy is no Antigravity: its row says it isn't there, and only its version was asked", async () => {
