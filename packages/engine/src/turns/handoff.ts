@@ -83,6 +83,11 @@ export interface HandoffEntry {
   readonly at: number;
   /** The names of the files it carried. */
   readonly files: readonly string[];
+  /**
+   * Where the bot can read the file at this place among those; undefined for one it can't. Asked only
+   * for an entry that is given, as the first look at a file copies it.
+   */
+  readonly pathAt?: (index: number) => string | undefined;
   /** Said in an earlier run of the message about to be given. */
   readonly attempt?: true;
   /** Brought over from another app: left out before anything said here, and never the opening. */
@@ -122,6 +127,10 @@ export interface HandoffParts {
    * message is kept for being the first: a bot team's open chat (`chat-note.ts`).
    */
   readonly quoted?: boolean;
+  /** The oldest that fit are kept, none for being the first: the rest go with a later run. */
+  readonly oldest?: boolean;
+  /** With `oldest`: how many more go with a later run, besides those among `entries` that don't fit. */
+  readonly waiting?: number;
 }
 
 /**
@@ -190,7 +199,12 @@ function rendered(entry: HandoffEntry, zone: string, inQuotes = false): string {
   // or end one they began, so its marks are guarded on both sides of that.
   const text = cutUnits(wordsGiven(entry, inQuotes), HANDOFF_MESSAGE_CHARS);
   // Each name in quotation marks, as whoever sent a file chose its name.
-  const names = `Files: ${entry.files.map((name) => JSON.stringify(named(name))).join(", ")}`;
+  const names = `Files: ${entry.files
+    .map((name, index) => {
+      const path = entry.pathAt?.(index);
+      return `${JSON.stringify(named(name))}${path === undefined ? "" : ` at ${JSON.stringify(path)}`}`;
+    })
+    .join(", ")}`;
   const files = entry.files.length === 0 ? [] : [inQuotes ? quotedLines(names) : names];
   const over = entry.unanswered ? `brought over, ${NEVER_ANSWERED}, ` : "brought over, ";
   const when = entry.attempt ? "in an earlier attempt, " : entry.brought ? over : "";
@@ -209,7 +223,13 @@ function leftOutLine(
   readOn: string | undefined,
   parts: HandoffParts,
 ): string | undefined {
-  if (left.length === 0 && !earlier) return undefined;
+  const count = left.length + (parts.waiting ?? 0);
+  if (count === 0 && !earlier) return undefined;
+  if (parts.oldest) {
+    return count === 1
+      ? "1 more came after these and is left out here. You are given it with your next run in this task."
+      : `${count} more came after these and are left out here. You are given them with your next runs in this task.`;
+  }
   const older = earlier ? ", and older ones before them," : "";
   const said =
     left.length === 0
@@ -232,12 +252,12 @@ function leftOutLine(
  */
 export const buildHandoff = (parts: HandoffParts): string | undefined => fitHandoff(parts)?.text;
 
-/** `buildHandoff`, with how many of the newest messages it has besides the opening request. */
+/** `buildHandoff`, with how many of the messages it has besides the opening request. */
 export function fitHandoff(parts: HandoffParts): { text: string; kept: number } | undefined {
-  const { entries, timeZone, quoted: inQuotes = false } = parts;
+  const { entries, timeZone, quoted: inQuotes = false, oldest = false } = parts;
   // The opening request: what the task is for, kept whatever came after it.
   const [first] = entries;
-  const inWindow = !parts.earlier && !inQuotes && opens(first) && !first?.brought;
+  const inWindow = !parts.earlier && !inQuotes && !oldest && opens(first) && !first?.brought;
   // One given apart may be among the entries, after what was brought over: it is said once.
   const given = parts.opening;
   const opening = given ? (entries.find(({ id }) => id === given.id) ?? given) : inWindow && first;
@@ -270,18 +290,19 @@ export function fitHandoff(parts: HandoffParts): { text: string; kept: number } 
   };
   const openingText = opening ? rendered(opening, timeZone) : "";
   const pinned = opening && take(openingText);
-  const texts = new Map(rest.map((entry) => [entry, rendered(entry, timeZone, inQuotes)]));
+  const texts = new Map<HandoffEntry, string>();
   const kept = new Set<HandoffEntry>();
-  /** Keeps the newest of these that fit; whether all did. */
-  const keepNewest = (among: readonly HandoffEntry[]): boolean => {
-    for (const entry of among.toReversed()) {
-      if (!take(texts.get(entry)!)) return false;
+  /** Keeps the newest of these that fit, or the oldest; whether all did. */
+  const keep = (among: readonly HandoffEntry[]): boolean => {
+    for (const entry of oldest ? among : among.toReversed()) {
+      const text = rendered(entry, timeZone, inQuotes);
+      if (!take(text)) return false;
+      texts.set(entry, text);
       kept.add(entry);
     }
     return true;
   };
-  if (keepNewest(rest.filter((entry) => !entry.brought)))
-    keepNewest(rest.filter((entry) => entry.brought));
+  if (keep(rest.filter((entry) => !entry.brought))) keep(rest.filter((entry) => entry.brought));
   const { size } = kept;
   if (pinned) {
     texts.set(opening, openingText);
@@ -334,6 +355,8 @@ interface ChangeRow {
  * in an earlier attempt at it, marked as that. Not in it is a message whose own run still waits,
  * which gives it then, nor any of `without`.
  * `elsewhere`: the conversation is on another machine, given each message as `wordsElsewhere` says.
+ * A file the person sent has its path with its name (`pathOf`): only the conversation before was told
+ * it, and the copy is outside the bot's folder.
  */
 export function taskHandoff(
   record: EngineRecord,
@@ -344,6 +367,8 @@ export function taskHandoff(
     readTask: boolean;
     elsewhere?: boolean;
     without?: ReadonlySet<string>;
+    /** Where the bot can read a file the person sent in the task; undefined where it can't. */
+    pathOf?: (fileId: string) => string | undefined;
   },
 ): string | undefined {
   const { taskId } = input;
@@ -385,6 +410,12 @@ export function taskHandoff(
     files: [...message.files, ...(message.file === null ? [] : [message.file])].map(
       (file) => file.name,
     ),
+    // Another bot's are in this bot's own folder, and one handed to another bot never came here.
+    ...(message.role === "person" &&
+      message.fromBot === null &&
+      message.handedTo === undefined && {
+        pathAt: (index: number) => input.pathOf?.(message.files[index]!.id),
+      }),
     ...(message.turnId !== null && attempts.has(message.turnId) && { attempt: true }),
     ...(over.has(message) && { brought: true }),
     ...(never.has(message.id) && { unanswered: true }),
@@ -417,12 +448,16 @@ export function taskHandoff(
       : { rows: [], next: null };
   const rows = listed.rows;
   const files = rows.map((row) => `${String(row.path)} (${String(row.change)})`);
-  const told = brought
-    ? broughtIntro(
-        brought.product,
-        entries.some((entry) => !entry.brought),
-      )
-    : HANDOFF_INTRO;
+  const branch = here.messages.findLast(isSaid);
+  const told =
+    branch?.line?.kind === "branched-from"
+      ? "The person started this task from an earlier reply of yours. The conversation up to that reply follows. Their next message starts the work here."
+      : brought
+        ? broughtIntro(
+            brought.product,
+            entries.some((entry) => !entry.brought),
+          )
+        : HANDOFF_INTRO;
   const intro = [
     told,
     ...(others ? [notGivenLine(others.count)] : []),
@@ -672,16 +707,17 @@ export const LATE_ANSWERS_INTRO =
 /**
  * The replies `replies` that came back to a task with no turn, as its next turn gives them: through
  * `buildHandoff`, each as the bot that wrote it, with the task it was written in, and an answer of
- * the person's as theirs. Undefined for none. From the record.
+ * the person's as theirs. The oldest that fit, and it says how many wait for the run after. Undefined
+ * for none. From the record.
  */
-export function lateRepliesHandoff(
-  record: EngineRecord,
-  input: { replies: readonly Message[]; timeZone: string; readRepliesFrom: string | undefined },
-): string | undefined {
-  const bots = record.view((state) => state.bots());
+export const lateRepliesHandoff = (...of: Parameters<typeof fitLateReplies>): string | undefined =>
+  fitLateReplies(...of)?.text;
+
+/** What is said first of `replies`, by the kinds of them there are. */
+function lateIntro(record: EngineRecord, replies: readonly Message[]): string {
   // The news of T3 Code threads says what it is in its own sentence.
-  const others = input.replies.filter((message) => message.t3Code === undefined);
-  const t3 = others.length < input.replies.length ? [LATE_T3_INTRO] : [];
+  const others = replies.filter((message) => message.t3Code === undefined);
+  const t3 = others.length < replies.length ? [LATE_T3_INTRO] : [];
   const own = others.some((message) => message.role === "bot");
   const answers = others.every((message) => message.answers !== undefined);
   // The person's message handed to another bot, or that bot's reply to it.
@@ -690,10 +726,10 @@ export function lateRepliesHandoff(
     (role === "person" &&
       fromTask !== undefined &&
       record.view((state) => state.handoffOf(fromTask))?.tool === "person");
-  const handed = input.replies.some(isHanded);
+  const handed = replies.some(isHanded);
   // With one, each kind given says what it is in its own sentence.
   const with_ = (kind: keyof typeof HANDED_WITH, is: (message: Message) => boolean) =>
-    input.replies.some((message) => !isHanded(message) && is(message)) ? [HANDED_WITH[kind]] : [];
+    replies.some((message) => !isHanded(message) && is(message)) ? [HANDED_WITH[kind]] : [];
   const handedIntro = [
     HANDED_INTRO,
     ...with_("replies", (message) => message.role === "person" && message.fromTask !== undefined),
@@ -708,37 +744,55 @@ export function lateRepliesHandoff(
       : answers
         ? LATE_ANSWERS_INTRO
         : LATE_REPLIES_INTRO;
-  return buildHandoff({
-    intro: [...(others.length > 0 ? [intro] : []), ...t3].join(" "),
-    entries: input.replies.map((message) => ({
-      id: message.id,
-      who:
-        message.handedTo !== undefined
-          ? handedWho(record, message.handedTo)
-          : message.answers !== undefined
-            ? PERSON
-            : message.t3Code !== undefined
-              ? T3_WHO
-              : message.role === "bot"
-                ? `Your task, from task_id ${message.fromTask ?? ""}`
-                : message.unfinished !== undefined
-                  ? aboutBot(botWho(bots.find((each) => each.id === message.fromBot)?.name))
-                  : botWho(bots.find((each) => each.id === message.fromBot)?.name) +
-                    (input.readRepliesFrom === undefined
-                      ? `, from task_id ${message.fromTask ?? ""}`
-                      : record.view((state) =>
-                            replyFrom(state, message.fromTask, input.readRepliesFrom),
-                          )
-                        ? `, read_task with message_id "${message.id}" for the full reply`
-                        : ""),
-      text: message.text,
-      at: message.createdAt,
-      files: message.file === null ? [] : [message.file.name],
-    })),
-    earlier: false,
-    files: [],
-    moreFiles: false,
-    timeZone: input.timeZone,
-    readTask: false,
+  return [...(others.length > 0 ? [intro] : []), ...t3].join(" ");
+}
+
+/** `lateRepliesHandoff`, with how many of the replies it gives: only those count as given. */
+export function fitLateReplies(
+  record: EngineRecord,
+  input: { replies: readonly Message[]; timeZone: string; readRepliesFrom: string | undefined },
+): { text: string; kept: number } | undefined {
+  const bots = record.view((state) => state.bots());
+  const entryOf = (message: Message): HandoffEntry => ({
+    id: message.id,
+    who:
+      message.handedTo !== undefined
+        ? handedWho(record, message.handedTo)
+        : message.answers !== undefined
+          ? PERSON
+          : message.t3Code !== undefined
+            ? T3_WHO
+            : message.role === "bot"
+              ? `Your task, from task_id ${message.fromTask ?? ""}`
+              : message.unfinished !== undefined
+                ? aboutBot(botWho(bots.find((each) => each.id === message.fromBot)?.name))
+                : botWho(bots.find((each) => each.id === message.fromBot)?.name) +
+                  (input.readRepliesFrom === undefined
+                    ? `, from task_id ${message.fromTask ?? ""}`
+                    : record.view((state) =>
+                          replyFrom(state, message.fromTask, input.readRepliesFrom),
+                        )
+                      ? `, read_task with message_id "${message.id}" for the full reply`
+                      : ""),
+    text: message.text,
+    at: message.createdAt,
+    files: message.file === null ? [] : [message.file.name],
   });
+  // What is said first is of exactly those given: fewer are tried until all of them fit under it.
+  let given = input.replies;
+  for (;;) {
+    const fit = fitHandoff({
+      intro: lateIntro(record, given),
+      entries: given.map(entryOf),
+      oldest: true,
+      waiting: input.replies.length - given.length,
+      earlier: false,
+      files: [],
+      moreFiles: false,
+      readTask: false,
+      timeZone: input.timeZone,
+    });
+    if (fit === undefined || fit.kept === given.length) return fit;
+    given = given.slice(0, fit.kept);
+  }
 }

@@ -18,6 +18,8 @@ import {
   type ScriptStep,
 } from "@clawtrate/agents";
 import {
+  CONNECTION_CHANGED,
+  helloStamp,
   noDesktopUpdates,
   parseBridgeCommand,
   type AgentSignInStart,
@@ -43,6 +45,11 @@ import {
 } from "../src/index.ts";
 import { connected, engine, manualClock, peer, SECRET, until } from "./engine.ts";
 
+vi.mock("react-dom", async (actual) => ({
+  ...(await actual<object>()),
+  createPortal: (children: unknown) => children,
+}));
+
 const SCRIPT = new TextEncoder().encode("#!/bin/sh\nexit 0\n");
 const ARGS = { claude: CLAUDE_SIGN_IN, codex: CODEX_SIGN_IN } as const;
 const HOMES = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME" } as const;
@@ -53,8 +60,11 @@ const PASTED = "made-up-pasted-code-91d2#state-4b";
 const DEVICE_PAGE = "https://auth.example.test/codex/device-made-up-page-5e1";
 const SHORT_CODE = "MADE-UP-0A9";
 
-/** Two scripted agents, the stand-ins the engine sets them up with, and the engine. */
-async function setUp(options: { claudeTurns?: (readonly ScriptStep[])[] } = {}) {
+/**
+ * Two scripted agents, the stand-ins the engine sets them up with, and the engine. `kiro`: a
+ * third, Kiro, whose looks say that.
+ */
+async function setUp(options: { claudeTurns?: (readonly ScriptStep[])[]; kiro?: AgentLook } = {}) {
   const folder = tempDir("first-run-path-");
   const signed: Record<Agent, boolean> = { claude: false, codex: false };
   let opened!: () => void;
@@ -137,10 +147,19 @@ async function setUp(options: { claudeTurns?: (readonly ScriptStep[])[] } = {}) 
       },
     };
   };
+  const { kiro } = options;
   const started = await engine([], {
-    agents: new Map([
+    agents: new Map<EngineAgent["agent"], ScriptedAgent>([
       ["claude", agentOf("claude")],
       ["codex", agentOf("codex")],
+      ...(kiro === undefined
+        ? []
+        : [
+            [
+              "kiro",
+              Object.assign(new ScriptedAgent({ turns: [] }), { look: async () => kiro }),
+            ] as const,
+          ]),
     ]),
     env: { PATH: folder },
     computer: { host: "studio", os: "macOS 26.1", arch: "arm64" },
@@ -267,7 +286,26 @@ function signInOver(window: Peer, id: string, at: "providers" | "failed run" | "
   });
 }
 
-const row = (state: ClawtrateState, agent: Agent): EngineAgent | undefined =>
+/** The first run over the client, on its page or, once skipped, on home. */
+async function skippable(window: Peer) {
+  const { client } = window;
+  let skipped = false;
+  const shown = await windowOver(window, () =>
+    createElement(FirstRun, {
+      agents: client.state.engineAgents ?? [],
+      ...{ accounts: [], computer: "this Mac", hello: client.state.connection.hello },
+      ...(skipped && { home: { slot: {} as HTMLElement, onWaiting: () => {} } }),
+      ...{ onStart: () => {}, onClose: () => {} },
+    }),
+  );
+  return {
+    ...shown,
+    skip: () => ((skipped = true), shown.draw()),
+    resume: () => ((skipped = false), shown.draw()),
+  };
+}
+
+const row = (state: ClawtrateState, agent: EngineAgent["agent"]): EngineAgent | undefined =>
   state.engineAgents?.find((each) => each.agent === agent);
 
 /** The page as the client's state draws it. */
@@ -313,11 +351,44 @@ describe("the first-run page on the engine", () => {
     vi.unstubAllGlobals();
   });
 
+  it("#7948: a setup press from another computer or connection starts no installer or update", async () => {
+    const first = await setUp();
+    const second = await setUp();
+    for (const run of [first, second]) {
+      run.opened();
+      await until(run.client, (state) => row(state, "claude")?.state === "not-found");
+    }
+    const here = helloStamp(second.client.state.connection);
+    for (const stamp of [
+      helloStamp(first.client.state.connection),
+      { ...here, hello: here.hello + 1 },
+    ]) {
+      for (const type of ["installAgent", "updateAgent"]) {
+        await expect(
+          second.apply(parseBridgeCommand({ type, agent: "claude", stamp })),
+        ).rejects.toThrow(CONNECTION_CHANGED);
+      }
+    }
+    for (const run of [first, second]) {
+      expect(run.installs()).toHaveLength(0);
+      expect(
+        run.sockets
+          .flatMap((socket) => socket.sent)
+          .filter((frame) => frame.kind === "agent.install" || frame.kind === "agent.update"),
+      ).toHaveLength(0);
+    }
+  });
+
   it("installs once for two presses, and Ready comes only from the look", async () => {
     const run = await setUp();
     run.opened();
     await until(run.client, (state) => row(state, "claude")?.state === "not-found");
-    const first = run.apply({ type: "installAgent", agent: "claude" });
+    const first = run.apply({
+      type: "installAgent",
+      agent: "claude",
+      stamp: helloStamp(run.client.state.connection),
+    });
+    // The phone installs directly on its paired session, outside the window parser.
     const second = run.apply({ type: "installAgent", agent: "claude" });
     await until(run.client, (state) => row(state, "claude")?.installing);
     expect(run.installs()).toHaveLength(1);
@@ -360,11 +431,20 @@ describe("the first-run page on the engine", () => {
   });
 
   it("#5658: Update asks the engine, which updates none of an agent it has no way for", async () => {
-    const run = await setUp();
-    run.place("claude");
+    const run = await setUp({ kiro: { found: true, needs: "runs" } });
     run.opened();
-    await until(run.client, (state) => row(state, "claude")?.state === "not-signed-in");
-    expect(await run.apply({ type: "updateAgent", agent: "claude" })).toEqual({
+    await until(run.client, (state) => row(state, "kiro")?.programNeeds === "runs");
+    expect(
+      await run.apply({
+        type: "updateAgent",
+        agent: "kiro",
+        stamp: helloStamp(run.client.state.connection),
+      }),
+    ).toEqual({
+      result: "failed",
+      reason: "not-supported",
+    });
+    expect(await run.apply({ type: "updateAgent", agent: "kiro" })).toEqual({
       result: "failed",
       reason: "not-supported",
     });
@@ -395,6 +475,46 @@ describe("the first-run page on the engine", () => {
     expect(row(run.client.state, "codex")?.signingIn).toBe(true);
     expect(run.signIns("claude").map((each) => each.ends)).toEqual([1]);
     expect(run.signIns("codex").map((each) => each.ends)).toEqual([0]);
+  });
+
+  it("#6650: skipped, resumed and cancelled from home, one sign-in program runs at a time, and a retry starts one more", async () => {
+    const run = await setUp();
+    run.place("claude");
+    run.opened();
+    await until(run.client, (state) => row(state, "claude")?.state === "not-signed-in");
+    const ends = () => run.signIns("claude").map((each) => each.ends);
+    const window = await skippable(run);
+    await window.press("Sign in");
+    await until(run.client, (state) => row(state, "claude")?.signingIn === true);
+    await window.skip();
+    expect(window.says()).toBe("Waiting for Claude Code");
+    await window.resume();
+    expect(window.says()).toBe("Waiting for Claude Code");
+    expect(window.button("Sign in")).toBeUndefined();
+    expect(ends()).toEqual([0]);
+
+    await window.skip();
+    await window.press("Cancel");
+    await until(run.client, (state) => row(state, "claude")?.lastSignIn === "not-finished");
+    await window.draw();
+    expect(ends()).toEqual([1]);
+    expect(window.says()).toBe("You cancelled Claude Code's sign-in.");
+
+    await window.resume();
+    await window.press("Sign in");
+    await until(run.client, (state) => row(state, "claude")?.signingIn === true);
+    await window.skip();
+    expect(window.says()).toBe("Waiting for Claude Code");
+    expect(ends()).toEqual([1, 0]);
+    // Finished in the browser meanwhile: home waits for nothing.
+    run.signed.claude = true;
+    run.signIns("claude")[1]!.exit(0);
+    await until(run.client, (state) => row(state, "claude")?.state === "ready");
+    await window.draw();
+    expect(window.says()).toBe("");
+    expect(window.button("Cancel")).toBeUndefined();
+    expect(row(run.client.state, "claude")?.lastSignIn).toBe("finished");
+    expect(ends()).toHaveLength(2);
   });
 
   it("#4119: signs a named subscription in by its account, and Stop ends that one alone", async () => {

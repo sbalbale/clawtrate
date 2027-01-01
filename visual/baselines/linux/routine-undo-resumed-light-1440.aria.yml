@@ -100,9 +100,9 @@
         - switch "Inbox tidy-up, Pip, runs on schedule" [checked]
         - button "More for Inbox tidy-up, Pip"
       - listitem:
-        - button "Morning digest, Marlow, Weekdays, next run tomorrow 5:40 PM, last today, done":
+        - button "Morning digest, Marlow, Weekdays, next run tomorrow 5:40 PM, done today at 8:00 AM":
           - time: 5:40 PM
-          - text: Morning digest Marlow · Weekdays
+          - text: Morning digest Marlow · Weekdays · Done today at 8:00 AM
         - switch "Morning digest, Marlow, runs on schedule" [checked]
         - button "More for Morning digest, Marlow"
   - region "Wed, Nov 18":
@@ -134,6 +134,9 @@
         - button "More for Certificate renewal, Otto"
   - region "Start from a template":
     - heading "Start from a template" [level=2]
+    - button "Use the Morning brief template":
+      - strong: Morning brief
+      - text: What's worth your time today.
     - button "Use the Reading roundup template":
       - strong: Reading roundup
       - text: This week's best writing on your work.

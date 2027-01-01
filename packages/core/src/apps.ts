@@ -3,6 +3,19 @@
 import { AVATAR_COLOR_NAMES } from "./avatar.ts";
 import { utf8Length } from "./encoding.ts";
 import { asRecord } from "./mapping.ts";
+import { pageValuesOf, type PageValues } from "./page-merge.ts";
+export {
+  pageValuesOf,
+  MAX_PAGE_VALUE_BYTES,
+  MAX_PAGE_VALUE_KEYS,
+  type PageValues,
+} from "./page-merge.ts";
+
+/** A failed app check that found no fault in the app. Its chat row offers another try. */
+export const APP_UNPUBLISHED = {
+  make_app: "The app isn't published yet.",
+  revise_app: "The update isn't published yet, so the old version stays.",
+} as const;
 
 /** The most apps an engine keeps, removed ones included. */
 export const MAX_APPS = 100;
@@ -112,14 +125,14 @@ export type AppOp =
    * `was`: the values the writer saw in the fields it sets. Refused when one of those is another
    * now; a change to any other field stands beside it.
    */
-  | { op: "update"; id: string; set: AppValues; was: AppValues }
+  | { op: "update"; id: string; collection?: string; set: AppValues; was: AppValues }
   /** Refused once the record has another revision. */
-  | { op: "remove"; id: string; revision: number };
+  | { op: "remove"; id: string; revision: number; collection?: string };
 
 /** An app as the state lists it. */
 export interface AppSummary {
   id: string;
-  /** The bot that made it, or that the page it was saved from is of. */
+  /** The bot that made it or its page. Empty while the bot is gone. */
   botId: string;
   name: string;
   icon: AppIcon;
@@ -170,6 +183,7 @@ export interface AppDetail extends AppSummary {
 export interface RemovedApp extends AppSummary {
   removedAt: number;
   purgedAt: number;
+  page?: true;
   readOnly?: true;
   recordCount: number;
 }
@@ -180,6 +194,7 @@ export interface AppChange {
   at: number;
   by: AppActor;
   op: AppOp["op"];
+  restored?: true;
   recordId: string;
   collection: string;
   /** The record in a few words, as it was then. */
@@ -202,7 +217,7 @@ export interface AppSource {
  * went. `unknown`: it went and no answer came, so only the same write under the same id is safe.
  */
 export type AppWriteOutcome =
-  | { outcome: "taken" }
+  | { outcome: "taken"; revision?: number }
   | {
       outcome: "refused";
       why: string;
@@ -245,34 +260,6 @@ export interface AppActivity {
   next: number | null;
 }
 
-/** What a page sets in its `localStorage`: each a key and a value of text. */
-export type PageValues = [string, string][];
-/** The most a page keeps, keys and values together, in UTF-8 bytes. */
-export const MAX_PAGE_VALUE_BYTES = 32 * 1024;
-/** The most keys a page keeps, as its worker allows. */
-export const MAX_PAGE_VALUE_KEYS = 1000;
-
-/**
- * The check of a page's values (#3918): at most `MAX_PAGE_VALUE_KEYS` keys and
- * `MAX_PAGE_VALUE_BYTES` of UTF-8, keys and values together, each entry exactly a key and a value
- * of text. Anything else is null and changes nothing. It is written the same in the page's worker
- * and display (packages/engine/pages/), and packages/ui/test/page-values.test.ts holds the three
- * to one table of cases.
- */
-export function pageValuesOf(pairs: unknown): PageValues | null {
-  if (!Array.isArray(pairs) || pairs.length > MAX_PAGE_VALUE_KEYS) return null;
-  let bytes = 0;
-  const values: PageValues = [];
-  for (const pair of pairs as unknown[]) {
-    if (!Array.isArray(pair) || pair.length !== 2) return null;
-    if (typeof pair[0] !== "string" || typeof pair[1] !== "string") return null;
-    bytes += utf8Length(pair[0]) + utf8Length(pair[1]);
-    if (bytes > MAX_PAGE_VALUE_BYTES) return null;
-    values.push([pair[0], pair[1]]);
-  }
-  return values;
-}
-
 /** A frame reports its whole storage. Only its edits belong on top of another frame's changes. */
 export function pageValueChanges(initial: PageValues) {
   let before = new Map(initial);
@@ -307,14 +294,23 @@ const isAppValue = (value: unknown): value is AppValue =>
   (typeof value === "string" && value.length <= APP_TEXT_MAX_CHARS);
 
 /** A record's values by their shape and size alone: which fields there are is the engine's to say. */
-export function appValuesOf(value: unknown): AppValues | null {
+export function appValuesOf(
+  value: unknown,
+  refuse?: (reason: "long" | "total") => void,
+): AppValues | null {
   const given = asRecord(value);
   if (given === null) return null;
   const entries = Object.entries(given);
   if (entries.length > MAX_APP_FIELDS) return null;
-  if (!entries.every(([key, each]) => isAppFieldKey(key) && isAppValue(each))) return null;
+  if (!entries.every(([key, each]) => isAppFieldKey(key) && isAppValue(each))) {
+    if (entries.some(([, v]) => typeof v === "string" && v.length > APP_TEXT_MAX_CHARS))
+      refuse?.("long");
+    return null;
+  }
   const values = Object.fromEntries(entries) as AppValues;
-  return utf8Length(JSON.stringify(values)) <= MAX_APP_RECORD_BYTES ? values : null;
+  if (utf8Length(JSON.stringify(values)) <= MAX_APP_RECORD_BYTES) return values;
+  refuse?.("total");
+  return null;
 }
 
 /** A write's changes by their shape and size alone; null for anything else. */
@@ -333,10 +329,14 @@ export function appOpsOf(value: unknown): AppOp[] | null {
       const set = appValuesOf(each.set);
       const was = appValuesOf(each.was);
       if (set === null || was === null) return null;
-      ops.push({ op, id, set, was });
+      const { collection } = each;
+      if (collection !== undefined && !isAppKey(collection)) return null;
+      ops.push({ op, id, set, was, ...(collection !== undefined && { collection }) });
     } else if (op === "remove") {
       if (!Number.isSafeInteger(each.revision)) return null;
-      ops.push({ op, id, revision: each.revision as number });
+      const { collection } = each;
+      if (collection !== undefined && !isAppKey(collection)) return null;
+      ops.push({ op, id, revision: each.revision as number, ...(collection && { collection }) });
     } else return null;
   }
   return utf8Length(JSON.stringify(ops)) <= MAX_APP_WRITE_BYTES ? ops : null;

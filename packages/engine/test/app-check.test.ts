@@ -527,7 +527,20 @@ it.skipIf(!browserPath())(
 
 it("#6634: the guide keeps the entry as seen in an edit draft", () => {
   expect(MAKING).toContain("drinks.update(entry,");
+  expect(MAKING).toContain("drinks.remove(entry)");
   expect(MAKING).toContain("Keep the original entry");
+});
+
+it("#7420: the guide says that quitting Clawtrate loses what is typed and not added", () => {
+  expect(MAKING).toContain("Quitting Clawtrate loses it, so never say it is saved.");
+  expect(MAKING).not.toMatch(/survives? (a )?restart/);
+});
+
+it("#7833: the guide clears a form and its draft as the entry is added, not once it is saved", () => {
+  expect(MAKING).toContain(
+    "Reset the form in the same press that adds, never in then or after await",
+  );
+  expect(MAKING).toMatch(/setDraft\(\{\}\) clears it\. Do that as you add too/);
 });
 
 it.skipIf(!browserPath())(
@@ -652,6 +665,27 @@ it.skipIf(!browserPath())(
     if(sent!==1) throw Error("Cancelled Enter submitted");`,
       },
     );
+    expect(result.problems).toEqual([]);
+  },
+);
+
+it.skipIf(!browserPath())(
+  "#6977: Enter in a field that has the focus sends an app's form once, also while the key is held",
+  { timeout: 60_000 },
+  async () => {
+    const result = await looked("jsx", LOG, {
+      check: `await fill("Exercise", "Row"); await fill("Weight", 95);
+        let sent = 0;
+        document.addEventListener("submit", () => sent++);
+        for (const field of document.querySelectorAll("form input")) {
+          field.focus();
+          field.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+          for (const repeat of [false, true, true])
+            field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, repeat }));
+        }
+        if (sent !== 2) throw new Error("Sent " + sent + " times.");
+        wrote(); await see("Row 95");`,
+    });
     expect(result.problems).toEqual([]);
   },
 );

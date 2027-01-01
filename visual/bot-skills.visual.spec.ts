@@ -4,6 +4,8 @@
 // Save and Remove; and Remove's Undo. The fixture's engine keeps the skills in memory
 // (apps/desktop/src/fixture/skills.ts); its agent program's skills are added here, as reported.
 import type { ClawtrateState } from "../packages/core/src/index.ts";
+import { SKILL_NEEDS_CHECK } from "../packages/core/src/index.ts";
+import { olderEngine } from "./feature-update-helpers.ts";
 import { test, type Locator, type Page } from "@playwright/test";
 import { holdFrames, onEngine, releaseFrames } from "./bots-helpers.ts";
 import { contextFor, expect, openFixture, OTTO_DISK, settle, SIZES, THEMES } from "./fixture.ts";
@@ -359,6 +361,25 @@ for (const size of skillSizes)
   test.describe(`failed skill removals at ${size.name}`, () => {
     test.use(contextFor(size, "dark"));
 
+    test("#8666: a bot editor without computer access sees why Remove must wait and keeps the skill", async ({
+      page,
+    }) => {
+      await openFixture(page, `${PANE}&skills=own`, "dark");
+      await onEngine(page);
+      await olderEngine(page, "removeBotSkill", SKILL_NEEDS_CHECK, false);
+      await skillsOf(page)
+        .getByRole("button", { name: /^disk-report/ })
+        .click();
+      const skill = page.getByTestId("skill-page");
+      await skill.getByRole("button", { name: "Remove" }).click();
+      const alert = skill.getByRole("alert");
+      await expect(alert).toContainText("The engine on this Mac needs an update");
+      await expect(alert.getByRole("button")).toHaveCount(0);
+      await expect(skill.getByRole("textbox", { name: "Instructions" })).toBeVisible();
+      await settle(page);
+      await expect(alert).toHaveScreenshot(`skill-remove-needed-dark-${size.name}.png`);
+    });
+
     test("#2112: the bot's skill rows show failed removals after Off and Delete", async ({
       page,
     }) => {
@@ -436,5 +457,52 @@ for (const size of skillSizes)
       await expect(description).toHaveValue("Read the tides");
       await expect(name).toHaveValue("tide-table");
       await expect(add).toHaveScreenshot(`bot-skills-typing-${size.name}.png`);
+    });
+  });
+
+for (const size of skillSizes)
+  test.describe(`a skill being changed at ${size.name}`, () => {
+    test.use(contextFor(size, "dark"));
+
+    test("#5912: a change to a skill is there after Back, with Cancel, and beside what the skill says once that changed", async ({
+      page,
+    }) => {
+      await openFixture(page, `${PANE}&skills=own`, "dark");
+      await onEngine(page);
+      const row = skillsOf(page).getByRole("button", { name: /^disk-report/ });
+      const skill = page.getByTestId("skill-page");
+      const text = skill.getByRole("textbox", { name: "Instructions" });
+      await row.click();
+      await expect(text).toHaveValue(/^List the ten largest folders\.\n?$/);
+      await expect(skill.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+      await text.fill("List the five largest folders.");
+      await skill.getByRole("button", { name: "Back to settings" }).click();
+      await row.click();
+      await expect(text).toHaveValue("List the five largest folders.");
+      await page.mouse.move(0, 0);
+      await settle(page);
+      await expect(skill).toHaveScreenshot(`bot-skills-changed-dark-${size.name}.png`);
+
+      await skill.getByRole("button", { name: "Back to settings" }).click();
+      await page.evaluate(() => {
+        const { clawtrateFixture: fixture } = window as unknown as {
+          clawtrateFixture: { invoke(command: { type: string }): Promise<unknown> };
+        };
+        const invoke = fixture.invoke.bind(fixture);
+        fixture.invoke = async (command) => {
+          const answer = await invoke(command);
+          if (command.type !== "readBotSkill") return answer;
+          return { ...(answer as object), text: "List every folder.", hash: "b".repeat(64) };
+        };
+      });
+      await row.click();
+      await expect(skill.getByTestId("skill-since")).toContainText("List every folder.");
+      await expect(text).toHaveValue("List the five largest folders.");
+      await page.mouse.move(0, 0);
+      await settle(page);
+      await expect(skill).toHaveScreenshot(`bot-skills-since-dark-${size.name}.png`);
+      await skill.getByRole("button", { name: "Cancel" }).click();
+      await expect(text).toHaveValue("List every folder.");
+      await expect(text).toBeFocused();
     });
   });

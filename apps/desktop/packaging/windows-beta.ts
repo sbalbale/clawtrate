@@ -5,6 +5,8 @@
 //   node apps/desktop/packaging/windows-beta.ts tag <tag>
 //   node apps/desktop/packaging/windows-beta.ts commit <tag> <ref.json> [<tag object.json>...]
 //   node apps/desktop/packaging/windows-beta.ts select <tag> <commit> <release.json> <folder>
+//   node apps/desktop/packaging/windows-beta.ts apps <version> <engine-feed.json> <linux-x64 package>
+//   node apps/desktop/packaging/windows-beta.ts sender <version> <app.asar>
 //   node apps/desktop/packaging/windows-beta.ts installer <candidate folder> <version> <commit>
 //   node apps/desktop/packaging/windows-beta.ts record <out.json>
 //
@@ -15,6 +17,10 @@
 // feed.json, latest-mac.json, engine-feed.json and engine-feed.json.sig in <folder>. It refuses
 // unless the tag is a published beta with a three-number version and its Mac files, and each file
 // is the one GitHub's digest names. It prints the build's inputs as `name=value` lines.
+// `apps` takes the beta's Linux engine package, which must be the one the engine feed names, and
+// prints whether that engine has apps, as text it reads from it: nothing in the package is run.
+// `sender` refuses a packaged app whose engine doesn't fall back to `PUSH_SENDER_URL` for its
+// notifications, as text it reads from the app's own archive. It needs nothing installed.
 // `installer` checks the candidate build's installer and its receipt against the version, the
 // commit and the one Beta feed the build may read, and prints the installer's name, size and
 // digests. `record` writes the result record from the run's environment, naming each result by the
@@ -22,12 +28,14 @@
 
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { appendFileSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
+import { APPS_OFF_TEXT } from "../../../packages/engine/src/apps/on.ts";
 import { UPDATE_KEYS } from "../../../packages/engine/src/update-keys.ts";
 import { parseReleaseDate } from "../src/main/update/feed.ts";
 import { parseVersion } from "../src/main/update/version.ts";
-import { BETA_FEED_URL, checkBetaFiles, REPOSITORY } from "./beta-files.ts";
+import { BETA_FEED_URL, checkBetaFiles, PUSH_SENDER_URL, REPOSITORY } from "./beta-files.ts";
 import { feedFingerprint } from "./candidate-addresses.ts";
+import { readTarGz } from "./engine-tar.ts";
 import { artifactName, sha512Base64 } from "./feed.ts";
 import { WINDOWS_BETA_FEED_URL } from "./windows-feed.ts";
 
@@ -74,6 +82,8 @@ export interface Selected {
   /** The Mac beta's release date, in whole seconds, for the build's SOURCE_DATE_EPOCH. */
   epoch: string;
   team: string;
+  /** Where the app's own engine sends its notifications: this checkout's, whatever the beta's is. */
+  push: string;
 }
 
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -159,7 +169,111 @@ export function selectRelease(options: {
   if ((JSON.parse(text("engine-feed.json")) as { version?: unknown }).version !== version)
     refuse("has an engine feed for another version");
   const team = (JSON.parse(checked.latest) as { teamIdentifier: string }).teamIdentifier;
-  return { version, commit, epoch: String(Math.floor(Date.parse(date!) / 1000)), team };
+  return {
+    version,
+    commit,
+    epoch: String(Math.floor(Date.parse(date!) / 1000)),
+    team,
+    push: PUSH_SENDER_URL,
+  };
+}
+
+/**
+ * Whether the beta's engine has apps, from its Linux package: `off` when its built file carries
+ * the words only a build without them does. Refuses a package `feed` doesn't name by its digest.
+ */
+export function engineApps(version: string, feed: Buffer, archive: Buffer): "on" | "off" {
+  const named = JSON.parse(feed.toString("utf8")) as {
+    version?: unknown;
+    files?: Record<string, { sha256?: unknown } | undefined>;
+  };
+  const digest = createHash("sha256").update(archive).digest("hex");
+  if (named.version !== version || named.files?.["linux-x64"]?.sha256 !== digest)
+    throw new Error(`The Linux engine package is not the one ${version}'s engine feed names.`);
+  const path = `clawtrate-engine-${version}-linux-x64/lib/engine.mjs`;
+  const engine = readTarGz(archive).find((entry) => entry.path === path);
+  if (!engine) throw new Error(`The Linux engine package has no ${path}.`);
+  return engine.data.includes(APPS_OFF_TEXT) ? "off" : "on";
+}
+
+interface AsarEntry {
+  files?: Record<string, AsarEntry>;
+  size?: number;
+  offset?: string;
+}
+
+/**
+ * The scripts of the app's main process and of its engine by their paths, from the bytes of its
+ * app.asar: what `appScripts` (app-scripts.ts) reads with a package that the workflow's own
+ * checkout, where nothing is installed, doesn't have. The archive is a header, JSON after four
+ * lengths, and then each file's bytes at its offset.
+ */
+export function mainScripts(archive: Buffer): Map<string, string> {
+  const start = 8 + archive.readUInt32LE(4);
+  const header = archive.toString("utf8", 16, 16 + archive.readUInt32LE(12));
+  const scripts = new Map<string, string>();
+  const walk = (folder: AsarEntry | undefined, path: string) => {
+    for (const [name, entry] of Object.entries(folder?.files ?? {})) {
+      if (entry.files) walk(entry, `${path}/${name}`);
+      else if (name.endsWith(".js") && entry.offset !== undefined) {
+        const at = start + Number(entry.offset);
+        scripts.set(`${path}/${name}`, archive.toString("utf8", at, at + entry.size!));
+      }
+    }
+  };
+  walk((JSON.parse(header) as AsarEntry).files?.out?.files?.main, "out/main");
+  return scripts;
+}
+
+const ENGINE_ENTRY = "out/main/engine.js";
+
+/** The text of the engine's entry and of each script it imports, directly or through another. */
+function engineScripts(scripts: ReadonlyMap<string, string>): string[] {
+  const found = new Set([ENGINE_ENTRY]);
+  for (const path of found)
+    for (const [, , name] of scripts
+      .get(path)!
+      .matchAll(/\b(?:from|import) ?\(?(["'`])(\.[^"'`]+)\1/g)) {
+      const imported = posix.join(posix.dirname(path), name!);
+      if (scripts.has(imported)) found.add(imported);
+    }
+  return [...found].map((path) => scripts.get(path)!);
+}
+
+/** Where the engine's code reads the setting that names its notifications' address. */
+const PUSH_READ = /\.CLAWTRATE_ENGINE_PUSH_URL\b/g;
+/**
+ * `pushUrlFrom` (packages/engine/src/devices/push.ts) as the bundler writes it: the setting's
+ * value, else what the build was given, a quoted address or `void 0` for none, and that as the
+ * address it answers with.
+ */
+const PUSH_SETTING =
+  /\bfunction [\w$]+\(([\w$]+)\)\{let ([\w$]+)=\1\.CLAWTRATE_ENGINE_PUSH_URL\?\.trim\(\)\|\|void 0,([\w$]+)=\2\?\?(?:void 0|(["'`])([^"'`\\$]+)\4);return \3===void 0\?\{\}:[\w$]+\(\3\)===void 0\?\{url:\3\}:/;
+
+/**
+ * The app's own engine must send its notifications to `PUSH_SENDER_URL` when nothing else is set.
+ * The address anywhere else, such as in a link or another setting, isn't enough, and code this
+ * doesn't recognise is refused. It is read as text: nothing in the app is run.
+ */
+export function requireSender(version: string, archive: Buffer): void {
+  const refuse = (why: string): never => {
+    throw new Error(
+      `The Windows app of ${version} ${why}, so it may not notify an iPhone. ` +
+        "A beta before 0.2.254 can't be built any more: its code doesn't take the address.",
+    );
+  };
+  const scripts = mainScripts(archive);
+  if (!scripts.has(ENGINE_ENTRY)) refuse(`has no ${ENGINE_ENTRY}`);
+  const engine = engineScripts(scripts);
+  const reads = engine.flatMap((text) => text.match(PUSH_READ) ?? []);
+  const setting = engine.map((text) => PUSH_SETTING.exec(text)).find((match) => match !== null);
+  if (reads.length !== 1 || !setting)
+    return refuse("has an engine whose notification setting this check doesn't recognise");
+  const built = setting[5];
+  if (built !== PUSH_SENDER_URL)
+    refuse(
+      `has an engine built to notify through ${built ?? "no address"}, not ${PUSH_SENDER_URL}`,
+    );
 }
 
 export interface InstallerFacts {
@@ -418,6 +532,16 @@ export function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
     output(lines({ ...selectRelease({ tag, commit, release, files }) }));
     return 0;
   }
+  if (command === "apps" && args.length === 3) {
+    const [version, feed, archive] = args as [string, string, string];
+    output(lines({ apps: engineApps(version, readFileSync(feed), readFileSync(archive)) }));
+    return 0;
+  }
+  if (command === "sender" && args.length === 2) {
+    requireSender(args[0]!, readFileSync(args[1]!));
+    console.log(`The app's engine falls back to ${PUSH_SENDER_URL} for its notifications.`);
+    return 0;
+  }
   if (command === "installer" && args.length === 3) {
     const [dir, version, commit] = args as [string, string, string];
     output(lines({ ...installerFacts(dir, version, commit) }));
@@ -476,6 +600,8 @@ export function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
     "usage: windows-beta.ts tag <tag>\n" +
       "       windows-beta.ts commit <tag> <ref.json> [<tag object.json>...]\n" +
       "       windows-beta.ts select <tag> <commit> <release.json> <folder>\n" +
+      "       windows-beta.ts apps <version> <engine-feed.json> <linux-x64 package>\n" +
+      "       windows-beta.ts sender <version> <app.asar>\n" +
       "       windows-beta.ts installer <candidate folder> <version> <commit>\n" +
       "       windows-beta.ts record <out.json>",
   );

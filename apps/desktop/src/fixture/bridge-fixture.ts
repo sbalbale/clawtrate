@@ -36,6 +36,7 @@ import {
   readbackPending,
   resolveRequest,
   markQuestion,
+  CHANGED_WHILE_CHOOSING,
   GATEWAY_CHANGED_MESSAGE,
   cleanGatewayName,
   handedFileList,
@@ -154,6 +155,7 @@ import {
 export const FIXTURE_INFO: HostInfo = {
   kind: "web",
   version: "0.1.0",
+  system: { name: "macOS", version: "15.4" },
   deviceName: "Clawtrate Web",
 };
 
@@ -243,6 +245,7 @@ function loaded(now: number, gateway: boolean): ClawtrateState {
   const connected = linked(gateway);
   return {
     connection: { ...connected, connectedAt: now - 1000 },
+    hasTeam: false,
     discovery: {
       status: "ready",
       error: null,
@@ -264,6 +267,8 @@ function loaded(now: number, gateway: boolean): ClawtrateState {
     // The fixture's engine runs bots on another computer, so the pages that offer one are drawn. A
     // scene for an engine that doesn't takes this away.
     botsElsewhere: true,
+    // An engine lists its other computers to whoever may manage it, also when there are none.
+    ...(!gateway && { workMachines: [] }),
     tasksByBot: fixtureTasks(now, bots),
     transcripts: fixtureTranscripts(now, bots),
     unroutedApprovals: [],
@@ -747,6 +752,7 @@ export function createFixtureBridge(
   refuseReopen(key: string, error: string): void;
   /** The operating system opens a Clawtrate link, checked as the desktop host checks one. */
   openLink(raw: string): void;
+  connectDevice(): void;
   /** The last unread count the interface gave for the dock badge. */
   badge: number | null;
   /** From now on, refuse the rail's commands of this type, as a gateway refuses a change. */
@@ -928,6 +934,7 @@ export function createFixtureBridge(
         briefRoutines: false,
         routineGuards: false,
         routineRestore: routineParams.remove === "keep",
+        routineFiles: !!routineParams.files,
       },
     };
   if (accountParams.openclaw)
@@ -1059,7 +1066,8 @@ export function createFixtureBridge(
     set({ ...state, transcripts });
     return true;
   };
-  const reopenRefusals = new Set<(key: string, error: string) => void>();
+  const reopens = new Set<(key: string, error: string | null) => void>();
+  let connectDevice: (() => void) | undefined;
   const linkListeners = new Set<(link: ChatLinkDelivery) => void>();
   let linksOpened = 0;
   const reads: string[] = [];
@@ -1099,7 +1107,11 @@ export function createFixtureBridge(
     (botId) => state.bots.find((bot) => bot.id === botId)?.name,
   );
   const outside = outsideList(now, routineParams);
-  const routineCommand = routineCommands(now, routineParams, outside);
+  const routineCommand = routineCommands(now, routineParams, outside, (id) => {
+    const file = files.get(id);
+    if (file === undefined) throw new Error("No such file.");
+    return file;
+  });
   const briefCommand = briefCommands(options.briefTurnOn ?? null, routineParams, outside);
   const references = referenceCommands(
     Date.now,
@@ -1136,6 +1148,13 @@ export function createFixtureBridge(
     if (teamed) {
       sent.push(command);
       return teamed;
+    }
+    if (command.type === "removeWidget" && state.widgets) {
+      sent.push(command);
+      if (!sameStamp(command.stamp, gatewayStamp(state.connection)))
+        throw new Error(CHANGED_WHILE_CHOOSING);
+      set({ ...state, widgets: state.widgets.filter(({ id }) => id !== command.widgetId) });
+      return;
     }
     const ofApp = appsCommand(command, () => state, set);
     if (ofApp) {
@@ -1400,7 +1419,7 @@ export function createFixtureBridge(
     if (command.type === "readSentPicture") return sentPictureAnswer(command);
     if (command.type === "readChatFile") {
       // After a deferred step, so a test can hold a file's read and see it loading.
-      const read = botPageAnswer(command) ?? botFileAnswer(command);
+      const read = botPageAnswer(command) ?? botFileAnswer(command, state.transcripts[command.key]);
       return new Promise((resolve) => deferred(() => resolve(read), 0));
     }
     // The samples are no engine's record: a check that shows an exchange answers it itself.
@@ -1929,6 +1948,8 @@ export function createFixtureBridge(
 
   return {
     desktopUpdates: options.desktopUpdates ?? noDesktopUpdates,
+    openTailscaleCertificates: async () => true,
+    openTailscaleApp: async () => true,
     info: {
       ...FIXTURE_INFO,
       ...(!gateway && { engine: true }),
@@ -1980,8 +2001,12 @@ export function createFixtureBridge(
             let binary = "";
             for (const byte of new Uint8Array(file.data)) binary += String.fromCharCode(byte);
             openedPictures.push({ name: file.name, data: btoa(binary) });
-            return { status: "opened" as const };
+            return {
+              status: "opened" as const,
+              saved: { id: "picture", downloads: true, showLabel: "Show in Finder" },
+            };
           },
+          showPicture: async (id: string) => id === "picture",
         }
       : {}),
     savedFiles,
@@ -2012,16 +2037,25 @@ export function createFixtureBridge(
     sendFrom: async (view, command) => {
       await apply(command, view);
     },
-    onReopenRefused(listener) {
-      reopenRefusals.add(listener);
-      return () => reopenRefusals.delete(listener);
+    onReopen(listener) {
+      reopens.add(listener);
+      return () => reopens.delete(listener);
     },
     refuseReopen(key, error) {
       if (!releaseHold(key, PAGE_VIEW) && key in state.transcripts) {
         pageOmitted.add(key);
         publish();
       }
-      for (const listener of reopenRefusals) listener(key, error);
+      for (const listener of reopens) listener(key, error);
+    },
+    onConnectDevice(listener) {
+      connectDevice = listener;
+      return () => {
+        if (connectDevice === listener) connectDevice = undefined;
+      };
+    },
+    connectDevice() {
+      connectDevice?.();
     },
     onChatLink(listener) {
       linkListeners.add(listener);

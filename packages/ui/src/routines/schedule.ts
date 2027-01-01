@@ -36,6 +36,16 @@ export function viewerZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
+/** The zone a routine's own times are in, where it isn't the viewer's: "London time". */
+export function otherZone({ schedule }: Routine): string | null {
+  const tz = schedule.kind === "cron" ? schedule.tz : null;
+  return tz === null ? null : awayZone(tz);
+}
+
+/** "London time" for a zone that isn't the viewer's, after a time said in it. */
+export const awayZone = (tz: string): string | null =>
+  tz === viewerZone() ? null : `${zoneCity(tz)} time`;
+
 type Parts = {
   year: number;
   month: number;
@@ -70,7 +80,7 @@ export function partsIn(ms: number, tz: string): Parts {
   };
 }
 
-function offsetAt(at: number, tz: string): number {
+export function offsetAt(at: number, tz: string): number {
   const p = partsIn(at, tz);
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Math.floor(at / MINUTE) * MINUTE;
 }
@@ -93,7 +103,7 @@ export function zonedTime(
   return wall - offset(second) === first ? Math.max(first, second) : second;
 }
 
-const clock = (ms: number, tz: string) =>
+export const clock = (ms: number, tz: string) =>
   new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(ms);
 
 /** Calendar days in the schedule's zone, including days the clocks change. */
@@ -102,6 +112,18 @@ function daysBetween(at: Parts, today: Parts): number {
     (Date.UTC(at.year, at.month - 1, at.day) - Date.UTC(today.year, today.month - 1, today.day)) /
       DAY,
   );
+}
+
+/** Calendar days from today to a time, in `tz`: 1 for tomorrow, -1 for yesterday. */
+export const daysFromToday = (ms: number, now: number, tz: string): number =>
+  daysBetween(partsIn(ms, tz), partsIn(now, tz));
+
+/** "6:00 PM your time", and "Mon 6:00 PM your time" where the viewer's day isn't the one in `tz`. */
+export function yourTime(ms: number, tz: string): string {
+  const viewer = viewerZone();
+  const sameDay = daysBetween(partsIn(ms, viewer), partsIn(ms, tz)) === 0;
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: viewer, weekday: "short" }).format(ms);
+  return `${sameDay ? "" : `${day} `}${clock(ms, viewer)} your time`;
 }
 
 /** The scheduled day in the routine's zone, even when the computer came back another day. */
@@ -118,12 +140,22 @@ function missedDay(at: number, clockZone: string, now: number, zone: string | nu
   }).format(at);
 }
 
+/** "Tue to Thu", by the local times of the first and the last; dates once a weekday could be another. */
+function missedDays(since: number, at: number, now: number, zone: string | null): string {
+  const back = zone === null ? null : daysBetween(partsIn(since, "UTC"), partsIn(now, zone));
+  const format = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    ...(back !== null && back > -7 ? { weekday: "short" } : { month: "short", day: "numeric" }),
+  });
+  return `${format.format(since)} to ${format.format(at)}`;
+}
+
 /**
- * `away`: the computer as a sentence names it, with `awayWords`: it stands after the colon.
+ * `away`: why nothing ran (`awayLine`), after the colon.
  * `usedUp`: for a run its bot's plan was used up for, that plan, its reset, and whether it is still.
  */
 export function missedRunWords(
-  { name, dueAt, timeZone, wallAt }: MissedRun,
+  { name, dueAt, timeZone, wallAt, sinceWallAt, days = 1 }: MissedRun,
   now: number,
   away: string,
   usedUp?: { plan: string; until: string; still: boolean },
@@ -133,10 +165,15 @@ export function missedRunWords(
   const clockZone = wallAt == null ? zone : "UTC";
   const at = wallAt ?? dueAt;
   if (clockZone === null || at == null || !Number.isFinite(new Date(at).getTime())) return null;
+  if (sinceWallAt !== undefined && wallAt !== null && days > 1)
+    return `“${name}” didn't run ${missedDays(sinceWallAt, wallAt, now, zone)} (${days} days): ${away}.`;
   const day = missedDay(at, clockZone, now, zone);
+  // More than one that day: no one time was missed.
+  if (sinceWallAt !== undefined) return `“${name}” didn't run ${day}: ${away}.`;
+  const elsewhere = zone && awayZone(zone);
   const why = usedUp
     ? `${usedUp.plan} ${usedUp.still ? "is" : "was"} used up until ${usedUp.until}.`
-    : `${away} at ${clock(at, clockZone)}.`;
+    : `${away} at ${clock(at, clockZone)}${elsewhere ? ` ${elsewhere}` : ""}.`;
   return `“${name}” didn't run ${day}: ${why}`;
 }
 
@@ -245,24 +282,25 @@ export function frequent(routine: Routine): boolean {
 export function occurrences(routine: Routine, from: number, to: number, engine = false): number[] {
   const next = routine.nextRunAt;
   if (!routine.enabled || next === null || next >= to) return [];
-  const own = next >= from ? [next] : [];
+  const own = next >= from && next !== routine.skipAt ? [next] : [];
   if (!computable(routine) || routine.schedule.kind === "at") return own;
-  return [...own, ...scheduled(routine.schedule, next, Math.max(from, next + 1), to, engine)];
+  return [...own, ...scheduled(routine, next, Math.max(from, next + 1), to, engine)];
 }
 
 export function hasOccurrence(routine: Routine, from: number, to: number, engine = false): boolean {
   const next = routine.nextRunAt;
   if (!routine.enabled || next === null || next >= to) return false;
-  if (next >= from) return true;
+  if (next >= from && next !== routine.skipAt) return true;
   return (
     computable(routine) &&
     routine.schedule.kind !== "at" &&
-    scheduled(routine.schedule, next, Math.max(from, next + 1), to, engine, 1).length > 0
+    scheduled(routine, next, Math.max(from, next + 1), to, engine, 1).length > 0
   );
 }
 
+/** Without the skipped time, which can come after the next run once the engine's clock goes back. */
 function scheduled(
-  schedule: RoutineSchedule,
+  { schedule, skipAt }: Routine,
   next: number,
   from: number,
   to: number,
@@ -274,7 +312,7 @@ function scheduled(
     const step = schedule.everyMs!;
     let at = next + Math.ceil((from - next) / step) * step;
     while (at < to && out.length < limit) {
-      out.push(at);
+      if (at !== skipAt) out.push(at);
       at += step;
     }
     return out;
@@ -282,18 +320,11 @@ function scheduled(
   const tz = schedule.tz!;
   if (engine) {
     const out: number[] = [];
-    let at: number | null = from - 1;
-    // A search started just after a forward jump misses the run the engine moved
-    // across it. Replay at most the gap, and never go behind the recorded run.
-    if (at > next) {
-      const offset = offsetAt(at, tz);
-      const gap = offset - offsetAt(at - DAY, tz);
-      if (gap > 0 && offsetAt(at - gap, tz) < offset) at = Math.max(next, at - gap);
-    }
-    while (out.length < limit) {
-      at = nextRun({ kind: "cron", expression: schedule.expr!, timeZone: tz }, at);
-      if (at === null || at >= to) break;
-      if (at >= from) out.push(at);
+    const timed = { kind: "cron", expression: schedule.expr!, timeZone: tz } as const;
+    let at = nextRun(timed, from - 1, next);
+    while (at !== null && at < to && out.length < limit) {
+      if (at !== skipAt) out.push(at);
+      if (out.length < limit) at = nextRun(timed, at);
     }
     return out;
   }
@@ -323,7 +354,7 @@ function scheduled(
         const earlier = partsIn(at - HOUR, tz);
         if (earlier.hour === hour && earlier.minute === minute && earlier.day === wall.day)
           at -= HOUR;
-        if (at >= from && at < to) {
+        if (at >= from && at < to && at !== skipAt) {
           if (limit === 1) return [at];
           times.add(at);
         }
@@ -356,17 +387,29 @@ export const ENGINE_RUN = {
   stopped: "Stopped",
 } as const;
 
+/** Why nothing ran, where the screen doesn't name the computer. */
+const MISSED_WORDS = {
+  asleep: "the computer was asleep",
+  closed: "Clawtrate was closed",
+} as const;
+
 /** "Succeeded · 2.6 s · 600 tokens", "Failed: …", and so on (automation.md section 6). */
 export function runOutcome(
   run: RoutineRun,
   engine = false,
   /** What it waits for before it begins, as a sentence says it (`awayWait`). */
   wait?: string,
+  /** Why nothing ran, for a missed one (`awayLine`). */
+  away?: string,
 ): { text: string; mark: "failed" | "stopped" | null } {
   // The engine's own sentence: it couldn't confirm how the run ended, so it isn't said to have failed.
   if (run.cutOff && run.error) return { text: run.error, mark: "stopped" };
   if (run.status === "error")
     return { text: `Failed: ${(run.error ?? "no reason given").split("\n")[0]}`, mark: "failed" };
+  if (run.skip === "missed") {
+    const why = away ?? (run.missed ? MISSED_WORDS[run.missed] : "the computer was away");
+    return { text: `Didn't run: ${why}`, mark: "stopped" };
+  }
   if (run.status === "skipped") {
     const why = run.error?.split("\n")[0];
     // The engine's own sentence, which goes on after the colon here.
