@@ -37,6 +37,7 @@ export {
   OWN_SETTINGS_FOLDERS,
   OWN_SETTINGS_REFUSAL,
   OWN_SETTINGS_RULE,
+  runsFrom,
   wordsRun,
   writtenByProgram,
 } from "./settings-files.ts";

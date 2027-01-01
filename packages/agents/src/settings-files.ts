@@ -166,6 +166,19 @@ export function* wordsRun(text: string): Generator<string> {
       if (word !== "") yield word;
 }
 
+/**
+ * Antigravity's hooks, in its own folders and their plugins: it runs a command they name from the
+ * folder of that `hooks.json` (antigravity.google/docs/hooks).
+ */
+const HOOKS_IN_OWN_FOLDER = /^[._]agents?\/(?:.*\/)?hooks\.json$/i;
+
+/**
+ * The folder, in the bot's, from which the program that loads the settings file at `path` runs
+ * what it names: that file's own folder for one that says so, the bot's folder ("") for the rest.
+ */
+export const runsFrom = (path: string): string =>
+  HOOKS_IN_OWN_FOLDER.test(path) ? path.slice(0, path.lastIndexOf("/")) : "";
+
 /** `path` read from `cwd`, kept as written (`..`, `.` and links are for `systemPath`). */
 export function fromFolder(cwd: string, path: string, home?: string): string {
   const at = atHome(path, home);
