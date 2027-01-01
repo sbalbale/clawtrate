@@ -396,6 +396,7 @@ vi.mock("electron", () => {
             "clawtrate:badge",
             "clawtrate:chat-on-screen",
             "clawtrate:computer-keys",
+            "clawtrate:window-menu",
             "clawtrate:copied-theme",
             "clawtrate:storage-written",
             "clawtrate:drafts-changed",

@@ -436,7 +436,7 @@ createRoot(document.getElementById("root")!).render(
             <App
               info={bridge.info}
               onUnreadCount={(count) => (bridge.badge = count)}
-              windowMenu={onWindows ? windowMenu : undefined}
+              windowMenu={ownRow ? windowMenu : undefined}
             />
           </DraftReturn.Provider>
         </SendAskOffered>

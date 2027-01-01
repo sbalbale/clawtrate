@@ -738,6 +738,8 @@ function createWindow(first?: { ready: Promise<void>; chats: boolean }): Browser
     followCaptionColors(win, initialRow!);
     followMenuKeys(win);
     followFullScreen(win);
+  }
+  if (process.platform === "win32") {
     // Asked while the window is still up, as its page holds what isn't saved. Without a question it
     // closes, and the quit that follows asks nothing.
     win.on("close", (event) => {
