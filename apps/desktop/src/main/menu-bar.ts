@@ -7,6 +7,7 @@
 import {
   endsWithEngine,
   noticeName,
+  RECORDING_DRAFT,
   openServiceWaits,
   waitsForPerson,
   type ClawtrateState,
@@ -16,6 +17,7 @@ import type { ComputerActivity } from "@clawtrate/engine";
 import type { EngineClient } from "@clawtrate/engine-client";
 import type { MachinesRuntime } from "../host/machines.ts";
 import type { ThisMac } from "../host/this-mac.ts";
+import type { PageEdits } from "../page-edits.ts";
 import { whereLost, type LostWords } from "./lost-words.ts";
 
 /** What a line of the menu does when chosen. */
@@ -65,6 +67,15 @@ export function quitQuestion(engine: NonNullable<Engine>): string | null {
 export const stoppedBotIds = ({ tasksByBot }: NonNullable<Engine>): string[] =>
   Object.keys(tasksByBot).filter((id) => tasksByBot[id]!.some(endsWithEngine));
 
+/** What a yes covers: on Windows each run that the engine's stop ends, elsewhere its bot. */
+const stoppedRuns = (engine: NonNullable<Engine>): string[] =>
+  process.platform === "win32"
+    ? Object.values(engine.tasksByBot)
+        .flat()
+        .filter(endsWithEngine)
+        .map((task) => `${task.botId} ${task.running?.turnId ?? task.key}`)
+    : stoppedBotIds(engine);
+
 /** `quitQuestion`, and its words where quitting also ends a request. */
 function stopQuestion(engine: NonNullable<Engine>, stops: string[]): string | null {
   const working = workingBotIds(engine).length;
@@ -105,37 +116,45 @@ const answers = (background: NonNullable<Background>) =>
 const hasBots = (background: Background): boolean =>
   !!background?.joined && (!answers(background) || background.client.state.bots.length > 0);
 
-const KEEP_WORKING = "Keep working";
-const QUITS = ["Quit and stop", "Quit anyway"];
+type Computers = Partial<
+  Pick<ClawtrateState, "botHomes" | "botHomeId" | "connection" | "engineUpdate">
+>;
 
 /**
- * A quit's question as its dialog shows it. Keep working comes first, where the app works on with
- * its window closed (a Mac).
+ * This app retries when the other computer reports busy bots. Until it answers, it can
+ * still ask us to wait. A wait the other computer took over survives this app closing.
  */
+export function waitingUpdates(state?: Computers | null) {
+  if (!state) return [];
+  const homes = state.botHomes?.filter((home) => !home.ended && !home.replaced) ?? [
+    {
+      id: state.botHomeId ?? state.connection?.gatewayId ?? "",
+      name: state.connection?.computer ?? "",
+      engineUpdate: state.engineUpdate,
+    },
+  ];
+  return homes.flatMap((home) => {
+    const update = home.engineUpdate;
+    if (
+      update?.phase !== "waiting" &&
+      !(update?.phase === "updating" && !update.waitsForBots && !update.stopsBots)
+    )
+      return [];
+    const name = noticeName(home.name) ?? "another computer";
+    const warning =
+      update.phase === "waiting"
+        ? `Quitting cancels the update waiting for ${name}.`
+        : `The update on ${name} isn't confirmed yet. If you quit, Clawtrate won't retry it.`;
+    return [{ id: home.id, warning }];
+  });
+}
+
+/** A quit's question as its dialog shows it: the default button first, and the quit next. */
 export type QuitDialog = { message: string; detail?: string; buttons: string[] };
 
 /**
- * Where each answer is among a quit's buttons, -1 for one it hasn't, and the one Return presses:
- * Keep working, else Cancel, so that Return never quits.
- */
-export function quitButtons({ buttons }: QuitDialog) {
-  const keep = buttons.indexOf(KEEP_WORKING);
-  const cancel = buttons.indexOf("Cancel");
-  return {
-    keep,
-    stop: buttons.findIndex((each) => QUITS.includes(each)),
-    cancel,
-    byDefault: keep < 0 ? cancel : keep,
-  };
-}
-
-/** Only on a Mac does the app work on with its window closed: elsewhere it offers no Keep working. */
-const offered = (platform: string, buttons: string[]): string[] =>
-  platform === "darwin" ? [KEEP_WORKING, ...buttons] : buttons;
-
-/**
- * `stops`: the own bots it says the quit stops. `keeps`: its sentence of who keeps working, or "".
- * `loses`: the words it says the quit loses, by their keys.
+ * `stops`: what it says the quit stops (`stoppedRuns`). `keeps`: its sentence of who keeps working,
+ * or "". `loses`: the words it says the quit loses, by their keys.
  */
 type QuitAsk = {
   dialog: QuitDialog;
@@ -143,7 +162,18 @@ type QuitAsk = {
   keeps: string;
   loses: string[];
   entries?: number;
+  edits?: PageEdits;
 };
+
+/** What was chosen; undefined where nothing had to be asked. */
+type QuitAnswer = "keep" | "stop" | "cancel" | undefined;
+
+export type { PageEdits };
+const none: PageEdits = { pages: 0, files: 0 };
+const moreEdits = (now = none, before = none) =>
+  now.pages > before.pages ||
+  now.files > before.files ||
+  now.marks?.some((mark) => !before.marks?.includes(mark)) === true;
 
 export function quitAsk(
   own: Engine,
@@ -151,30 +181,38 @@ export function quitAsk(
   update = false,
   lost: LostWords = new Map(),
   entries = 0,
-  platform = "darwin",
+  edits: PageEdits = none,
 ): QuitAsk | null {
-  const ask = botsAndWords(own, background, update, lost, platform);
-  if (!entries) return ask;
-  const count = entries === 1 ? "1 unsaved app entry" : `${entries} unsaved app entries`;
+  const ask = botsAndWords(own, background, update, lost);
+  const { pages, files } = edits;
+  if (!entries && !pages && !files) return ask;
+  const parts = [
+    entries && (entries === 1 ? "1 unsaved app entry" : `${entries} unsaved app entries`),
+    files && (files === 1 ? "1 unsent attachment" : `${files} unsent attachments`),
+    pages && (pages === 1 ? "changes on 1 page" : `changes on ${pages} pages`),
+  ].filter(Boolean);
+  const count =
+    parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
   if (!ask)
     return {
       dialog: {
         message: `Quit and lose ${count}?`,
-        buttons: offered(platform, ["Quit anyway", "Cancel"]),
+        buttons: entries ? ["Keep working", "Quit anyway", "Cancel"] : ["Cancel", "Quit anyway"],
       },
       stops: [],
       keeps: "",
       loses: [],
       entries,
+      edits,
     };
   const loss = `Quitting now will lose ${count}.`;
   ask.dialog.detail = [ask.dialog.detail, loss].filter(Boolean).join(" ");
-  return { ...ask, entries };
+  return { ...ask, entries, edits };
 }
 
 /**
- * What a quit asks: only about the app's own bots it stops, every time, and about words that it
- * loses, as they couldn't be kept (#6988). With background bots it adds to the first what becomes
+ * What a quit asks: about the app's own bots it stops, the words it loses (#6988) and a waiting
+ * recording (#7096). With background bots it adds to the first what becomes
  * of them. A restart for an update (`update`) comes back by itself, so it doesn't.
  */
 function botsAndWords(
@@ -182,23 +220,35 @@ function botsAndWords(
   background: Background,
   update: boolean,
   lost: LostWords,
-  platform: string,
 ): QuitAsk | null {
-  const stops = own ? stoppedBotIds(own) : [];
-  const loses = [...lost.keys()];
-  const message = own && stopQuestion(own, stops);
+  const stops = own ? stoppedRuns(own) : [];
+  // Restart has already asked about the recording in its own confirmation.
+  const words = new Map(lost);
+  const key = [...words.keys()].find((each) => each.startsWith(RECORDING_DRAFT));
+  if (key) words.delete(key);
+  const recording = !update && key ? lost.get(key) : undefined;
+  const loses = [...(update ? words : lost).keys()];
+  const message = own && stopQuestion(own, stoppedBotIds(own));
+  const alsoRecording = recording ? `${recording} Quitting discards it.` : "";
   if (!message) {
     if (loses.length === 0) return null;
+    const detail = words.size ? [whereLost(words), alsoRecording].filter(Boolean).join(" ") : "";
     const dialog = {
-      message: "Some of your words can't be kept. Quit and lose them?",
-      detail: whereLost(lost),
+      message: words.size
+        ? "Some of your words can't be kept. Quit and lose them?"
+        : `${recording} Quit and lose it?`,
+      ...(detail && { detail }),
       buttons: ["Cancel", "Quit anyway"],
     };
     return { dialog, stops, keeps: "", loses };
   }
-  const also =
-    loses.length > 0 ? `You'd also lose words that can't be kept. ${whereLost(lost)}` : "";
-  const buttons = offered(platform, ["Quit and stop", "Cancel"]);
+  const also = [
+    words.size ? `You'd also lose words that can't be kept. ${whereLost(words)}` : "",
+    alsoRecording,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const buttons = ["Keep working", "Quit and stop", "Cancel"];
   if (update || !background || !hasBots(background))
     return { dialog: { message, ...(also && { detail: also }), buttons }, stops, keeps: "", loses };
   const keeps = answers(background)
@@ -216,9 +266,9 @@ function botsAndWords(
 export async function caughtUp(
   clients: Pick<EngineClient, "readNow" | "store">[],
   ms = 1_000,
-): Promise<void> {
+): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)));
+  const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), ms)));
   const over = new AbortController();
   // No read goes on a connection that is closing. It still says connected a moment longer.
   const left = ({ store }: Pick<EngineClient, "store">) =>
@@ -229,27 +279,40 @@ export async function caughtUp(
       over.signal.addEventListener("abort", store.subscribe(check));
       check();
     });
-  const read = clients.map((client) => client.readNow("devices.list", {}) ?? left(client));
-  await Promise.race([Promise.allSettled(read), late]);
+  const read = clients.map(
+    (client) =>
+      client.readNow("devices.list", {})?.then(
+        () => true,
+        () => false,
+      ) ?? left(client).then(() => false),
+  );
+  const current = await Promise.race([
+    Promise.all(read).then((results) => results.every(Boolean)),
+    late,
+  ]);
   clearTimeout(timer);
   over.abort();
+  return current;
 }
 
 /**
- * Asks before a quit that stops a bot's run. A question on the window is answered later, and the
- * chat behind it goes on (#6308): the quit is held meanwhile. One that holds the process is answered
- * at once, with nothing changed here while it was up. After the first kind, and with background
- * bots, Quit is held until what was asked is known to be so still (`caughtUp`). It asks again when
+ * The chat goes on behind a question on the window (#6308). With no window the question holds
+ * this process, but the engine can still start work. After either kind, an ordinary Quit waits
+ * for the engine's news (`caughtUp`) before acting on a yes. It asks again when
  * the quit would stop a bot it didn't name, or when the ones it said keep working may not, or when
  * it would lose words it didn't say. A quit asked for meanwhile is the same one.
  */
 export function quitAsker(app: {
-  /** Where the app runs, as `quitAsk` takes it: a Mac unless said. */
-  platform?: string;
-  now(): { own: Engine; background: Background; lost?: LostWords; entries?: number };
-  /** Answers with the place of the button pressed among the dialog's. */
+  now(): {
+    own: Engine;
+    background: Background;
+    lost?: LostWords;
+    entries?: number;
+    edits?: PageEdits;
+    computers?: Computers | null;
+  };
   show(dialog: QuitDialog, update: boolean): number | Promise<number>;
-  caughtUp(): Promise<void>;
+  caughtUp(): Promise<unknown>;
   /** The held quit goes ahead: it asks here once more, and is told `stop`. */
   quit(): void;
   /** Asked again, the person stayed. */
@@ -257,19 +320,17 @@ export function quitAsker(app: {
 }) {
   let asking = false;
   let agreed = false;
-  const named = ({ dialog }: QuitAsk, answer: number): "keep" | "stop" | "cancel" => {
-    const { keep, stop } = quitButtons(dialog);
-    return answer === keep ? "keep" : answer === stop ? "stop" : "cancel";
-  };
+  const named = ({ dialog }: QuitAsk, answer: number): "keep" | "stop" | "cancel" =>
+    answer === 1 ? "stop" : dialog.buttons[answer] === "Keep working" ? "keep" : "cancel";
   const hold = async (said: QuitAsk, shown: number | Promise<number>) => {
     let answer = named(said, await shown);
     while (answer === "stop") {
       await app.caughtUp();
-      const { own, background, lost, entries } = app.now();
-      const next = quitAsk(own, background, false, lost, entries, app.platform);
+      const next = current(false);
       if (
         next === null ||
-        ((next.entries ?? 0) <= (said.entries ?? 0) &&
+        (!moreEdits(next.edits, said.edits) &&
+          (next.entries ?? 0) <= (said.entries ?? 0) &&
           next.stops.every((id) => said.stops.includes(id)) &&
           next.loses.every((key) => said.loses.includes(key)) &&
           (said.keeps === "" || next.stops.length === 0 || next.keeps === said.keeps))
@@ -283,27 +344,115 @@ export function quitAsker(app: {
     agreed = true;
     app.quit();
   };
-  const asker = (update = false): "keep" | "stop" | "cancel" | undefined => {
+  const current = (update: boolean | "move", added?: PageEdits): QuitAsk | null => {
+    const { own, background, lost, entries, edits, computers } = app.now();
+    // Restart and Move already asked in the window. Only new work needs another answer.
+    // Move asks about a waiting recording here. Restart already named it in the window.
+    const ask = quitAsk(
+      own,
+      update === "move" ? null : background,
+      update === true,
+      lost,
+      entries,
+      update ? added : edits,
+    );
+    const updates = waitingUpdates(computers);
+    if (!updates.length) return ask;
+    const loses = updates.map(({ id }) => `update ${id}`);
+    const warning = updates.map(({ warning }) => warning).join(" ");
+    if (!ask)
+      return {
+        dialog: { message: `${warning} Quit anyway?`, buttons: ["Cancel", "Quit anyway"] },
+        stops: [],
+        keeps: "",
+        loses,
+      };
+    ask.loses.push(...loses);
+    ask.dialog.detail = [ask.dialog.detail, warning].filter(Boolean).join(" ");
+    return ask;
+  };
+  const choose = (
+    update: boolean | "move" = false,
+    added?: PageEdits,
+  ): QuitAnswer | Promise<QuitAnswer> => {
     if (agreed) return "stop";
     if (asking) return "cancel";
-    const { own, background, lost, entries } = app.now();
-    const ask = quitAsk(own, background, update, lost, entries, app.platform);
+    const ask = current(update, added);
     if (ask === null) return undefined;
     asking = true;
-    const shown = app.show(ask.dialog, update);
+    const shown = app.show(ask.dialog, Boolean(update));
+    // On Windows a restart's question doesn't hold this process either. The restart waits for it.
+    if (update && typeof shown !== "number")
+      return shown
+        .then(
+          (answer) => named(ask, answer),
+          () => "cancel" as const,
+        )
+        .finally(() => (asking = false));
     if (
       typeof shown !== "number" ||
       // A restart for an update goes on by itself: held, it would be a plain quit.
-      (!update && named(ask, shown) === "stop" && ask.dialog.detail !== undefined)
+      (!update && named(ask, shown) === "stop")
     ) {
-      void hold(ask, shown);
+      // A question that fails is Cancel, and the next quit asks again.
+      hold(ask, shown).catch(() => {
+        asking = false;
+        app.stayed("cancel");
+      });
       return "cancel";
     }
     asking = false;
     return named(ask, shown);
   };
-  /** Whether a question it asked still stands. */
-  return Object.assign(asker, { asking: () => asking });
+  // An app's unsaved entries have only a count: one more than the question said is a new loss.
+  const losses = (update: true | "move" = true) => {
+    const ask = current(update);
+    const entries = Array.from({ length: ask?.entries ?? 0 }, (_, at) => `app entry ${at + 1}`);
+    return [...(ask?.loses ?? []), ...entries];
+  };
+  return Object.assign(choose, { losses });
+}
+
+/**
+ * The engine's pause can lapse while the question is open. Ask again at handoff only
+ * for new work or draft keys the last question did not cover.
+ */
+export function restartQuestion(
+  own: () => Engine,
+  ask: (edits?: PageEdits) => QuitAnswer | Promise<QuitAnswer>,
+  losses: () => readonly string[] = () => [],
+  edits: () => PageEdits = () => none,
+) {
+  let confirmed = edits();
+  let named: string[] | undefined;
+  let covered: readonly string[] = [];
+  return (beforeAsk?: () => void) => {
+    const engine = own();
+    const stops = engine ? stoppedRuns(engine) : [];
+    const loses = losses();
+    const now = edits();
+    const added = moreEdits(now, confirmed);
+    if (
+      named &&
+      !added &&
+      stops.every((id) => named?.includes(id)) &&
+      loses.every((key) => covered.includes(key))
+    )
+      return;
+    const answered = (choice: QuitAnswer) => {
+      if (choice === "keep" || choice === "cancel") return choice;
+      // The first answer gets a second look at handoff. Every later yes needs a fresh pause too.
+      const renew = named !== undefined && choice === "stop";
+      named = stops;
+      covered = loses;
+      confirmed = now;
+      return renew ? ("again" as const) : undefined;
+    };
+    // A move to Applications takes its progress window down before a question appears.
+    if (stops.length || loses.length || added) beforeAsk?.();
+    const choice = ask(added ? now : undefined);
+    return choice instanceof Promise ? choice.then(answered) : answered(choice);
+  };
 }
 
 /** The menu's last line: what a quit does. */

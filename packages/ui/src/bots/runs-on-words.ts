@@ -21,6 +21,7 @@ import {
   type NamePlace,
 } from "@clawtrate/engine/subscription-name";
 import { clockTime, daysAgo, fullDate } from "../format.ts";
+import { hasReset, percentLeft, tooOld } from "../usage/limit-reading.ts";
 import {
   canAnswer,
   cantAskLine,
@@ -28,13 +29,16 @@ import {
   NOT_SET_UP,
   ownSignedOut,
   PLAN_SERVICES,
+  planUsedUp,
   PROVIDER_ROW_WORDS as R,
   stateWord,
   uncheckedLine,
+  notThere,
 } from "./words.ts";
 
 export const RUNS_ON_WORDS = {
   row: "Runs on",
+  needsPaidPlan: "Needs a paid plan",
   sheetTitle: (bot: string) => `${bot} runs on`,
   /**
    * `kept`: what waits runs as it was sent (`waitsAsSent`). Unless it does, nothing is said of it.
@@ -49,8 +53,8 @@ export const RUNS_ON_WORDS = {
   retryHere: (name: string) =>
     `Clawtrate resends your unanswered message once on ${name}. The conversation so far goes along.`,
   /** Before a switch, in a chat with something said in it. */
-  nextHere: (name: string) =>
-    `Your next message in this chat uses ${name}. The conversation so far goes along.`,
+  nextHere: (name: string, context?: "offer") =>
+    `${context === "offer" ? "If you move, your" : "Your"} next message in this chat uses ${name}. The conversation so far goes along.`,
   /** Before a move, with `chats` whose message waits for the reset: it ends each of those tries. */
   endsTries: (chats: number, other: boolean) =>
     chats === 1
@@ -73,6 +77,9 @@ export const RUNS_ON_WORDS = {
   },
   /** Under a program that picks its own model, which that is now. */
   itsModel: (model: string) => `Model: ${model}`,
+  /** Before a move to a subscription that doesn't list the bot's model, where none is asked for. */
+  modelInstead: (subscription: string, model: string, bot: string, instead: string) =>
+    `${subscription} doesn't list ${model}, so ${bot} will use ${instead} there.`,
   /** Under a model to move with that the other subscription doesn't list. */
   modelGone: (agent: string) => `${agent} no longer lists this model. Choose another model.`,
   modelAsk: (agent: string) =>
@@ -124,6 +131,7 @@ export const RUNS_ON_WORDS = {
   usedUp: (subscription: string, until: string) => `${subscription} is used up until ${until}.`,
   /** "Claude Code is used up for now.": the agent gave no time it resets. */
   usedUpForNow: (subscription: string) => `${subscription} is used up for now.`,
+  modelLimit: (model: string) => `The weekly limit for ${model} was reached.`,
   /** The same for an agent's own free models: "OpenCode's free models are used up until 7:00 PM." */
   freeUsedUp: (agent: string, until: string) =>
     `${agent}'s free models are used up until ${until}.`,
@@ -361,13 +369,14 @@ export function nextHereLine(
   { transcripts, connection }: Pick<ClawtrateState, "transcripts" | "connection">,
   chat: string | undefined,
   name: string,
+  context?: "offer",
 ): string | null {
   const said = chat === undefined ? undefined : transcripts[chat];
   if (!said?.items.length) return null;
   const joins =
     connection.waitsAsSent !== true &&
     said.runs.some(({ state }) => ["running", "waiting", "stopping"].includes(state));
-  return joins ? null : RUNS_ON_WORDS.nextHere(name);
+  return joins ? null : RUNS_ON_WORDS.nextHere(name, context);
 }
 
 /**
@@ -440,12 +449,13 @@ export function movesTo(
 
 /**
  * The subscription a run ran on, as the record kept it when the run began: never the bot's
- * current one. Undefined when the run doesn't name one, or that one is gone.
+ * current one. Another computer's default can have the same id as an account here.
  */
 export const ranOn = (
-  run: { error: { subscription?: string } | null },
+  run: { failedOn?: string; error: { subscription?: string; worksOn?: string } | null },
   accounts: readonly GatewayAccount[],
 ): GatewayAccount | undefined => {
+  if (run.failedOn !== undefined || run.error?.worksOn !== undefined) return undefined;
   const named = run.error?.subscription;
   return named === undefined ? undefined : accounts.find((each) => each.subscription === named);
 };
@@ -460,15 +470,40 @@ export const ranOn = (
  */
 export function usedUpOf(
   run: {
-    error: { kind: string | null; resetsAt?: number; free?: true; subscription?: string } | null;
+    failedOn?: string;
+    error: {
+      kind: string | null;
+      resetsAt?: number;
+      free?: true;
+      subscription?: string;
+      choice?: string;
+      worksOn?: string;
+    } | null;
   },
   accounts: readonly GatewayAccount[],
   now: number,
-): { account: GatewayAccount; until: number | null; free?: true } | null {
+  options?: { modelLimits: true },
+): {
+  account: GatewayAccount;
+  until: number | null;
+  free?: true;
+  model?: "Opus" | "Sonnet";
+} | null {
   if (run.error?.kind !== "usage-limit") return null;
   const account = ranOn(run, accounts);
   const free = run.error.free === true;
   if (account === undefined) return null;
+  const { choice, resetsAt } = run.error;
+  const model =
+    choice === "seven_day_opus" ? "Opus" : choice === "seven_day_sonnet" ? "Sonnet" : undefined;
+  if (
+    options?.modelLimits &&
+    account.provider === "claude" &&
+    model &&
+    resetsAt !== undefined &&
+    resetsAt > now
+  )
+    return { account, until: resetsAt, model };
   if (account.out === undefined && !(free && run.error.resetsAt !== undefined)) return null;
   // Its mark's own reset passed, though the record held here hasn't been read since: not used up.
   if (account.out && account.out.until !== null && account.out.until <= now) return null;
@@ -486,15 +521,13 @@ export const onOtherProvider = (model: string | null | undefined): boolean =>
 
 /**
  * Whether nothing known keeps a run from starting on `account`: not used up (out with no reset
- * time, or one still after `now`), not signed out and no moved folder. An added one is signed out
+ * time, or one still after `now`, or a limit of its plan last read as full), not signed out and no moved folder. An added one is signed out
  * when its own look confirms it, or found its program missing.
  */
 export function canStartOn(account: GatewayAccount, now: number): boolean {
-  const usedUp =
-    account.out !== undefined && (account.out.until === null || account.out.until > now);
   return (
     !account.namesNoPaidPlan &&
-    !usedUp &&
+    !planUsedUp(account, now) &&
     !signedOut(account) &&
     !ownSignedOut(account) &&
     !account.homeChanged
@@ -556,12 +589,13 @@ export function tightest(
   now: number,
 ): { left: number; resetAt: number | null } | null {
   const windows = (limits?.find((each) => each.account === account.id)?.windows ?? []).filter(
-    (window) => window.resetAt === null || window.resetAt > now,
+    (window) => !hasReset(window, now),
   );
-  if (windows.length === 0) return null;
+  // As in Usage, a single old reading prevents a comparison across the plan's live windows.
+  if (windows.length === 0 || windows.some((window) => tooOld(window, now))) return null;
   const most = windows.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a));
   return {
-    left: Math.max(0, Math.min(100, Math.round(100 - most.usedPercent))),
+    left: percentLeft(most.usedPercent),
     resetAt: most.resetAt,
   };
 }
@@ -684,6 +718,7 @@ export function providerRowState(
     ),
     usual: true,
   });
+  const available = () => (account.namesNoPaidPlan ? warn(RUNS_ON_WORDS.needsPaidPlan) : normal());
   if (isAgentsOwn(account)) {
     const signIn = account.status ?? undefined;
     // Its agent's program couldn't be looked at: nothing is known of it but that, with Check again.
@@ -700,7 +735,7 @@ export function providerRowState(
                 ? warn(usedUp)
                 : account.freeModels === "offered" && bots === 0
                   ? plain(NOT_SET_UP)
-                  : normal();
+                  : available();
     return { ...said, signIn };
   }
   const own = account.ownSignIn;
@@ -717,14 +752,14 @@ export function providerRowState(
         : own === "not-signed-in"
           ? warn(bots > 0 ? `${R.signedOut} · ${botsWord(bots)}` : R.signedOut)
           : own === "not-found" || (own === undefined && account.status === "not-found")
-            ? warn(`Not on ${computer}`)
+            ? warn(notThere(account, computer))
             : usedUp !== null
               ? warn(usedUp)
               : own === "unknown"
                 ? plain(R.unknown)
                 : own === "unchecked"
                   ? plain(R.notCheckedYet)
-                  : normal();
+                  : available();
   return { ...said, signIn };
 }
 

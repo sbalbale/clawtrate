@@ -237,7 +237,98 @@ describe("reach", () => {
     expect(await reach(fakeTransport(failing(denied)), "box")).toEqual({ state: "sign-in-failed" });
   });
 
-  describe("a refused sign-in on Windows", () => {
+  describe("Add a computer after SSH refused a key", () => {
+    const first = "SHA256:" + "A".repeat(43);
+    const second = "SHA256:" + "B".repeat(43);
+    const identity = {
+      line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+      file: "studio.pub",
+    };
+    const add = async (
+      methods: string,
+      offers: string[],
+      end = "",
+      who = "sam@studio.example.com",
+    ) => {
+      const stderr = [
+        "debug1: Next authentication method: publickey",
+        ...offers.map(
+          (fingerprint) => "debug1: Offering public key: example ED25519 " + fingerprint,
+        ),
+        "debug1: No more authentication methods to try.",
+        who + ": Permission denied (" + methods + ").",
+        end,
+      ].join("\r\n");
+      const transport = fakeTransport({ ...ALL_GOOD, triedKeys: { code: 255, stderr } });
+      const requests: { fingerprint: string; agent: boolean | undefined }[] = [];
+      transport.publicIdentity = async (settings, fingerprint, _call, agent) => {
+        expect(settings).toBe(RESOLVED);
+        requests.push({ fingerprint, agent });
+        return identity;
+      };
+      const result = await reach(transport, "studio", { forAdd: true });
+      expect(transport.calls.map((call) => call.method)).toEqual(["resolve", "triedKeys", "known"]);
+      return { result, requests };
+    };
+
+    it("#8738: a computer taking only keys gets the first of several offers on the original attempt", async () => {
+      expect(await add("publickey", [first + " explicit agent", second])).toEqual({
+        result: { state: "sign-in-failed", why: "keys-only", user: "sam", identity },
+        requests: [{ fingerprint: first, agent: true }],
+      });
+    });
+
+    it("#8738: another accepted method keeps the ordinary retry without looking up a key", async () => {
+      for (const methods of ["publickey,password", "keyboard-interactive,publickey"])
+        expect(await add(methods, [first])).toEqual({
+          result: { state: "sign-in-failed", why: "other-methods" },
+          requests: [],
+        });
+    });
+
+    it("#8738: no offered key leaves Add with a code and no public line", async () => {
+      expect(await add("publickey", [])).toEqual({
+        result: { state: "sign-in-failed", why: "keys-only", identity: "none" },
+        requests: [],
+      });
+    });
+
+    it("#8738: an unverified first offer never substitutes a later key", async () => {
+      expect(await add("publickey", ["unreadable", second])).toEqual({
+        result: { state: "sign-in-failed", why: "keys-only", identity: "unavailable" },
+        requests: [],
+      });
+    });
+
+    it("#8738: Add keeps a locked key's advice without a second sign-in", async () => {
+      const transport = fakeTransport({
+        ...ALL_GOOD,
+        triedKeys: {
+          code: 255,
+          stderr: [
+            "debug1: Server accepts key: example",
+            "debug1: No more authentication methods to try.",
+            "sam@studio.example.com: Permission denied (publickey).",
+          ].join("\n"),
+        },
+      });
+      expect(await reach(transport, "studio", { forAdd: true })).toEqual({
+        state: "sign-in-failed",
+        why: "passphrase",
+      });
+      expect(methods(transport)).toEqual(["resolve", "triedKeys", "known"]);
+    });
+
+    it("#8738: a banner or a jump host's refusal cannot choose a key", async () => {
+      for (const reply of [
+        await add("publickey", [first], "Connection closed"),
+        await add("publickey", [first], "", "sam@gate"),
+      ])
+        expect(reply).toEqual({ result: { state: "sign-in-failed" }, requests: [] });
+    });
+  });
+
+  describe("a refused sign-in on a Mac or Windows", () => {
     const DENIED = "sam@box: Permission denied (publickey).\r\n";
     const KEY = "C:\\\\Users\\\\sam/.ssh/id_ed25519";
     const OFFERED = `debug1: Offering public key: ${KEY} ED25519 SHA256:abc`;
@@ -269,6 +360,34 @@ describe("reach", () => {
       );
       // OpenSSH 8.1, which Windows 10 may have, says less.
       expect(await asked(tried(OFFERED, ACCEPTED, OFFERED, GOES_ON, DONE))).toEqual(locked);
+    });
+
+    it("#7863: says a key needs its passphrase after a Mac's ssh looked for it in the keychain", async () => {
+      // Its query is one message over several lines, as `ssh` writes it: only its end has a `\r`.
+      const file = "/keys/id_ed25519";
+      const query = [
+        "debug3: Search for item with query: {",
+        `    acct = "${file}";`,
+        '    agrp = "com.apple.ssh.passphrases";',
+        "    class = genp;",
+        `    labl = "SSH: ${file}";`,
+        "    nleg = 1;",
+        '    "r_Data" = 1;',
+        "    svce = OpenSSH;",
+        '    "u_AuthUI" = "u_AuthUIF";',
+        "}",
+      ].join("\n");
+      const none = "debug2: Passphrase not found in the keychain.";
+      const looked = (...then: string[]) =>
+        asked(tried(OFFERED, ACCEPTED, ...SIGNING, query, ...then));
+      expect(await looked(none, ...NEXT, DONE)).toEqual({
+        state: "sign-in-failed",
+        why: "passphrase",
+      });
+      // It had the passphrase, and the computer refused the signature.
+      expect(await looked("debug2: using passphrase from keychain", GOES_ON, DONE)).toEqual({
+        state: "sign-in-failed",
+      });
     });
 
     it("#5657: claims nothing of a key when ssh can't tell, or says something else became of it", async () => {
@@ -308,6 +427,22 @@ describe("reach", () => {
         ["one out of time", { ...tried(OFFERED, ACCEPTED, DONE), code: null, timedOut: true }],
       ] as const)
         expect(await asked(answer), what).toEqual({ state: "sign-in-failed" });
+    });
+
+    it("#7863: doesn't ask for a touch or an agent's yes again after one that didn't come", async () => {
+      for (const why of [
+        ' for ED25519 "/keys/id_ed25519" from agent: agent refused operation',
+        ' for ED25519-SK "/keys/id_ed25519_sk": device not found',
+        // OpenSSH 8.1, which Windows 10 may have.
+        ": agent refused operation",
+      ]) {
+        const declined = fakeTransport({
+          ...failing(`sign_and_send_pubkey: signing failed${why}\r\n${DENIED}`),
+          triedKeys: tried(OFFERED, ACCEPTED, ...SIGNING, ...NEXT, DONE),
+        });
+        expect(await reach(declined, "box"), why).toEqual({ state: "sign-in-failed" });
+        expect(methods(declined), why).toEqual(["resolve", "run", "known"]);
+      }
     });
 
     it("#5657: asks about the keys only after a refused sign-in", async () => {

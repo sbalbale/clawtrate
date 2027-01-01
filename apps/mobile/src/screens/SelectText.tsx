@@ -8,11 +8,13 @@
 // else (#3224). The sheet keeps the selection and the comment while the chat stays (a Duo fold).
 
 import { taskLinkMarkdown, type Task } from "@clawtrate/core";
+import { placeOfWord, wordsToCopy } from "../../../../packages/ui/src/words-to-copy.ts";
 import { CUT_WORDS } from "../../../../packages/ui/src/message-words.ts";
 import * as Clipboard from "expo-clipboard";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MAX_QUOTE_CHARS } from "@clawtrate/core";
 import { AccessibilityInfo, Modal, ScrollView, TextInput, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { passageAt, QUOTE_WORDS, type Passage } from "../reply-quotes.ts";
 import { ClockRow, ScreenFrame, ScreenScrollHeader } from "../components/ScreenFrame.tsx";
 import { useSheetAnimation } from "../components/motion.ts";
@@ -97,10 +99,15 @@ export function SelectText({
   // holds it, by Done or with the chat (#5864). Add to draft and Send end it.
   const unsent = useRef<(() => void) | null>(null);
   useEffect(() => () => unsent.current?.(), []);
+  // As Copy gives it: a link that opens only in Clawtrate is its words alone.
+  const shown = useMemo(() => result && wordsToCopy(result.text), [result]);
   // Only a whole reply's words can be checked against the engine's.
   const passage =
     quote && result && result.failure === undefined && selection
-      ? passageAt(result.text, selection)
+      ? passageAt(result.text, {
+          start: placeOfWord(result.text, selection.start),
+          end: placeOfWord(result.text, selection.end),
+        })
       : null;
   // Write access lost while the sheet is open: Select Text again, until it is back.
   if (quoting && quote)
@@ -128,9 +135,8 @@ export function SelectText({
               <CloseIcon color={c.text} />
             </RoundButton>
           </ClockRow>
-          {/* The comment and buttons sit under the passage, at the sheet's top, where the
-              keyboard never covers them. */}
-          <ScrollView
+          <KeyboardAwareScrollView
+            bottomOffset={S["space-3"]}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{
               paddingHorizontal: S["space-4"],
@@ -228,14 +234,14 @@ export function SelectText({
                 )}
               </View>
             </ClockRow>
-          </ScrollView>
+          </KeyboardAwareScrollView>
         </ScreenFrame>
       </Modal>
     );
-  const field = result && (
+  const field = shown !== null && (
     <TextInput
       testID="select-text-field"
-      value={result.text}
+      value={shown}
       editable={false}
       multiline
       scrollEnabled={whole}
@@ -334,7 +340,7 @@ export function SelectText({
             {addNote}
           </Txt>
         )}
-        {result && (
+        {result && shown !== null && (
           <View
             style={{
               flexDirection: "row",
@@ -351,7 +357,7 @@ export function SelectText({
                 style={{ minHeight: TOUCH.taskRow }}
                 onPress={() => {
                   if (canUse?.() === false) return;
-                  const refused = onAddToChat(selectedText(result.text, selection));
+                  const refused = onAddToChat(selectedText(shown, selection));
                   if (refused === null) return onClose();
                   setAddNote(refused);
                   AccessibilityInfo.announceForAccessibilityWithOptions(refused, { queue: true });
@@ -376,7 +382,7 @@ export function SelectText({
               onPress={() => {
                 if (canUse?.() === false) return;
                 void copyAndSay(
-                  selectedText(result.text, selection),
+                  selectedText(shown, selection),
                   result.failure === undefined ? W.copied : W.copiedShown,
                 );
               }}

@@ -51,7 +51,9 @@ docker run --rm --cap-add SYS_ADMIN -v "$PWD/apps/desktop/dist:/debs:ro" \
   /checks/container-check.sh /debs/clawtrate_<version>_amd64.deb --start
 ```
 
-It installs the package with `apt-get`, checks what it installed and that every library is found, installs it again as an upgrade does, starts the app on Xvfb as a user who is not root with a home of its own (`--start`), checks that its window opens and every page runs in Chromium's sandbox, opens `clawtrate:` links with `xdg-open` through the menu entry (`link-check.sh`), purges the package and checks that nothing is left. `--start` needs `--cap-add SYS_ADMIN`: in a container Chromium can make its user namespaces only with it. Without `--start` it needs nothing extra.
+It installs the package with `apt-get`, checks what it installed and that every library is found, installs it again with `--reinstall`, starts the app on Xvfb as a user who is not root with a home of its own (`--start`), checks that its window opens and every page runs in Chromium's sandbox, opens `clawtrate:` links with `xdg-open` through the menu entry (`link-check.sh`), purges the package and checks that nothing is left. `--start` needs `--cap-add SYS_ADMIN`: in a container Chromium can make its user namespaces only with it. Without `--start` it needs nothing extra.
+
+A reinstall runs dpkg's upgrade scripts but changes no file. To check a real upgrade, build a second package with a higher version and give the earlier one with `--from /debs/clawtrate_<earlier version>_amd64.deb`. The check then installs that one first, upgrades to the later one, and checks with `upgraded-check.sh` that the later version is installed and that nothing only the earlier version had is left. CI runs only the reinstall, since it builds one version.
 
 `link-check.sh` opens a chat link with Clawtrate closed and checks that the menu entry started the app with the whole link after `--`. Then it starts the app with a DevTools port, opens a second chat link, and checks that the second copy ended and the open window's page got that link's values. Each link's words are new for each run. A chat link fills a draft and sends nothing.
 

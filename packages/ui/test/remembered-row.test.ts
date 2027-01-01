@@ -2,7 +2,12 @@
 // in-process engine whose bot saves with its own `remember` tool. The row is of the one entry its
 // call saved, whatever that entry or another reads now. Every name and text is invented.
 import type { ScriptStep } from "@clawtrate/agents";
-import type { BridgeCommand, ClawtrateBridge, MemoryEntry } from "@clawtrate/core";
+import {
+  initialState,
+  type BridgeCommand,
+  type ClawtrateBridge,
+  type MemoryEntry,
+} from "@clawtrate/core";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
@@ -12,6 +17,7 @@ import { ActionEnvContext, ChangeLines, type ActionEnv } from "../src/actions/Ac
 import { setBotSettingsOpener } from "../src/bots/settings-request.ts";
 import { BridgeProvider, useClawtrateState } from "../src/bridge.tsx";
 import { EngineMemory } from "../src/memory/EngineMemory.tsx";
+import { MemoryReceipts } from "../src/memory/MemoryReceipt.tsx";
 import {
   act,
   bridgeFor,
@@ -54,6 +60,72 @@ function Panel({ botId, asked }: { botId: string; asked: string | null }) {
     asked,
   });
 }
+
+it("#7497: Memory looks up chat names once and draws only the notes on screen", async () => {
+  let names = 0;
+  const tasks = Array.from({ length: 200 }, (_, i) => ({
+    get key() {
+      names++;
+      return String(i);
+    },
+    title: `Chat ${i}`,
+  }));
+  let state = {
+    ...initialState,
+    connection: {
+      ...initialState.connection,
+      status: "connected",
+      engine: true,
+      gatewayId: "garden",
+    },
+    bots: [{ id: "ada", name: "Ada" }],
+    tasksByBot: { ada: tasks },
+  };
+  const drawn = new Set<number>();
+  const items = tasks.map((_, i) => ({
+    id: String(i),
+    text: `Note ${i}.`,
+    scope: "bot",
+    updatedAt: 1,
+    get source() {
+      drawn.add(i);
+      return { by: "bot", botId: "ada", taskId: String(199 - i) };
+    },
+  }));
+  const bridge = {
+    getState: () => state,
+    subscribe: () => () => {},
+    invoke: async ({ type }: BridgeCommand) =>
+      type === "listMemoryItems" ? { items, unread: [] } : { files: [] },
+  } as unknown as ClawtrateBridge;
+  const page = () =>
+    createElement(BridgeProvider, {
+      bridge,
+      children: createElement(Panel, { botId: "ada", asked: null }),
+    });
+  let tree!: Renderer;
+  await act(async () => {
+    tree = create(page());
+  });
+  expect(words(tree.root)).toContain("Ada in Chat 199");
+  expect(names).toBeLessThanOrEqual(2 * tasks.length);
+  expect(drawn.size).toBe(10);
+  names = 0;
+  await act(async () => tree.update(page()));
+  expect(names).toBe(0);
+  state = {
+    ...state,
+    tasksByBot: { ada: [...tasks.slice(0, -1), { key: "199", title: "Garden" }] },
+  };
+  await act(async () => tree.update(page()));
+  expect(words(tree.root)).toContain("Ada in Garden");
+  const [more] = tree.root.findAll(
+    (node) => node.type === "button" && words(node) === "Show all 200",
+  );
+  await act(async () => (more!.props.onClick as () => void)());
+  expect(drawn.size).toBe(200);
+  expect(words(tree.root)).toContain("Note 199.");
+});
 
 /** An engine whose bot made `calls` in one turn, its files holding `own` and the profile `yours`. */
 async function setUp(calls: ScriptStep[], { own = "", yours = "" } = {}) {
@@ -120,6 +192,7 @@ async function setUp(calls: ScriptStep[], { own = "", yours = "" } = {}) {
         ActionEnvContext.Provider,
         { value: env },
         createElement(ChangeLines, { run }),
+        createElement(MemoryReceipts, { run }),
       );
       const page = panel ? createElement(Panel, { botId, asked }) : null;
       const children = createElement("main", null, rows, page);
@@ -167,6 +240,11 @@ async function setUp(calls: ScriptStep[], { own = "", yours = "" } = {}) {
     const editor = () => page().findAll((node) => node.type === "textarea")[0];
     return {
       row,
+      receipt: (state: string) =>
+        shown(
+          () =>
+            tree.root.findAllByProps({ "data-testid": "memory-receipt", "data-state": state })[0],
+        ),
       rows: () => lines().length,
       /** What the Memory page's open editor holds. */
       editing: async () => (await shown(editor)).props.value,
@@ -237,6 +315,32 @@ async function setUp(calls: ScriptStep[], { own = "", yours = "" } = {}) {
   };
 }
 const isText = (node: Instance) => node.type === "p";
+
+it("#7493: editing a bot's correction in Memory takes Undo off the open chat receipt", async () => {
+  const input = { scope: "bot", item: AMBER, text: BLUE };
+  const e = await setUp([{ type: "tool", id: "replace", tool: "replace_memory", input }], {
+    own: `- ${AMBER}\n`,
+  });
+  const { entryId } = await e.entry(BLUE);
+  const chat = await e.draw({ asked: entryId! });
+  expect(words(await chat.receipt("done"))).toContain("Undo");
+  expect(await chat.editing()).toBe(BLUE);
+  const newer = "The parcel ribbon is green.";
+  await chat.typeAndSave(newer);
+  const changed = await chat.receipt("changed");
+  expect(words(changed)).toContain(newer);
+  expect(words(changed)).not.toContain("Undo");
+  await chat.forget(0);
+  expect(words(await chat.receipt("gone"))).not.toContain("Undo");
+  expect(e.sent).not.toContain("undoMemoryChange");
+});
+
+it("#7309: Memory says when an open chat gets a change and what stays as it was", async () => {
+  const e = await setUp([saves("amber", AMBER)]);
+  const chat = await e.draw();
+  await chat.says("Ada uses changes from its next run on, also in an open chat.");
+  await chat.says("A run in progress can still use the old text.");
+});
 
 describe("#6687: a Remembered row is of the one entry its call saved", () => {
   it("#6687: after the entry was edited and its old words put in About you, Forget takes the edited entry and never the other", async () => {
@@ -463,4 +567,26 @@ describe("#6687: a Remembered row is of the one entry its call saved", () => {
     const own = f.requests.filter(({ type }) => type === "removeMemoryItem");
     expect(own).toEqual([expect.objectContaining({ entryId: expect.any(String) })]);
   });
+});
+
+it("#7492: folding a Forgot line keeps its confirmed Undo separate from the next line", async () => {
+  const e = await setUp(
+    [
+      { type: "tool", id: "first", tool: "forget", input: { scope: "bot", item: AMBER } },
+      { type: "tool", id: "second", tool: "forget", input: { scope: "bot", item: BLUE } },
+    ],
+    { own: `- ${AMBER}\n- ${BLUE}\n` },
+  );
+  const chat = await e.draw({ panel: false });
+  const row = chat.row(1);
+  await row.open();
+  await row.press("Undo");
+  await row.shows("Put back.");
+  await row.open(false);
+  await row.open();
+  expect(row.has("Undo")).toBe(false);
+  expect(row.text()).toContain("Put back.");
+  await chat.row(0).open();
+  expect(chat.row(0).has("Undo")).toBe(true);
+  expect(e.sent.filter((type) => type === "undoForgottenMemory")).toHaveLength(1);
 });

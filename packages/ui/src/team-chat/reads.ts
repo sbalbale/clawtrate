@@ -3,16 +3,18 @@
 // for each change the app is told of, never on a clock.
 import {
   gatewayStamp,
+  onlyWriting,
+  openChat,
   waitsForPerson,
   type ClawtrateState,
+  type ClawtrateBridge,
   type ExchangePlace,
   type Task,
   type TeamAsked,
   type TeamEntry,
   type Transcript,
 } from "@clawtrate/core";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useBridge, useClawtrateSelector } from "../bridge.tsx";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 /** The most entries held, and of how many characters: the oldest give way. */
 export const MAX_TEAM_ENTRIES = 400;
@@ -58,8 +60,8 @@ export function withEntries(
 /** Whether what a bot said may be other than what was read: it answered, or something it asks changed. */
 export function entriesMayDiffer(before: TeamAsked | undefined, now: TeamAsked): boolean {
   const told = (each: TeamAsked | undefined) =>
-    each?.state === "waiting" || each?.state === "answered";
-  return told(now) || told(before);
+    each?.state === "waiting" || each?.state === "answered" || each?.state === "stopped";
+  return told(now) || told(before) || (now.state === "gone" && before?.state !== "gone");
 }
 
 /** The tasks a bot was asked in from the chat, as the chat's own messages and calls say. */
@@ -94,7 +96,7 @@ export function teamSignal(
     tasks.flatMap((task) => {
       if (!keys.delete(task.key)) return [];
       const asks = task.openRequests?.join(",") ?? "";
-      return [`${task.key} ${task.status} ${task.updatedAt} ${asks}`];
+      return [`${task.key} ${task.status} ${task.updatedAt} ${task.asking?.live ?? false} ${asks}`];
     }),
   );
   // One not listed yet is news of its own.
@@ -117,8 +119,12 @@ export function changedTasks(before: string | null, now: string): string[] | nul
  * The reads of the open chat `taskKey`; nothing for any other chat (`open` false) or from an engine
  * without them. `since`: when the oldest message shown was said, back to which it reads.
  */
-export function useTeamRead(taskKey: string, open: boolean, since: number | null): TeamRead {
-  const bridge = useBridge();
+export function useTeamRead(
+  bridge: Pick<ClawtrateBridge, "getState" | "subscribe" | "invoke">,
+  taskKey: string,
+  open: boolean,
+  since: number | null,
+): TeamRead {
   const [read, setRead] = useState<TeamRead>(NOTHING_READ);
   const held = useRef(read);
   const keep = useCallback((next: TeamRead) => {
@@ -131,7 +137,12 @@ export function useTeamRead(taskKey: string, open: boolean, since: number | null
       open ? teamSignal(state, taskKey, new Set(asked.map((each) => each.taskKey))) : null,
     [taskKey, open],
   );
-  const signal = useClawtrateSelector((state) => signalOf(state, held.current.asked));
+  const snapshot = () => signalOf(bridge.getState(), held.current.asked);
+  const signal = useSyncExternalStore(
+    useCallback((changed) => bridge.subscribe(changed), [bridge]),
+    snapshot,
+    snapshot,
+  );
   const seen = useRef<string | null>(null);
   const reading = useRef(false);
   const drawn = useRef(true);
@@ -169,6 +180,12 @@ export function useTeamRead(taskKey: string, open: boolean, since: number | null
             entriesMayDiffer(before.get(each.taskKey), each),
         );
         let { entries, earlier } = held.current;
+        // Deleting a helper task can leave a shorter copy of its answer in the chat,
+        // or nothing at all. Drop the old task’s rows before adding back what remains.
+        const gone = new Set(
+          differ.filter((each) => each.state === "gone").map((each) => each.taskKey),
+        );
+        if (gone.size) entries = entries.filter((entry) => !gone.has(entry.taskKey));
         if (changed === null || differ.length > 1) {
           const newest = await page({});
           if (newest) {
@@ -180,7 +197,7 @@ export function useTeamRead(taskKey: string, open: boolean, since: number | null
         const missing = differ.filter(
           (each) =>
             differ.length === 1 ||
-            (each.state === "answered" &&
+            ((each.state === "answered" || each.state === "gone") &&
               !entries.some((entry) => entry.kind === "answer" && entry.taskKey === each.taskKey)),
         );
         if (changed !== null)
@@ -237,4 +254,21 @@ export function useTeamRead(taskKey: string, open: boolean, since: number | null
     return () => void (live = false);
   }, [bridge, taskKey, more, earlier, keep]);
   return read;
+}
+
+/** The lead's live words are separate from the team's history until the reply is whole. */
+export function useTeamHistory(
+  transcript: Transcript | undefined,
+  lead: string,
+  read: TeamRead | null,
+  paused?: readonly string[],
+) {
+  const held = useRef(transcript);
+  if (!read || !transcript || !held.current || !onlyWriting(held.current, transcript))
+    held.current = transcript;
+  const said = held.current;
+  return useMemo(
+    () => (said && read ? openChat(said, lead, read, paused) : null),
+    [said, lead, read, paused],
+  );
 }
