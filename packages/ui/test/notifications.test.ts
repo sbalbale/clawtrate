@@ -41,6 +41,7 @@ import {
   notificationsOffLine,
   onDevice,
   parseClockText,
+  systemNotificationWarning,
   pendingTaskChoice,
   QUIET_HOURS_NOTE,
   saveTaskChoice,
@@ -174,7 +175,7 @@ describe("a bot's Notifications row", () => {
     expect(notificationsNote({ ...failed, enabled: false })).toBe("Kept on this device.");
     // Windows keeps its own words.
     expect(notificationsNote({ ...failed, platform: "win32" })).toBe(
-      "Windows couldn't show the last notification. If none show, look in Settings › System › Notifications › Clawtrate. Kept on this device.",
+      "Windows couldn't show the last notification. Kept on this device.",
     );
   });
 
@@ -188,6 +189,39 @@ describe("a bot's Notifications row", () => {
     expect(html).toContain('data-testid="system-notify-off"');
     // The switch stays as the person set it.
     expect(html).toContain('aria-checked="true"');
+  });
+
+  it("#6985: on Linux a bot's row says the system's words under its name and offers no button to system settings", () => {
+    const opens = { ...{ botId: "otto", error: null, onToggle: () => {} } };
+    const shown = (snapshot: NotificationsSnapshot) =>
+      renderToStaticMarkup(
+        createElement(NotificationsSwitch, {
+          ...opens,
+          snapshot,
+          openSystem: async () => true,
+          ...{ onPause: () => {}, onTime: async () => {}, speak: () => {} },
+        }),
+      );
+    for (const system of ["off", "failed", "unsupported"] as const) {
+      const snapshot = { ...ON, platform: "linux", system } as const;
+      const words = systemNotificationWarning(snapshot)!;
+      const html = shown(snapshot);
+      // One place for the words: the line under the name and the "i" both say them.
+      expect(html).toContain(`<span>${words.replaceAll("'", "&#x27;")}</span>`);
+      expect(notificationsNote(snapshot)).toBe(`${words} Kept on this device.`);
+      expect(html).not.toContain('<button type="button" class="button"');
+      expect(html).not.toContain("Turn on");
+      expect(html).not.toContain("Open notification settings");
+    }
+    expect(systemNotificationWarning({ platform: "linux", system: "off" })).toBe(
+      "Your system has notifications off for Clawtrate. Turn them on in Settings › Notifications.",
+    );
+    expect(systemNotificationWarning({ platform: "linux", system: "on" })).toBeNull();
+    // Windows and the Mac, which have a page to open, keep their button.
+    expect(shown({ ...ON, platform: "win32", system: "failed" })).toContain(
+      ">Open notification settings</button>",
+    );
+    expect(shown({ ...ON, system: "off" })).toContain(">Turn on</button>");
   });
 
   it("F-788 while notifications are off on this Mac, the bot switch keeps its value, is disabled and says why", () => {

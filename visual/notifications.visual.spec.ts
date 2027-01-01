@@ -658,10 +658,19 @@ for (const size of [WIDE, PHONE])
       await picture(page, `settings-notifications-linux-dark-${size.name}.png`);
     });
 
-    test("#6985: Settings warns about one notification Linux couldn't show and keeps the switch on", async ({
+    test("#6985: Settings warns about one notification Linux couldn't show, keeps the switch on and offers no settings button", async ({
       page,
     }) => {
       const { row, toggle, note } = await deviceRow(page, "linux-failed");
+      await expect(
+        row.getByText(
+          "Your system couldn't show the last notification. If none show, check that a notification service is running.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        row.getByRole("button", { name: /Turn on|Open notification settings/ }),
+      ).toHaveCount(0);
       const message = `Your system couldn't show the last notification. If none show, check that a notification service is running. ${DEVICE_NOTE}`;
       await expect(row.getByTestId("system-notify-off")).toBeVisible();
       await expect(toggle).toHaveAccessibleDescription(message);
@@ -669,10 +678,19 @@ for (const size of [WIDE, PHONE])
       await picture(page, `settings-notifications-linux-failed-dark-${size.name}.png`);
     });
 
-    test("#6985: Settings says a Linux system without libnotify can't show notifications and keeps the switch on", async ({
+    test("#6985: Settings says a Linux system without libnotify can't show notifications, keeps the switch on and offers no settings button", async ({
       page,
     }) => {
       const { row, toggle, note } = await deviceRow(page, "linux-unsupported");
+      await expect(
+        row.getByText(
+          "Your system can't show notifications from Clawtrate. Install libnotify to get them.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        row.getByRole("button", { name: /Turn on|Open notification settings/ }),
+      ).toHaveCount(0);
       const message = `Your system can't show notifications from Clawtrate. Install libnotify to get them. ${DEVICE_NOTE}`;
       await expect(row.getByTestId("system-notify-off")).toBeVisible();
       await expect(toggle).toHaveAccessibleDescription(message);

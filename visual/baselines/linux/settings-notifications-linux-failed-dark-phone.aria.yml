@@ -1,3 +1,4 @@
+- banner
 - status
 - region "Notifications":
   - button "Back to settings": Settings
@@ -6,7 +7,7 @@
     - heading "This computer" [level=4]
     - text: Notifications on this computer
     - button "About Notifications on this computer" [expanded]
-    - text: Get an alert when a bot needs you or finishes.
+    - text: Your system couldn't show the last notification. If none show, check that a notification service is running.
     - switch "Notifications on this computer" [checked]
     - note: Your system couldn't show the last notification. If none show, check that a notification service is running. Turns off system notifications here without changing your bots, tasks or quiet hours. Unread marks stay. Kept on this device.
     - text: Quiet hours
@@ -27,6 +28,6 @@
     - switch "Quartermaster of the Family Calendar and Errands" [checked]
   - group "Your iPhone":
     - heading "Your iPhone" [level=4]
-    - text: Phone notifications Set on the iPhone, in Clawtrate's Settings.
+    - text: Phone notifications You control these notifications on your iPhone.
   - status
 - status
