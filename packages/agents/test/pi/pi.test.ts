@@ -570,7 +570,7 @@ describe("#6986: pi's sign-in", () => {
       FAKE_PI_DEFAULT: "fake/deep",
     });
     const seen = await fake.adapter.look(fake.look());
-    const models = seen.models!;
+    const models = "models" in seen && seen.models !== undefined ? seen.models : [];
     expect(models).toHaveLength(PI_MODELS_MAX);
     expect(models[0]).toMatchObject({ id: "fake/deep", isDefault: true, defaultEffort: "medium" });
     expect(models.filter((model) => model.isDefault)).toHaveLength(1);

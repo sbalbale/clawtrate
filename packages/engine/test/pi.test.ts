@@ -19,11 +19,7 @@ import {
 } from "@clawtrate/agents";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { tempDir } from "../../../test/temp-dir.ts";
-import {
-  providerSignInCommand,
-  signedInBy,
-  signInNeededLine,
-} from "../src/agents/installers.ts";
+import { providerSignInCommand, signedInBy, signInNeededLine } from "../src/agents/installers.ts";
 import { startEngine, type ShellAgent } from "../src/index.ts";
 import { realAgents } from "../src/real.ts";
 import { ASKS_FIRST_TEXT } from "../src/situation.ts";
