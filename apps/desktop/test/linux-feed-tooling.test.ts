@@ -29,6 +29,7 @@ import {
 import {
   assembleSite,
   fillLinuxPage,
+  LINUX_PUBLISHED,
   writeLinuxFeed,
   type Get,
   type ReleaseRow,
@@ -526,7 +527,8 @@ describe("the site's Linux feed", () => {
     expect(fillLinuxPage(html, null)).toBe("<p>There's no Linux app yet.</p>\n");
   });
 
-  it("#6985: the assembled site serves the Linux feed and fills the Linux page from the trialled beta, and passes its tag on", async () => {
+  /** A source site and one published beta carrying the Mac files and trialled Linux files. */
+  const assembleWithLinuxBeta = async (linuxPublished?: boolean) => {
     const source = join(site, "source");
     const output = join(site, "output");
     mkdirSync(join(source, "download/mac"), { recursive: true });
@@ -601,17 +603,27 @@ describe("the site's Linux feed", () => {
       const body = bodies[url];
       return body === undefined ? new Response("", { status: 404 }) : new Response(body);
     };
-    const assembled = await assembleSite(
-      source,
+    return {
+      tag,
+      files,
       output,
-      get,
-      undefined,
-      null,
-      [release.publicPem],
-      new Date(RELEASE_DATE),
-      proven,
-      async () => {},
-    );
+      assembled: await assembleSite(
+        source,
+        output,
+        get,
+        undefined,
+        null,
+        [release.publicPem],
+        new Date(RELEASE_DATE),
+        proven,
+        async () => {},
+        linuxPublished,
+      ),
+    };
+  };
+
+  it("#6985: the assembled site serves the Linux feed and fills the Linux page from the trialled beta, and passes its tag on, once Linux is published", async () => {
+    const { tag, files, output, assembled } = await assembleWithLinuxBeta(true);
     expect(assembled.linux?.tag).toBe(tag);
     expect(readFileSync(join(output, "download/linux/index.html"), "utf8")).toBe(
       "0.3.0 clawtrate_0.3.0_amd64.deb",
@@ -619,5 +631,14 @@ describe("the site's Linux feed", () => {
     expect(
       readFileSync(join(output, "updates/channel/beta/linux/feed.json")).equals(files.feed),
     ).toBe(true);
+  });
+
+  it("#6985: the Linux beta publishing switch is off by default, so a trialled Linux beta gets no feed and the Linux page says there is none", async () => {
+    expect(LINUX_PUBLISHED).toBe(false);
+    const { output, assembled } = await assembleWithLinuxBeta();
+    expect(assembled.linux).toBeNull();
+    expect(assembled.tag).toBe(`v${VERSION}`);
+    expect(readFileSync(join(output, "download/linux/index.html"), "utf8")).toBe("none");
+    expect(existsSync(join(output, "updates/channel/beta/linux"))).toBe(false);
   });
 });

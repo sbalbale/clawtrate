@@ -24,7 +24,8 @@
 // legacy feed they stop at the pinned beta. It serves a Windows or a Linux
 // beta's signed feed, and fills that system's download page, only once that
 // beta's upgrade trial passed and GitHub says the trial made its record
-// (trial-record.ts). With no published beta, a template
+// (trial-record.ts), and a Linux one only while LINUX_PUBLISHED is on, which it
+// is not yet. With no published beta, a template
 // token left, another team pinned or a pin it can't serve, it fails, so the
 // workflow deploys nothing and the last deployment stays; it assembles in a
 // temporary folder and copies the result to <output> only once every check has
@@ -756,6 +757,14 @@ export async function writeWindowsFeed(
   return null;
 }
 
+/**
+ * Whether the site offers a Linux beta. Off until it is decided that there is a Linux download:
+ * while it is off, a beta's Linux packages can be signed and tried, and the site still serves no
+ * Linux feed and its Linux page says there is no Linux app yet. Turning it on is a change to this
+ * line, reviewed like any other.
+ */
+export const LINUX_PUBLISHED: boolean = false;
+
 /** A beta's Linux packages, one `.deb` for each processor, as the site serves them. */
 export interface LinuxBeta {
   tag: string;
@@ -1040,7 +1049,8 @@ export function sitemapXml(dir: string, lastmod: string, origin = SITE_ORIGIN): 
 /**
  * Copies the site source into `output`, adds the Beta feed, fills the Mac
  * download page from the same beta, the Windows and Linux pages from the
- * Windows and Linux betas it serves, and writes `sitemap.xml`. Refuses, so
+ * Windows and Linux betas it serves, and writes `sitemap.xml`. It looks for a
+ * Linux beta only when `linuxPublished` (`LINUX_PUBLISHED`) is on. Refuses, so
  * nothing deploys, a missing source, a source with either feed folder, the
  * engine feed folder or a hand-written `sitemap.xml`, an output that is not
  * empty, no beta to fill the page from, a template token left anywhere, an
@@ -1057,6 +1067,7 @@ export async function assembleSite(
   now: Date = new Date(),
   prove: Prove = proveTrialRecord,
   wait: (ms: number) => Promise<void> = pause,
+  linuxPublished: boolean = LINUX_PUBLISHED,
 ): Promise<{
   tag: string;
   engine: string | null;
@@ -1089,7 +1100,9 @@ export async function assembleSite(
       throw new Error("No published beta: the download page cannot be filled, so nothing deploys.");
     const engine = await writeEngineFeed(work, get, rows, keys);
     const windows = await writeWindowsFeed(work, get, rows, keys, console.warn, prove, wait);
-    const linux = await writeLinuxFeed(work, get, rows, keys, console.warn, prove, wait);
+    const linux = linuxPublished
+      ? await writeLinuxFeed(work, get, rows, keys, console.warn, prove, wait)
+      : null;
     const latest = JSON.parse(
       readFileSync(join(work, BETA_FOLDER, LATEST_MAC_NAME), "utf8"),
     ) as LatestMac;
@@ -1189,7 +1202,9 @@ export async function main(
   console.log(
     linux
       ? `The Linux feed is from ${linux.tag}. Its trial is ${linux.trial.run}, at commit ${linux.trial.commit}.`
-      : "No beta carries checked Linux files: no Linux feed.",
+      : LINUX_PUBLISHED
+        ? "No beta carries checked Linux files: no Linux feed."
+        : "The site offers no Linux beta yet (LINUX_PUBLISHED): no Linux feed.",
   );
   return 0;
 }
