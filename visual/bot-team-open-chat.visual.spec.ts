@@ -677,7 +677,7 @@ for (const [size, theme] of [
       await expect(said(page, "Otto")).toContainText("Allowed once");
       await expect(band(page)).toContainText("Marlow needs you. Otto is working");
       await shot(page, "one-settled");
-      await said(page, "Marlow").getByRole("radio", { name: "Saturday at 10:00 AM" }).click();
+      await said(page, "Marlow").getByRole("button", { name: "Saturday at 10:00 AM" }).click();
       await expect
         .poll(() => sent(page, "answerQuestion"))
         .toMatchObject([{ key: taskIdOf("marlow") }]);
@@ -700,7 +700,7 @@ for (const [size, theme] of [
       await shot(page, "late");
     });
 
-    test("#4322: Stop all stops everyone, and the card says what it found of each bot", async ({
+    test("#4322: Stop all names the bots it asked and reports their confirmed stops", async ({
       page,
     }) => {
       await open(page, "beforeStop", { theme });
@@ -716,12 +716,12 @@ for (const [size, theme] of [
       await then(page, "stopped");
       await expect(page.getByTestId("team-stopped").getByRole("listitem")).toHaveText([
         "PipStopped after 30s",
-        "OttoStopped while it waited for you. Its request is closed",
+        "OttoStopped while waiting",
         "MarlowHad answered at 5:38 PM",
       ]);
       await expect(page.getByTestId("approval-card")).toHaveCount(0);
       await expect(stop).toHaveCount(0);
-      await expect(heard(page)).toContainText("Stopped. Nobody on the team is working.");
+      await expect(heard(page)).toContainText("Pip stopped. Otto stopped.");
       // Its own line says it: the lead's run has none beside it.
       await expect(chat(page).getByText("Completed actions are not undone.")).toHaveCount(1);
       await shot(page, "stopped");
@@ -1075,6 +1075,56 @@ test.describe("a team's open chat", () => {
     expect(rows[asked + 1]).toContain("Otto is listing them.");
   });
 
+  test("#8012: Find opens the matching team answer and shows the words beyond Show all", async ({
+    page,
+  }) => {
+    await open(page, "long");
+    const answer = said(page, "Otto").last();
+    await expect(answer.getByRole("button", { name: "Show all of Otto's answer" })).toBeVisible();
+    await box(page).fill("Keep this draft");
+    await box(page).press("ControlOrMeta+f");
+    const field = page.getByRole("textbox", { name: "Find in conversation" });
+    await field.fill("closest match");
+    await expect(
+      answer.getByRole("button", { name: "Show less of Otto's answer" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(answer.getByText("No. 21 is the closest match.")).toBeInViewport();
+    await expect(field).toBeFocused();
+    await answer.getByRole("button", { name: "Show less of Otto's answer" }).click();
+    await settle(page);
+    // Find goes on looking as the chat changes. It doesn't open again what was folded since.
+    await expect(answer.getByRole("button", { name: "Show all of Otto's answer" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await field.press("Escape");
+    await expect(box(page)).toHaveValue("Keep this draft");
+  });
+
+  test("#8012: Search opens the matching team answer and shows the words beyond Show all", async ({
+    page,
+  }) => {
+    await open(page, "long");
+    const answer = said(page, "Otto").last();
+    await expect(answer.getByRole("button", { name: "Show all of Otto's answer" })).toBeVisible();
+    await box(page).fill("Keep this draft");
+    await page.keyboard.press("ControlOrMeta+K");
+    const palette = page.getByTestId("search-palette");
+    await palette.getByRole("combobox", { name: "Search" }).fill("closest match");
+    await palette
+      .getByTestId("search-group-messages")
+      .getByRole("option")
+      .filter({ hasText: "closest match" })
+      .click();
+    await expect(palette).toHaveCount(0);
+    await expect(answer).toHaveAttribute("data-found", "ring");
+    await expect(
+      answer.getByRole("button", { name: "Show less of Otto's answer" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(answer.getByText("No. 21 is the closest match.")).toBeInViewport();
+    await expect(box(page)).toHaveValue("Keep this draft");
+  });
+
   test("#4322: a long answer shows its start, and all of it on a press, which keeps the reader's place", async ({
     page,
   }) => {
@@ -1156,7 +1206,9 @@ test.describe("a team's open chat", () => {
   }) => {
     await open(page, "needs");
     const name = said(page, "Otto").getByRole("heading").first();
-    await said(page, "Otto").locator('[data-decision="allow-once"]').focus();
+    const allow = said(page, "Otto").locator('[data-decision="allow-once"]');
+    await expect(allow).toBeEnabled();
+    await allow.focus();
     await page.keyboard.press("Enter");
     await expect(said(page, "Otto").locator("[data-decision]")).toHaveCount(0);
     await expect(name).toBeFocused();
@@ -1222,7 +1274,7 @@ test.describe("a team's open chat", () => {
     const play = () => new TeamPlay(PLAY_BOTS).you("Is it worth a tour?").wait(30);
     await openTeamChat(page, play().stop("waiting").scene());
     await expect(page.getByTestId("team-stopped").getByRole("listitem")).toHaveText([
-      "PipStopped while it waited for you",
+      "PipStopped while waiting",
     ]);
   });
 
@@ -1398,5 +1450,19 @@ test.describe("Settings over a Team chat that is still opening", () => {
     await settle(page);
     await expect(page.getByTestId("settings")).toBeVisible();
     await expect(name).toHaveValue("Trips next spring");
+  });
+});
+
+test.describe("a file in an answer", () => {
+  test.use(contextFor(WIDE));
+
+  test("#7158: a file another bot sent opens beside the team's chat", async ({ page }) => {
+    await open(page, "files");
+    await said(page, "Otto")
+      .getByRole("button", { name: /^nearby-sales\.csv.*Open in the Work pane/ })
+      .click();
+    const reader = page.getByTestId("artifact-reader");
+    await expect(reader.getByRole("heading", { name: "nearby-sales.csv" }).first()).toBeVisible();
+    await expect(page.getByTestId("team-heading")).toBeVisible();
   });
 });

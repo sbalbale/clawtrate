@@ -15,6 +15,7 @@
 //   failing   as proposed, and every change to an app is refused
 import {
   APP_RECORDS_PAGE,
+  mergePageValues,
   gatewayStamp,
   sameStamp,
   type AppAccess,
@@ -197,29 +198,54 @@ export function appsScene(scene: AppsScene, state: ClawtrateState, now: number):
 const you = { kind: "person", you: true } as const;
 function write(app: Kept, ops: readonly AppOp[]): AppWriteOutcome {
   const now = Date.now();
+  const records = new Map(app.records);
+  const changes: Kept["changes"] = [];
   for (const op of ops) {
-    const was = app.records.get(op.id);
-    if (op.op === "remove") app.records.delete(op.id);
-    else if (op.op === "update" && was)
-      app.records.set(op.id, {
+    const was = records.get(op.id);
+    if (op.op === "update" && op.collection !== undefined && op.collection !== was?.collection)
+      return { outcome: "refused", why: "That entry belongs to another list." };
+    if (
+      op.op === "update" &&
+      was &&
+      Object.keys(op.set).every((key) => was.values[key] === op.set[key])
+    )
+      continue;
+    if (op.op === "remove") {
+      if (
+        !was ||
+        was.revision !== op.revision ||
+        (op.collection !== undefined && op.collection !== was.collection)
+      )
+        return {
+          outcome: "refused",
+          why: "That entry changed since. Look at it again.",
+          record: { id: op.id, now: was ?? null },
+        };
+      records.delete(op.id);
+    } else if (op.op === "update" && was)
+      records.set(op.id, {
         ...{ ...was, values: { ...was.values, ...op.set }, revision: was.revision + 1 },
         ...{ updatedAt: now, updatedBy: you },
       });
     else if (op.op === "add") {
       const fields = app.collections.find(({ key }) => key === op.collection)?.fields ?? [];
       const unset = Object.fromEntries(fields.map((field) => [field.key, field.default ?? null]));
-      app.records.set(op.id, {
+      const revision =
+        (app.changes.findLast((each) => each.record.id === op.id)?.record.revision ?? 0) + 1;
+      records.set(op.id, {
         ...{ id: op.id, collection: op.collection, values: { ...unset, ...op.values } },
-        ...{ revision: 1, createdAt: now, createdBy: you, updatedAt: now, updatedBy: you },
+        ...{ revision, createdAt: now, createdBy: you, updatedAt: now, updatedBy: you },
       });
     }
-    app.changes.push({
-      record: app.records.get(op.id) ?? was!,
+    changes.push({
+      record: records.get(op.id) ?? was!,
       ...(was && { before: was }),
       op: op.op,
       at: now,
     });
   }
+  app.records = records;
+  app.changes.push(...changes);
   return { outcome: "taken" };
 }
 
@@ -316,14 +342,18 @@ function answer(
         removedAt: Date.now(),
         purgedAt: Date.now() + 30 * 86_400_000,
         recordCount: app.records.size,
+        ...(app.values && { page: true }),
       });
       put(apps.filter(({ id }) => id !== appId));
       return Promise.resolve();
     case "restoreApp": {
+      if (command.removedAt !== undefined && command.removedAt !== removed.get(appId)?.removedAt)
+        return new Error("This app was restored and deleted again. Check it before restoring it.");
       const {
         removedAt: _gone,
         purgedAt: _expiry,
         recordCount: _count,
+        page: _page,
         ...back
       } = removed.get(appId)!;
       removed.delete(appId);
@@ -355,12 +385,16 @@ function answer(
     case "writeApp": {
       if (sceneNow === "unsaved") return Promise.resolve({ outcome: "unknown" });
       const outcome = write(app, command.ops);
-      void change({ changed: app.changes.length });
+      if (outcome.outcome === "taken") void change({ changed: app.changes.length });
       return Promise.resolve(outcome);
     }
-    case "setAppValues":
-      app.values = command.values;
+    case "setAppValues": {
+      const values = mergePageValues(app.values ?? [], command.was, command.set);
+      if ("refused" in values) return Promise.resolve({ outcome: "refused", why: values.refused });
+      app.values = values;
+      void change({ updatedAt: listed!.updatedAt + 1 });
       return Promise.resolve({ outcome: "taken" });
+    }
     case "readApp":
       return Promise.resolve({
         ...listed!,

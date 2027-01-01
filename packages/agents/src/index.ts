@@ -11,7 +11,7 @@ export {
 } from "./adapter.ts";
 export type { LateAnswer } from "./adapter.ts";
 export type { Clock } from "./clock.ts";
-export type { AgentTransport, ProgramExit } from "./transport.ts";
+export { ProgramEndedError, type AgentTransport, type ProgramExit } from "./transport.ts";
 export { OpenWork } from "./settle.ts";
 export { MODELS_READ_MS } from "./models.ts";
 export { cleanText, fromHome, graphemes } from "./text.ts";
@@ -75,6 +75,7 @@ export {
   RULES_NOT_TAKEN,
   RulesNotTakenError,
   isProgram,
+  isQualified,
   pathOf,
   PROGRAM_NEEDS,
   ProgramNeedsError,
@@ -136,9 +137,12 @@ export {
   type CodexAccount,
 } from "./codex/account.ts";
 export { ClaudeAdapter, type ClaudeAdapterOptions } from "./claude/adapter.ts";
+export { ASKS_FIRST_FROM } from "./claude/version.ts";
+export { CODEX_ASKS_FROM } from "./codex/ask-plan.ts";
 export { START_ANSWER_MS } from "./claude/session.ts";
 export { AcpAdapter, type AcpAdapterOptions } from "./acp/adapter.ts";
 export { ASK_LABEL_MAX_CHARS, ASK_PROMPT_MAX_CHARS } from "./acp/asks.ts";
+export { acpFileOnWindows } from "./acp/launch.ts";
 export { OPENCODE } from "./acp/opencode.ts";
 export { freeModelLine, freePickLine } from "./acp/opencode-free.ts";
 export { KIRO } from "./acp/kiro.ts";
@@ -146,7 +150,7 @@ export { COPILOT, COPILOT_SIGN_IN } from "./acp/copilot.ts";
 export { commandsSent } from "./acp/launch.ts";
 export { ownCommandIn } from "./acp/session.ts";
 export { ACP_ASK } from "./acp/asks.ts";
-export { PI_KIND, PiAdapter, type PiAdapterOptions } from "./pi/adapter.ts";
+export { PI_KIND, PI_MODELS_MAX, PiAdapter, type PiAdapterOptions } from "./pi/adapter.ts";
 export { PI_HOME_VARIABLE, PI_NAME, PI_PROGRAM } from "./pi/launch.ts";
 export {
   CLAUDE_PLANS,

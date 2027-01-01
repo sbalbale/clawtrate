@@ -7,8 +7,8 @@
 //   its own settings say (`ownPermissions`).
 // - The bot's instructions are added to pi's own, and the engine's tools come through an extension
 //   of the adapter's own, for that start alone (`start.ts`). The folder's own pi settings,
-//   extensions, tool servers, skills and prompts are off (`--no-approve`); pi still reads the
-//   folder's `AGENTS.md` and `CLAUDE.md` itself.
+//   extensions, tool servers, skills and prompts are off (`--no-approve`), and so are the
+//   `AGENTS.md` and `CLAUDE.md` files pi would read itself (`--no-context-files`).
 // - pi signs in to each provider of models on its own: the person does that in a terminal, with
 //   `pi auth login <provider>`. pi with no provider signed in can run no model, and won't start.
 
@@ -82,8 +82,11 @@ export const PI_VERSION_DEADLINE_MS = 30_000;
 export const PI_LOOK_VERSION_DEADLINE_MS = 5_000;
 /** How long pi's own list of its models, or its check of a sign-in, has to answer. */
 export const PI_CHECK_DEADLINE_MS = 30_000;
-/** The most models a look keeps from pi's list; a list past it is cut there. */
-const MODELS_MAX = 500;
+/**
+ * The most models a look keeps from pi's list, as many as the engine keeps (`MODELS_MAX` in its
+ * `wire/frames.ts`); a list past it is cut there, with the model pi starts on kept first.
+ */
+export const PI_MODELS_MAX = 50;
 
 export interface PiAdapterOptions {
   /** pi's program, when not the one on the person's PATH. */
@@ -465,15 +468,29 @@ export class PiAdapter implements AgentAdapter {
       const ownProvider = text(current?.provider);
       const ownId = text(current?.id);
       const own = ownProvider && ownId ? `${ownProvider}/${ownId}` : undefined;
-      const read: AgentModel[] = [];
-      for (const model of models.slice(0, MODELS_MAX)) {
-        if (input.signal.aborted) return COULD_NOT_LOOK;
+      // Each model once, in pi's order but for the one it starts on, first: a list cut past it
+      // would start a new bot on another model, maybe of another provider and its bill.
+      const kept = new Map<
+        string,
+        { provider: string; id: string; model: Record<string, unknown> }
+      >();
+      for (const model of models) {
         if (!isRecord(model)) continue;
         const provider = text(model.provider);
         const id = text(model.id);
-        if (!provider || !id) continue;
+        if (!provider || !id || kept.has(`${provider}/${id}`)) continue;
+        kept.set(`${provider}/${id}`, { provider, id, model });
+      }
+      const mine = own === undefined ? undefined : kept.get(own);
+      const cut = [
+        ...(mine === undefined ? [] : [mine]),
+        ...[...kept.values()].filter((each) => each !== mine),
+      ].slice(0, PI_MODELS_MAX);
+      const read: AgentModel[] = [];
+      // Only those kept are set, to ask the levels they think at.
+      for (const { provider, id, model } of cut) {
+        if (input.signal.aborted) return COULD_NOT_LOOK;
         const named = `${provider}/${id}`;
-        if (read.some((each) => each.id === named)) continue;
         let efforts: string[] = [];
         let defaultEffort: string | undefined;
         if (model.reasoning === true) {

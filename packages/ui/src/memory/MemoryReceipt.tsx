@@ -7,8 +7,9 @@
 import { gatewayStamp, replacedItem, type MemoryChange, type Run } from "@clawtrate/core";
 import { useContext, useEffect, useState } from "react";
 import { ActionEnvContext } from "../actions/ActionCards.tsx";
-import { useBridgeIfAny } from "../bridge.tsx";
-import { noteMemoryChanged } from "./memory-changes.ts";
+import { useBridge, useBridgeIfAny, useClawtrateSelector } from "../bridge.tsx";
+import { noteMemoryChanged, useMemoryChanges } from "./memory-changes.ts";
+import { memoryWriterFor } from "./memory-groups.ts";
 import { differsLine, receiptLine, receiptTitle, savedLine } from "./receipt-words.ts";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -22,7 +23,8 @@ export function MemoryReceipts({ run }: { run: Run }) {
       !!step.engineTitle &&
       step.existed !== true,
   );
-  if (steps.length === 0) return null;
+  const bridge = useBridgeIfAny();
+  if (!bridge || steps.length === 0) return null;
   return (
     <>
       {steps.map((step) => (
@@ -33,12 +35,13 @@ export function MemoryReceipts({ run }: { run: Run }) {
 }
 
 function MemoryReceipt({ step, runId }: { step: Run["steps"][number]; runId: string }) {
-  const bridge = useBridgeIfAny();
+  const bridge = useBridge();
   const env = useContext(ActionEnvContext);
-  const state = bridge?.getState?.();
-  const item = state && env ? replacedItem(step, runId, env.taskKey, state) : null;
+  const writer = useClawtrateSelector(memoryWriterFor);
+  const state = bridge.getState();
+  const item = env ? replacedItem(step, runId, env.taskKey, state) : null;
   const [change, setChange] = useState<MemoryChange | null>(null);
-  const [revision, setRevision] = useState(0);
+  const revision = useMemoryChanges();
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   const botId = item?.botId;
@@ -46,7 +49,7 @@ function MemoryReceipt({ step, runId }: { step: Run["steps"][number]; runId: str
   const itemId = item?.itemId;
   const text = item?.text;
   useEffect(() => {
-    if (!bridge || !botId || !turnId || !itemId || text === undefined) return;
+    if (!botId || !turnId || !itemId || text === undefined) return;
     let active = true;
     bridge.invoke({ type: "readMemoryChange", botId, turnId, itemId, text }).then(
       (read) => {
@@ -59,12 +62,17 @@ function MemoryReceipt({ step, runId }: { step: Run["steps"][number]; runId: str
       active = false;
     };
   }, [bridge, botId, turnId, itemId, text, revision]);
-  if (!bridge || !state || !item || !change) return null;
+  if (!item || !change) return null;
   const bots = state.bots;
   const bot = bots.find((each) => each.id === item.botId)?.name ?? "";
   const profileBots = bots.filter((each) => each.usesProfile !== false).map((each) => each.name);
   const now = change.state;
-  const saved = savedLine(change.was, (id) => bots.find((each) => each.id === id)?.name ?? null);
+  const saved = savedLine(
+    change.was,
+    (id) => bots.find((each) => each.id === id)?.name ?? null,
+    undefined,
+    writer,
+  );
   const differs = differsLine(change);
   const canUndo = now === "done" && !env?.readOnly && state.connection.canManage === true;
   const undo = () => {
@@ -76,7 +84,6 @@ function MemoryReceipt({ step, runId }: { step: Run["steps"][number]; runId: str
       .finally(() => {
         setBusy(false);
         // What it reads now, either way: a refusal names a newer edit, which then shows first.
-        setRevision((value) => value + 1);
         noteMemoryChanged();
       });
   };

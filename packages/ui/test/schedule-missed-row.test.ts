@@ -23,6 +23,32 @@ describe("a missed run on its row", () => {
     );
   });
 
+  it("#8010: Schedule explains a skip on a disconnected computer even for a one-time reminder", () => {
+    const away = daily({
+      lastRunAt: NOW,
+      lastStatus: "skipped",
+      lastSkip: "away",
+      lastError: "Studio wasn't connected.",
+    });
+    const paused = { ...away, enabled: false, nextRunAt: null };
+    const once = daily({
+      ...paused,
+      schedule: { ...away.schedule, kind: "at", at: "2026-11-16T13:15:00Z", expr: null, tz: null },
+    });
+    for (const routine of [away, once]) {
+      const row = list([routine]);
+      expect(row.text).toContain("Last run skipped. Studio wasn&#x27;t connected.");
+      expect(row.labels).toContain("Runs and details for Daily report, Otto");
+      expect(rowLabel(routine, "Otto", NOW)).toContain("last run skipped. Studio wasn't connected");
+    }
+    const two = "Two computers had connected as Studio.";
+    expect(list([{ ...away, lastError: two }]).text).toContain(two);
+    expect(list([paused]).text).not.toContain("Last run skipped");
+    expect(
+      list([daily({ lastRunAt: NOW, lastStatus: "ok", lastTurn: "done" })]).text,
+    ).not.toContain("Last run skipped");
+  });
+
   it("#6700: a report that still waits when a later time is missed says both, also in the row's name", () => {
     const due = at("2026-11-15T13:15:00Z");
     const both: Routine = {
@@ -157,8 +183,8 @@ describe("a missed run on its row", () => {
     expect(rowLabel(unknown, "Otto", later)).toMatch(/, done today$/u);
   });
 
-  // What the engine gives: the first run due while it was away, and when it was back
-  // (packages/engine-client/test/routine-missed-recovery.test.ts).
+  // What an engine from before #6703 gives: the first run due while it was away, and when it was
+  // back. One since then gives the last run due (packages/engine-client/test/routine-missed-recovery.test.ts).
   it("#6706: a daily routine away from Friday evening to Monday at 9 says so up to today, not Saturday alone", () => {
     const nine = at("2026-11-16T14:00:00Z");
     const away = { ...missed, lastDueAt: at("2026-11-14T13:15:00Z"), lastRunAt: nine };
@@ -175,4 +201,29 @@ describe("a missed run on its row", () => {
       /, didn't run between today at 8:15 AM and today at 10:00 AM$/u,
     );
   });
+});
+
+it("#7998: Schedule shows and reads which limit skipped a repeating run until paused or run again", () => {
+  for (const [lastSkip, limit] of [
+    ["run-limit", "daily run"],
+    ["week-limit", "weekly"],
+  ] as const) {
+    const skipped = daily({ lastRunAt: NOW, lastStatus: "skipped", lastSkip });
+    const row = list([skipped]);
+    expect(row.text).toContain(`Skipped at its ${limit} limit`);
+    const reason = `skipped at its ${limit} limit`;
+    expect(row.labels).toContainEqual(expect.stringContaining(reason));
+    const busy = { ...skipped, lastTurn: "running" as const };
+    expect(rowLabel(busy, "Otto", NOW, null, "Waiting for a computer")).toContain(
+      `${reason}, waiting for a computer`,
+    );
+    for (const changed of [
+      { ...skipped, enabled: false, nextRunAt: null },
+      daily({ lastRunAt: NOW, lastStatus: "ok", lastTurn: "done" }),
+    ]) {
+      const clear = list([changed]);
+      expect(clear.text).not.toContain("Skipped at");
+      expect(clear.labels.join(" ")).not.toContain("skipped at");
+    }
+  }
 });

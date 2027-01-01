@@ -8,6 +8,8 @@
 // - The providers signed in are FAKE_PI_PROVIDERS, split at commas: "fake" when it is not set, none
 //   when it is empty. The models are fake/quick (no thinking) and fake/deep, and other/model-1.
 //   Each model in FAKE_PI_REFUSE_MODELS, split at commas, is listed but can't be set.
+//   FAKE_PI_MANY=<n> lists n more models that think first, many/m-1 to many/m-<n>, of the provider
+//   "many". FAKE_PI_DEFAULT names the model it starts on, in place of the first it can run.
 // - `auth check --provider <p> --json` says whether <p> is signed in. Without `--no-refresh` it
 //   fails, as a check that could renew a sign-in.
 // - `--list-models` lists the models it can run, or says there are none.
@@ -16,9 +18,15 @@
 //   no `--model` it ends before it reads anything, as pi does.
 // - `--session-id <id>` opens the conversation of that id, kept as a file under
 //   PI_CODING_AGENT_DIR, or begins a new one under it. With no such folder it keeps nothing.
-// - `--extension <path>` is loaded as pi loads one, its default export given a made-up `pi`: its
-//   `registerMcpServer` keeps the server, and its `on("session_start")` handlers run once it has
-//   started, each error said as an `extension_error`. FAKE_PI_NO_MCP=1 leaves `registerMcpServer` out.
+// - Each `--extension <path>` is loaded as pi loads one, its default export given a made-up `pi`:
+//   its `registerMcpServer` keeps the server, `getMcpServers` gives every server kept, and its
+//   `on("session_start")` handlers run once it has started, each error said as an `extension_error`.
+//   FAKE_PI_NO_MCP=1 leaves `registerMcpServer` out. FAKE_PI_OWN_EXTENSION is the path of an
+//   extension of the person's own, loaded first unless `--no-extensions`. A server kept connects
+//   only while pi's own MCP extension loads: always, but with `--no-extensions` only when it is
+//   named (`--extension builtin:mcp`).
+// - Unless `--no-context-files`, it reads the first of pi's context files in the folder it runs in
+//   (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`), and no other, as pi does.
 // - What a prompt runs is in `run` below, by its words. A prompt that starts with "/" runs no
 //   model: it is one of the commands of an extension, and is said to be handled.
 // - FAKE_PI_LOG, when set, is a file each run adds lines to: how it was started, each record it
@@ -56,6 +64,15 @@ const CATALOG = [
   },
   { provider: "other", id: "model-1", name: "Model One", reasoning: true, levels: ["off", "high"] },
 ];
+CATALOG.unshift(
+  ...Array.from({ length: Number(process.env.FAKE_PI_MANY ?? 0) }, (_, at) => ({
+    provider: "many",
+    id: `m-${at + 1}`,
+    name: `M ${at + 1}`,
+    reasoning: true,
+    levels: ["off", "low"],
+  })),
+);
 const shown = ({ levels: _levels, ...model }) => ({
   ...model,
   api: "fake",
@@ -71,6 +88,8 @@ const option = (name) => {
   const at = argv.indexOf(name);
   return at === -1 ? undefined : argv[at + 1];
 };
+/** Every value given after `name`, in order. */
+const options = (name) => argv.flatMap((arg, at) => (arg === name ? [argv[at + 1]] : []));
 
 if (argv[0] === "--version") {
   process.stdout.write(`${process.env.FAKE_PI_VERSION ?? "1.5.1"}\n`);
@@ -128,7 +147,12 @@ if (modelArg === undefined && available().length === 0) {
   process.exit(1);
 }
 const byName = (named) => CATALOG.find((model) => `${model.provider}/${model.id}` === named);
-let model = modelArg === undefined ? available()[0] : byName(modelArg);
+let model =
+  modelArg === undefined
+    ? process.env.FAKE_PI_DEFAULT === undefined
+      ? available()[0]
+      : byName(process.env.FAKE_PI_DEFAULT)
+    : byName(modelArg);
 if (model === undefined) {
   process.stderr.write(
     `Model "${modelArg}" not found. Use --list-models to see available models.\n`,
@@ -170,42 +194,61 @@ const instructions =
   instructionsFile !== undefined && existsSync(instructionsFile)
     ? readFileSync(instructionsFile, "utf8")
     : instructionsFile;
+// The one context file of its folder pi reads itself: the first there, unless told to read none.
+const contextFile = argv.includes("--no-context-files")
+  ? null
+  : (["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"].find((name) => existsSync(name)) ?? null);
 const servers = new Map();
 const onStart = [];
-const extension = option("--extension");
-if (extension !== undefined) {
+const noExtensions = argv.includes("--no-extensions");
+const given = options("--extension");
+const builtins = noExtensions
+  ? given.filter((path) => path.startsWith("builtin:")).map((path) => path.slice(8))
+  : ["llama.cpp", "codemode", "tool-search", "mcp"];
+const own = process.env.FAKE_PI_OWN_EXTENSION;
+const extensions = [
+  ...(own !== undefined && !noExtensions ? [own] : []),
+  ...given.filter((path) => !path.startsWith("builtin:")),
+];
+for (const path of extensions) {
+  const onStartOf = (handler) => onStart.push({ path, handler: (event) => handler(event, { pi }) });
   const pi = {
-    on: (event, handler) => event === "session_start" && onStart.push(handler),
+    on: (event, handler) => event === "session_start" && onStartOf(handler),
+    getMcpServers: () => [...servers].map(([name, config]) => ({ name, config })),
     ...(process.env.FAKE_PI_NO_MCP === "1"
       ? {}
       : { registerMcpServer: (name, config) => void servers.set(name, config) }),
   };
   try {
-    const source = readFileSync(extension, "utf8");
+    const source = readFileSync(path, "utf8");
     const loaded = await import(
       `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
     );
     loaded.default(pi);
   } catch (error) {
-    process.stderr.write(`Failed to load extension "${extension}": ${error.message}\n`);
+    process.stderr.write(`Failed to load extension "${path}": ${error.message}\n`);
     process.exit(1);
   }
 }
+/** The tool servers pi connects: none without its own MCP extension. */
+const connected = builtins.includes("mcp") ? servers : new Map();
 log({
   noticed: {
     instructions,
+    contextFile,
+    builtins,
     servers: Object.fromEntries(servers),
     urlLeft: process.env.CLAWTRATE_TOOL_SERVER_URL !== undefined,
     tokenLeft: process.env.CLAWTRATE_TOOL_SERVER_TOKEN !== undefined,
   },
 });
-for (const handler of onStart) {
+for (const { path, handler } of onStart) {
   try {
-    await handler({ type: "session_start" }, {});
+    await handler({ type: "session_start" });
   } catch (error) {
     out({
       type: "extension_error",
-      extensionPath: extension,
+      extensionPath: path,
       event: "session_start",
       error: error.message,
     });
@@ -236,8 +279,11 @@ const reply = (content, used, stopReason = "stop", errorMessage) => ({
   timestamp: Date.now(),
 });
 
-/** Streams `words` as one reply, in pieces, and ends it; an abort meanwhile ends it as aborted. */
-async function say(words, used = usage(10, 5, 0.25)) {
+/**
+ * Streams `words` as one reply, in pieces, and ends it for `stopReason`; an abort meanwhile ends it
+ * as aborted.
+ */
+async function say(words, used = usage(10, 5, 0.25), stopReason = "stop") {
   out({ type: "message_start", message: reply([], ZERO, "pending") });
   out({
     type: "message_update",
@@ -266,7 +312,7 @@ async function say(words, used = usage(10, 5, 0.25)) {
     usage: used,
     assistantMessageEvent: { type: "text_end", contentIndex: 0, content: words },
   });
-  const message = reply([{ type: "text", text: words }], used);
+  const message = reply([{ type: "text", text: words }], used, stopReason);
   out({ type: "message_end", message });
   messages.push(message);
   return message;
@@ -325,8 +371,39 @@ async function run(text, images) {
   out({ type: "message_start", message: user });
   out({ type: "message_end", message: user });
   messages.push(user);
+  // Words left in its queue from before go in first, as pi's loop takes them as a run starts.
+  const early = [];
+  for (let words = takeSteering(); words !== undefined; words = takeSteering()) early.push(words);
   let last;
-  if (text.includes("use a tool")) {
+  if (text.includes("go on and on")) {
+    // Cut off at the model's output limit, and nothing more.
+    last = await say("This answer goes on and on until", usage(10, 32000, 1), "length");
+  } else if (text.includes("cut, then go on")) {
+    // Cut off in a tool call, which pi fails and then goes on after.
+    const call = { type: "toolCall", id: "call-3", name: "write", arguments: {} };
+    const cut = reply([{ type: "text", text: "Writing it" }, call], usage(10, 32000, 1), "length");
+    out({ type: "message_start", message: reply([], ZERO, "pending") });
+    out({
+      type: "message_update",
+      usage: ZERO,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "Writing it" },
+    });
+    out({ type: "message_end", message: cut });
+    messages.push(cut);
+    await tool("call-3", "write", {}, "The call was cut off at the output limit", true);
+    out({ type: "turn_end", message: cut, toolResults: [] });
+    out({ type: "turn_start" });
+    last = await say("Finished after all.");
+  } else if (text.includes("end on words")) {
+    // Ends as soon as words are queued, before it takes them: they stay in its queue.
+    await waitForWords();
+    last = await say("Done.");
+  } else if (text.includes("end before words")) {
+    // Words sent into it are queued only once it has settled.
+    running.endsBeforeWords = true;
+    await waitForWords();
+    last = await say("Done.");
+  } else if (text.includes("use a tool")) {
     out({ type: "message_start", message: reply([], ZERO, "pending") });
     out({
       type: "message_update",
@@ -361,9 +438,10 @@ async function run(text, images) {
     out({ type: "turn_start" });
     last = await say("Done.", usage(50, 10, 0.25));
   } else if (text.includes("call the engine's tool")) {
-    const server = servers.get("clawtrate");
+    const server = connected.get("clawtrate");
     let answer;
     try {
+      if (server === undefined) throw new Error("no such tool server");
       const response = await fetch(server.url, {
         method: "POST",
         headers: { ...server.headers, "content-type": "application/json" },
@@ -506,7 +584,9 @@ async function run(text, images) {
       `I see ${images.length} picture${images.length === 1 ? "" : "s"} (${images[0].mimeType}).`,
     );
   } else {
-    last = await say("Hello there.");
+    last = await say(
+      early.length > 0 ? `Hello there. Also heard: ${early.join(" | ")}` : "Hello there.",
+    );
   }
   out({ type: "turn_end", message: last, toolResults: [] });
   out({ type: "agent_end", messages: [], willRetry: false });
@@ -572,6 +652,22 @@ function handle(command) {
       running.wake?.();
       settled.push(() => respond(id, type));
       return;
+    case "steer": {
+      // Queued whether or not a run is under way: it never begins one.
+      const text = String(command.message);
+      if (text.startsWith("/")) return respond(id, type, { disposition: "handled" });
+      const queue = () => {
+        steering.push(text);
+        queueUpdate();
+        respond(id, type, { disposition: "queued" });
+      };
+      if (running?.endsBeforeWords) {
+        settled.push(queue);
+        return running.wake?.();
+      }
+      queue();
+      return running?.wake?.();
+    }
     case "prompt": {
       const text = String(command.message);
       const images = command.images ?? [];
