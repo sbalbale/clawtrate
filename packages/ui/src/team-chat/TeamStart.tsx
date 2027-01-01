@@ -73,7 +73,15 @@ function changedSince(team: BotTeam, chat: TeamChat, bots: readonly Bot[]) {
 export function teamReceives(team: BotTeam, chat: TeamChat, bots: readonly Bot[]): string | null {
   const changed = changedSince(team, chat, bots);
   const lead = bots.find((bot) => bot.id === chat.botIds[0]);
-  return changed && lead ? EARLIER_WORDS.receives(lead.name, changed.others, chat.route) : null;
+  const earlier =
+    changed && lead ? EARLIER_WORDS.receives(lead.name, changed.others, chat.route) : null;
+  const paused = teamChatRows(team, chat, bots)
+    .filter((row) => row.paused && !row.lead)
+    .map((row) => row.name);
+  if (!paused.length) return earlier;
+  const waiting = `${joinNames(paused)} ${paused.length === 1 ? "is" : "are"} paused. New work for ${paused.length === 1 ? "this bot" : "these bots"} waits until resumed.`;
+  if (earlier) return `${earlier} ${waiting}`;
+  return chat.route === "open" ? `${waiting} Any bot on the team may see messages here.` : waiting;
 }
 
 export function TeamStart({ team, chat, lead }: { team: BotTeam; chat: TeamChat; lead: Bot }) {
@@ -111,7 +119,11 @@ export function TeamSwitched({ chat, lead }: { chat: TeamChat; lead: Bot }) {
   const shown = changed !== null && !chat.atWork && team?.leadBotId !== null;
   // Settings opened meanwhile cancels the open: its answer would close Settings and lose its words.
   const covered = useContext(ChatCovered);
-  const { opening, open } = useOpenTeamChat(state, shown && !covered ? team : null, openTask);
+  const { opening, open } = useOpenTeamChat(
+    state,
+    shown && !covered ? team : null,
+    openTask && ((botId, key) => openTask(botId, key)),
+  );
   const [error, setError] = useState<string | null>(null);
   if (!shown || !team || openTask === null) return null;
   const { chatKey } = team;

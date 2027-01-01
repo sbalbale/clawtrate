@@ -1,3 +1,4 @@
+import { signInTarget } from "../src/setup/SignInButton.tsx";
 import assert from "node:assert/strict";
 import { it } from "vitest";
 import type { ClawtrateState } from "@clawtrate/core";
@@ -68,6 +69,21 @@ function card(subscription = "codex") {
     status: () => signInState(plan, row, account, check),
   };
 }
+
+it("#8503: Sign in opens only the failed subscription and respects who can run this computer", () => {
+  const own = card();
+  const named = card("work");
+  assert.deepEqual(signInTarget(own.state, "codex"), { agent: "codex" });
+  assert.deepEqual(signInTarget(named.state, "work"), { account: "codex:work" });
+  assert.equal(signInTarget(named.state, "removed"), null);
+  assert.equal(
+    signInTarget(
+      { ...own.state, connection: { ...own.state.connection, cantRunComputer: true } },
+      "codex",
+    ),
+    null,
+  );
+});
 
 it("#6507: every Sign in opening checks afresh and stale Ready cannot hide the sign-in step", async () => {
   const at = card();
@@ -153,11 +169,14 @@ it("#6507: a moved bot, missing plan, different computer or lost rights cannot s
 
 it("#6507: ordinary Welcome and Providers keep their existing opening controls", () => {
   const pages: unknown[] = [];
-  const forget = setAgentsPageHandler((agent, from) => pages.push(pageOf(agent, from)));
+  const forget = setAgentsPageHandler((agent, from) => pages.push(pageOf(agent, from, "one")));
   try {
     requestAgentsPage();
     requestAgentsPage("claude", "providers");
-    assert.deepEqual(pages, [{ open: null }, { open: "claude", from: "providers" }]);
+    assert.deepEqual(pages, [
+      { open: null, on: "one" },
+      { open: "claude", from: "providers", on: "one" },
+    ]);
   } finally {
     forget();
   }

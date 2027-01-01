@@ -19,12 +19,17 @@ import {
   NO_GIVEN_FILES,
   writeBotFile,
   type BotExportRead,
+  COPY_NEEDS_CHECK,
+  COPY_REPLACED,
+  type CopySelection,
   type BotFile,
   type GatewayAccount,
   type SaveResult,
 } from "@clawtrate/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { sameShown } from "../stamp.ts";
 import { useBridge } from "../bridge.tsx";
+import { featureUpdate } from "../feature-update.tsx";
 import { CloseIcon, ChevronIcon } from "../icons.tsx";
 import { newestOnly } from "./delete-words.ts";
 import { pictureAgain } from "./AvatarPicker.tsx";
@@ -117,7 +122,7 @@ export function ExportBot({
   on,
   onClose,
 }: {
-  bot: { id: string; name: string };
+  bot: CopySelection;
   accounts: GatewayAccount[];
   /** This app's version, for the file's `writtenBy`. */
   version: string;
@@ -126,6 +131,11 @@ export function ExportBot({
   onClose: () => void;
 }) {
   const bridge = useBridge();
+  const [openedOn] = useState(() => bridge.getState().connection);
+  const selected = useMemo(
+    () => ({ botId: bot.id, ...(bot.source && { source: bot.source }) }),
+    [bot.id, bot.source],
+  );
   const [phase, setPhase] = useState<Phase>({ at: "reading" });
   const [chosen, setChosen] = useState<Set<"AGENTS.md" | "SOUL.md">>(() => new Set());
   const [given, setGiven] = useState<Given>(() => new Map());
@@ -154,22 +164,30 @@ export function ExportBot({
     (before: { key: string } | null = null) => {
       const newest = beginRead();
       const latest = new Map([...given.keys()].map((name) => [name, beginGiven(name)] as const));
-      bridge.invoke({ type: "readBotExport", botId: bot.id }).then(
+      bridge.invoke({ type: "readBotExport", ...selected }).then(
         async (raw) => {
           const read = await withPictureAgain(raw);
           const picture = await decodePicture(read);
           // The chosen files the bot still has, read again; one that can't be read isn't chosen.
+          let replaced = false;
           const again = await Promise.all(
             (read.references ?? [])
               .filter((file) => given.has(file.name))
               .map(({ name }) =>
-                bridge.invoke({ type: "readBotReference", botId: bot.id, name }).then(
+                bridge.invoke({ type: "readBotReference", ...selected, name }).then(
                   ({ text }) => ({ name, text }),
-                  () => null,
+                  (error: unknown) => {
+                    if (message(error).includes(COPY_REPLACED)) replaced = true;
+                    return null;
+                  },
                 ),
               ),
           );
           if (!live.current || !newest()) return;
+          if (replaced) {
+            setPhase({ at: "read-failed", message: COPY_REPLACED });
+            return;
+          }
           const stillGiven = new Map(
             again.flatMap((file) => (file === null ? [] : [[file.name, file.text] as const])),
           );
@@ -201,7 +219,7 @@ export function ExportBot({
           live.current && newest() && setPhase({ at: "read-failed", message: message(error) }),
       );
     },
-    [bridge, bot.id, beginRead, beginGiven, chosen, given],
+    [bridge, selected, beginRead, beginGiven, chosen, given],
   );
   // Read once when the dialog opens; Reload reads again.
   const opened = useRef(false);
@@ -211,7 +229,7 @@ export function ExportBot({
     load();
   }, [load]);
 
-  // The file from the values shown and the files ticked; the source isn't read again.
+  // The saved contents come only from the values shown and the files ticked.
   const fileOf = (read: BotExportRead, picture: Picture): BotFile => ({
     writtenBy: `Clawtrate ${version}`,
     name: read.name,
@@ -259,22 +277,38 @@ export function ExportBot({
     failed(false);
     if (!on) return put(undefined);
     put(null);
-    bridge.invoke({ type: "readBotReference", botId: bot.id, name }).then(
+    bridge.invoke({ type: "readBotReference", ...selected, name }).then(
       ({ text }) => {
         if (live.current && latest()) put(text);
       },
-      () => {
+      (error: unknown) => {
         if (!live.current || !latest()) return;
+        if (message(error).includes(COPY_REPLACED)) {
+          beginRead();
+          setPhase({ at: "read-failed", message: COPY_REPLACED });
+          return;
+        }
         put(undefined);
         failed(true);
       },
     );
   };
 
-  const save = (read: BotExportRead, picture: Picture, bytes: Uint8Array) => {
+  const save = async (read: BotExportRead, picture: Picture, bytes: Uint8Array) => {
     // What is shown is what is saved: a reload still on its way changes nothing any more.
     beginRead();
     setPhase({ at: "saving", read, picture, bytes });
+    // Check the original bot before saving, including a retry. Keep exactly the bytes reviewed.
+    if (selected.source) {
+      try {
+        // No files to compare: only the bot itself must still be there.
+        await bridge.invoke({ type: "checkBotReferences", names: [], ...selected });
+        if (!live.current) return;
+      } catch (error) {
+        if (live.current) setPhase({ at: "read-failed", message: message(error) });
+        return;
+      }
+    }
     const name = botFileName(read.name);
     const done = (result: SaveResult | "download") => {
       if (!live.current) return;
@@ -338,10 +372,14 @@ export function ExportBot({
       </div>
     );
   } else if (phase.at === "read-failed") {
+    const update = phase.message.endsWith(COPY_NEEDS_CHECK)
+      ? featureUpdate("export", openedOn.computer)
+      : null;
     body = (
       <Note tone="danger">
         <p>
-          <b>Couldn&apos;t read {bot.name}.</b> {phase.message} Try again.
+          <b>Couldn&apos;t read {bot.name}.</b> {update?.line ?? phase.message}
+          {!update && !phase.message.includes(COPY_REPLACED) && " Try again."}
         </p>
       </Note>
     );
@@ -350,16 +388,22 @@ export function ExportBot({
         <button type="button" className="button" onClick={close}>
           Cancel
         </button>
-        <button
-          type="button"
-          className="button"
-          onClick={() => {
-            setPhase({ at: "reading" });
-            load();
-          }}
-        >
-          Try again
-        </button>
+        {update
+          ? sameShown(openedOn, bridge.getState().connection) &&
+            openedOn.pairingId === bridge.getState().connection.pairingId &&
+            update.button
+          : !phase.message.includes(COPY_REPLACED) && (
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setPhase({ at: "reading" });
+                  load();
+                }}
+              >
+                Try again
+              </button>
+            )}
       </div>
     );
   } else if (phase.at === "saved") {
@@ -379,7 +423,7 @@ export function ExportBot({
             <button
               type="button"
               className="button"
-              onClick={() => save(phase.read, phase.picture, phase.bytes)}
+              onClick={() => void save(phase.read, phase.picture, phase.bytes)}
             >
               Try again
             </button>
@@ -544,7 +588,7 @@ export function ExportBot({
           data-testid="export-save"
           onClick={() => {
             try {
-              save(read, picture, writeBotFile(fileOf(read, picture)));
+              void save(read, picture, writeBotFile(fileOf(read, picture)));
             } catch (error) {
               setPhase({ at: "read-failed", message: message(error) });
             }

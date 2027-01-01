@@ -8,36 +8,53 @@ import {
   type FileRead,
   type FileTransferStart,
 } from "@clawtrate/core";
+import { kindOf, textOf } from "./artifact.ts";
 
 export type Shown = Extract<FileRead, { status: "content" }> & {
   data: Uint8Array;
-  /** The text, strictly decoded, for a text file; null otherwise. */
+  encoding?: string;
   text: string | null;
 };
 
-/**
- * Every chunk of a transfer, put together: exactly `bytes` of them, or a sentence
- * saying what went wrong. The transfer ends with its last chunk.
- */
+type Collected = Uint8Array | { status: "failed"; message: string };
+
+/** The last chunk ends a transfer. Release it sooner if the reader has moved on. */
+export function collectBytes(
+  bridge: ClawtrateBridge,
+  transfer: FileTransferStart,
+  bytes: number,
+): Promise<Collected>;
+export function collectBytes(
+  bridge: ClawtrateBridge,
+  transfer: FileTransferStart,
+  bytes: number,
+  current: () => boolean,
+): Promise<Collected | null>;
 export async function collectBytes(
   bridge: ClawtrateBridge,
   transfer: FileTransferStart,
   bytes: number,
-): Promise<Uint8Array | { status: "failed"; message: string }> {
+  current: () => boolean = () => true,
+): Promise<Collected | null> {
   const parts: Uint8Array[] = [];
-  const first = fromBase64(transfer.data);
-  if (!first) return { status: "failed", message: "The file's content could not be read." };
-  parts.push(first);
+  let received = 0;
   try {
-    for (let index = 1; index < transfer.chunks; index += 1) {
-      const chunk = await bridge.invoke({ type: "readFileChunk", id: transfer.id!, index });
+    for (let index = 0; index < transfer.chunks; index += 1) {
+      const chunk =
+        index === 0
+          ? transfer
+          : await bridge.invoke({ type: "readFileChunk", id: transfer.id!, index });
+      received = index + 1;
+      if (!current()) return null;
       const part = fromBase64(chunk.data);
       if (!part) throw new Error("The file's content could not be read.");
       parts.push(part);
     }
   } catch (error) {
-    if (transfer.id) void bridge.send({ type: "releaseFile", id: transfer.id });
     return { status: "failed", message: error instanceof Error ? error.message : String(error) };
+  } finally {
+    if (received < transfer.chunks && transfer.id)
+      void bridge.send({ type: "releaseFile", id: transfer.id });
   }
   const data = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let at = 0;
@@ -54,25 +71,28 @@ export async function collectBytes(
 export type Unshown = Extract<FileRead, { status: "cannot-show" }> & { data?: Uint8Array };
 
 /** Read every chunk of a file's content; the transfer ends with its last chunk. */
-export async function collect(bridge: ClawtrateBridge, read: FileRead): Promise<Shown | FileRead> {
+export async function collect(
+  bridge: ClawtrateBridge,
+  read: FileRead,
+): Promise<Shown | Unshown | FileRead> {
   if (read.status === "cannot-show" && read.file) {
     const data = await collectBytes(bridge, read.file.transfer, read.file.bytes);
     if (!(data instanceof Uint8Array)) return data;
-    const unshown: Unshown = { ...read, data };
-    return unshown;
+    return { ...read, data };
   }
   if (read.status !== "content") return read;
   const data = await collectBytes(bridge, read.transfer, read.bytes);
   if (!(data instanceof Uint8Array)) return data;
-  let text: string | null = null;
-  if (read.kind === "text") {
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(data);
-    } catch {
-      return { status: "failed", message: "The file's text is not UTF-8." };
-    }
-  }
-  return { ...read, data, text };
+  if (read.kind !== "text") return { ...read, data, text: null };
+  const decoded = textOf(data, kindOf(read.facts.name, read.mimeType));
+  if (!decoded)
+    return {
+      status: "cannot-show",
+      facts: read.facts,
+      limit: { code: "not-text-or-media", mimeType: null },
+      data,
+    };
+  return { ...read, data, ...decoded };
 }
 
 export function isShown(value: Shown | FileRead | null): value is Shown {

@@ -3,6 +3,7 @@ import {
   type BridgeCommand,
   randomId,
   type ReplyQuote,
+  type RetryTarget,
   takenBackSend,
   unansweredSend,
   unsureSend,
@@ -44,6 +45,16 @@ function answerOf(request: AgentRequest, given: QuestionAnswer | { text: string 
   return { optionId: option.id };
 }
 
+/** Several options chosen together, for a question that takes them. */
+function answersOf(request: AgentRequest, given: readonly QuestionAnswer[]) {
+  const optionIds = given.map((each) => {
+    const answer = answerOf(request, each);
+    if (!("optionId" in answer)) throw new Error(ONE_ANSWER);
+    return answer.optionId;
+  });
+  return { optionIds };
+}
+
 /**
  * A message to a task, shown in it at once while it goes; with `replyTo`, a reply to that one; with
  * `queue`, it waits for the running turn even where that turn would take it; with `past`, it goes
@@ -60,6 +71,8 @@ function send(
   queue = false,
   past?: true,
   app?: string,
+  retryOn?: RetryTarget,
+  setup?: true,
 ): Promise<string> {
   const reply = replyTo === undefined ? {} : { replyTo };
   const shown = {
@@ -83,6 +96,8 @@ function send(
       ...(quotes?.length && { quotes }),
       ...(queue && !outgoing.now && { queue: true as const }),
       ...(past && { pastWeekLimit: true as const }),
+      ...(retryOn && { retryOn }),
+      ...(setup && { setup }),
     };
     const { made } = await client.command("message.send", payload, outgoing);
     return made[0]!;
@@ -208,6 +223,13 @@ export const TASK_COMMANDS = {
       .finally(() => command.aside && client.unfollow(task.key, true));
     return task;
   },
+  async branchTask(command, { client, mine }) {
+    if (!client.state.connection.branchTask)
+      throw new Error("This engine can't start a task from a reply.");
+    const taskId = mine(command.key);
+    const { made } = await client.command("task.branch", { taskId, messageId: command.messageId });
+    return { key: made[0]! };
+  },
   async newTask(command, { client }) {
     return { key: await newTask(client, command.botId, command.label) };
   },
@@ -280,6 +302,9 @@ export const TASK_COMMANDS = {
         isMessageSendId(id) ? id : undefined,
         false,
         past,
+        undefined,
+        command.retryOn,
+        command.setup,
       ),
     });
     if (id === undefined) return go();
@@ -302,8 +327,10 @@ export const TASK_COMMANDS = {
     });
     return going;
   },
-  async stopRun(command, { client, mine }) {
-    await client.stopTurn(mine(command.key), command.runId);
+  async stopRun({ key, runId }, { client, mine }) {
+    // Home follows running chats without opening them so replies stay unread.
+    const runs = client.state.transcripts[key]?.runs;
+    await client.stopTurn(runs?.some((run) => run.id === runId) ? key : mine(key), runId);
   },
   // One still waiting here behind the ones before it (`Shown.queue`) never reaches the engine.
   async cancelQueued(command, { client, mine }) {
@@ -395,11 +422,13 @@ export const TASK_COMMANDS = {
       ...(settling && message.createdAt !== undefined && { at: message.createdAt }),
       ...(message.files.length > 0 && sendId !== undefined && { sendId }),
     };
-    if (command.look) return back;
     const { editId } = command;
-    // Under an id it always goes as from an app that keeps quotes: one that doesn't is told before.
-    if (editId !== undefined && message.quotes?.length && !command.replyQuotes)
+    const { gatewayId: engineId } = client.state.connection;
+    // Under an id it always goes as from an app that keeps quotes: one that doesn't is told before,
+    // and before it keeps a copy without them (`look`), which `findSent` would take it out by.
+    if ((command.look || editId !== undefined) && message.quotes?.length && !command.replyQuotes)
       throw new Error(QUOTES_KEPT);
+    if (command.look) return back;
     if (editId === undefined)
       await client.command("queued.take-back", {
         messageId: message.id,
@@ -413,7 +442,8 @@ export const TASK_COMMANDS = {
         throw new GivenBack(error.message, "send-unsure");
       });
     }
-    for (const { id, ...info } of back.attachments) taken.set(id, { info, from: message.id });
+    for (const { id, ...info } of back.attachments)
+      taken.set(id, { info, engineId, from: message.id });
     return back;
   },
   // The chip's state comes from the engine's record, never from the press.
@@ -437,9 +467,28 @@ export const TASK_COMMANDS = {
     }
     const keys = Object.keys(command.answers);
     const given = command.answers[ANSWER];
-    if (keys.length !== 1 || given?.length !== 1) throw new Error(ONE_ANSWER);
-    const answer = answerOf(request, given[0]);
-    const payload = { turnId: request.turnId, requestId: request.id, answer };
+    if (keys.length !== 1 || !given?.length || (given.length > 1 && !request.several))
+      throw new Error(ONE_ANSWER);
+    const answer = given.length === 1 ? answerOf(request, given[0]) : answersOf(request, given);
+    // Codex appends Skip to its choices. A normal answer would become a new message
+    // if the run ends before it arrives. An option or typed answer named Skip still counts.
+    const choice = given[0];
+    if (
+      request.kind === "question" &&
+      typeof choice === "object" &&
+      choice.option === request.options.length - 1 &&
+      "optionId" in answer &&
+      answer.optionId === "decline" &&
+      request.options[choice.option]?.label === "Skip"
+    ) {
+      await client.command("request.skip", { turnId: request.turnId, requestId: request.id });
+      return;
+    }
+    const payload = {
+      ...{ turnId: request.turnId, requestId: request.id, answer },
+      // An engine from before it takes the answer as it did.
+      ...(command.liveOnly && { liveOnly: true }),
+    };
     // A private one goes once. After a drop its question says whether it is needed again.
     if (request.secret)
       await client.commandOnce("request.answer", payload, `private-answer:${randomId()}`);
@@ -467,10 +516,33 @@ export const TASK_COMMANDS = {
   async resolveApproval(command, { client, mine }) {
     const request = requestOf(client, mine(command.key), command.approvalId, "approval");
     const permission = request.action?.computer;
-    // A no to the use of the Mac is a skip, whether or not its card lists a no of its own.
-    if (permission === "consent" && command.decision === "deny") {
+    // A no skips both consent and Mac setup. Setup lists only Open System Settings.
+    if (permission !== undefined && command.decision === "deny") {
       if (command.installClawtrate !== undefined) throw new Error(NO_SUCH_DECISION);
       await client.command("request.skip", { turnId: request.turnId, requestId: request.id });
+      return;
+    }
+    const { readScope } = command;
+    if (readScope !== undefined) {
+      const action = request.action;
+      const offered = action?.readScope;
+      if (
+        command.decision !== "allow-always" ||
+        action?.kind !== "tool" ||
+        action.tool !== "Read" ||
+        !offered ||
+        offered === "once" ||
+        offered.kind !== readScope.kind ||
+        offered.path !== readScope.path ||
+        optionFor(request, "allow-once") !== "allow_once"
+      )
+        throw new Error(NO_SUCH_DECISION);
+      await client.command("request.answer", {
+        turnId: request.turnId,
+        requestId: request.id,
+        // A previous engine understands just this one use. Never send it an unscoped "always".
+        answer: { optionId: "allow_once", readScope },
+      });
       return;
     }
     const optionId = optionFor(request, command.decision);

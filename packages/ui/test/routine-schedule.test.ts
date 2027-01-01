@@ -1,5 +1,5 @@
 import type { Routine } from "@clawtrate/core";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fullWhen,
   frequent,
@@ -16,6 +16,11 @@ import {
 } from "../src/routines/schedule.ts";
 
 const NY = "America/New_York";
+// The person is in New York too, whichever zone the computer running this is in.
+beforeEach(() => {
+  vi.stubEnv("TZ", NY);
+  return () => void vi.unstubAllEnvs();
+});
 // Wed Nov 18 2026, 10:00 AM in New York.
 const NOW = zonedTime(2026, 11, 18, 10, 0, NY);
 const schedule = (over: Partial<Routine["schedule"]>): Routine["schedule"] => ({
@@ -76,6 +81,34 @@ it("#3612: the day of a missed run follows the routine's calendar across the clo
   );
 });
 
+it("#6703: the line for several missed days says from which to which, and how many", () => {
+  const line = {
+    kind: "routine-missed",
+    ...{ routineId: "shelf", name: "Shelf count", timeZone: "UTC" },
+    ...{ dueAt: Date.parse("2026-12-10T08:15Z"), wallAt: Date.parse("2026-12-10T08:15Z") },
+  } as const;
+  const words = (since: string, days: number, now = "2026-12-10T18:00Z") =>
+    missedRunWords(
+      { ...line, sinceWallAt: Date.parse(since), days },
+      Date.parse(now),
+      "this Mac was asleep",
+    );
+  expect(words("2026-12-08T08:15Z", 3)).toBe(
+    "“Shelf count” didn't run Tue to Thu (3 days): this Mac was asleep.",
+  );
+  // A week back or more, a weekday alone would be another day's.
+  expect(words("2026-12-02T08:15Z", 7)).toBe(
+    "“Shelf count” didn't run Dec 2 to Dec 10 (7 days): this Mac was asleep.",
+  );
+  expect(words("2026-12-08T08:15Z", 3, "2026-12-20T18:00Z")).toBe(
+    "“Shelf count” didn't run Dec 8 to Dec 10 (3 days): this Mac was asleep.",
+  );
+  // Twice on one day: no one time of it.
+  expect(words("2026-12-10T06:15Z", 1)).toBe(
+    "“Shelf count” didn't run today: this Mac was asleep.",
+  );
+});
+
 describe("F-191: a schedule in words", () => {
   it("names the common cron schedules and shows any other as written", () => {
     expect(scheduleWords(schedule({ expr: "0 8 * * 1-5", tz: NY }))).toEqual({
@@ -128,6 +161,29 @@ describe("F-353: times in a zone", () => {
   });
 });
 
+it("#6513: neither a calendar time nor a daily band predicts a skipped next run", () => {
+  const skipAt = zonedTime(2026, 11, 19, 8, 0, NY);
+  for (const [plan, step] of [
+    [schedule({ expr: "0 8 * * *", tz: NY }), 86_400_000],
+    [schedule({ kind: "every", everyMs: 3_600_000 }), 3_600_000],
+  ] as const) {
+    const job = routine({ schedule: plan, nextRunAt: skipAt, skipAt });
+    const following = skipAt + step;
+    expect(occurrences(job, NOW, following + 1, true)).toEqual([following]);
+    expect(hasOccurrence(job, NOW, following, true)).toBe(false);
+    expect(hasOccurrence(job, NOW, following + 1, true)).toBe(true);
+  }
+});
+
+it("#6513: the engine calendar leaves out a skipped cron time after the clock goes back", () => {
+  const skipAt = zonedTime(2026, 11, 20, 8, 0, NY);
+  const daily = routine({ schedule: schedule({ expr: "0 8 * * *", tz: NY }), skipAt });
+  const tomorrow = zonedTime(2026, 11, 21, 8, 0, NY);
+  expect(occurrences(daily, NOW, tomorrow + 1, true)).toEqual([daily.nextRunAt, tomorrow]);
+  expect(hasOccurrence(daily, skipAt, tomorrow, true)).toBe(false);
+  expect(hasOccurrence(daily, skipAt, tomorrow + 1, true)).toBe(true);
+});
+
 describe("F-197: occurrences", () => {
   const week = [NOW, NOW + 7 * 86_400_000] as const;
   it("follow the cron schedule in the routine's zone", () => {
@@ -149,6 +205,21 @@ describe("F-197: occurrences", () => {
     expect(frequent(every)).toBe(true);
     expect(frequent(routine())).toBe(false);
     expect(occurrences(routine({ enabled: false }), ...week)).toEqual([]);
+  });
+  it("#6513: leave out a skipped time that comes after the next run", () => {
+    const skipAt = zonedTime(2026, 11, 20, 8, 0, NY);
+    const daily = { schedule: schedule({ expr: "0 8 * * *", tz: NY }), skipAt };
+    const steps = { schedule: schedule({ kind: "every", everyMs: 86_400_000 }), skipAt };
+    for (const over of [daily, steps]) {
+      const skipped = routine(over);
+      const days = [19, 20, 21].map((day) => zonedTime(2026, 11, day, 0, 0, NY));
+      expect(occurrences(skipped, days[0]!, days[2]! + 86_400_000)).toEqual([
+        skipped.nextRunAt,
+        zonedTime(2026, 11, 21, 8, 0, NY),
+      ]);
+      expect(hasOccurrence(skipped, days[1]!, days[2]!)).toBe(false);
+      expect(hasOccurrence(skipped, days[1]!, days[2]! + 86_400_000)).toBe(true);
+    }
   });
   // The expected instants are what OpenClaw 2026.10.6's own scheduler
   // (`computeNextRunAtMs`, croner) returned for these schedules, one after another.

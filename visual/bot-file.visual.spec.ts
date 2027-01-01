@@ -5,6 +5,7 @@
 // here is made up.
 import { test, type Locator, type Page } from "@playwright/test";
 import type { BridgeCommand, ClawtrateBridge, ClawtrateState } from "../packages/core/src/index.ts";
+import { IMPORT_NEEDS_FILE_CHECK } from "../packages/core/src/index.ts";
 import { contextFor, expect, openFixture, settle, showList, SIZES } from "./fixture.ts";
 
 const PIP = "scene=main&bot=pip&panel=open&tab=settings";
@@ -59,10 +60,17 @@ const giveFiles = (page: Page, files: Given[], left: string[] = [], unsure = fal
       };
       w.clawtrateFixture.setState((state) => ({
         ...state,
-        connection: { ...state.connection, engine: true, computer: "this Mac" },
+        connection: {
+          ...state.connection,
+          engine: true,
+          computer: "this Mac",
+          importFileTarget: true,
+        },
       }));
       const invoke = w.clawtrateFixture.invoke.bind(w.clawtrateFixture);
       w.clawtrateFixture.invoke = (async (command: BridgeCommand) => {
+        if (command.type === "readBotMade" && left.length && !unsure)
+          return { kind: "made", botId: "wren" };
         if (command.type === "readBotReference")
           return files.find((file) => file.name === command.name);
         const answer = (await invoke(command as never)) as { kind?: string };
@@ -76,6 +84,11 @@ const giveFiles = (page: Page, files: Given[], left: string[] = [], unsure = fal
               ...(imported && { imported }),
             })),
           };
+        if (command.type === "importBot" && answer.kind === "made" && left.length > 0)
+          w.clawtrateFixture.setState((state) => ({
+            ...state,
+            bots: state.bots.map((bot) => (bot.id === "wren" ? { ...bot, botSequence: 5 } : bot)),
+          }));
         return command.type === "importBot" && answer.kind === "made" && left.length > 0
           ? { ...answer, notAdded: left, ...(unsure ? { unsure } : {}) }
           : answer;
@@ -129,9 +142,12 @@ async function openExport(
 }
 
 async function openImport(page: Page, query: string, theme: "dark" | "light" = "dark") {
-  // Import a bot file is on the gateway's menu.
   await openFixture(page, `gateway=on&scene=main&${query}`, theme);
-  // At one pane the gateway's row is on the list.
+  return importFromMenu(page);
+}
+
+async function importFromMenu(page: Page) {
+  // At one pane the computer's menu is on the list.
   await showList(page);
   await page.locator(".rail-footer .gateway-pill").last().click();
   await page.getByRole("menuitem", { name: "Import a bot file…" }).click();
@@ -304,6 +320,74 @@ for (const size of SHOWN) {
 for (const size of SHOWN)
   test.describe(`given files ${size.name}`, () => {
     test.use(contextFor(size, "dark"));
+
+    test("#8666: a newer bot file needs the app on this device and reveals no contents", async ({
+      page,
+    }) => {
+      const dialog = await openImport(page, "engine=on&access=admin");
+      await dialog
+        .getByTestId("import-input")
+        .setInputFiles(asFile({ ...COMES_WITH, formatVersion: 99 }));
+      const refusal = dialog.getByTestId("import-refused");
+      await expect(refusal).toContainText("The Clawtrate app on this device needs an update");
+      await expect(dialog.getByRole("button", { name: "View engine updates" })).toHaveCount(0);
+      await expect(dialog.getByTestId("import-given")).toHaveCount(0);
+      await expect(dialog.getByTestId("import-add")).toHaveCount(0);
+      await settle(page);
+      await expect(refusal).toHaveScreenshot(`import-app-needed-dark-${size.name}.png`);
+      expect(await sentOf(page, "importBot")).toHaveLength(0);
+    });
+
+    test("#8666: a file check refused at Add Bot stays in review without a second attempt", async ({
+      page,
+    }) => {
+      const dialog = await openImport(page, "engine=on&access=admin");
+      await giveFiles(page, []);
+      await holds(page, "importBot", {
+        kind: "not-sent",
+        why: "unsent",
+        message: IMPORT_NEEDS_FILE_CHECK,
+      });
+      await dialog.getByTestId("import-input").setInputFiles(asFile(COMES_WITH));
+      await dialog.getByTestId("import-add").click();
+      await goOn(page);
+      await expect(dialog.getByTestId("import-files-update")).toContainText(
+        "The engine on this Mac needs an update",
+      );
+      await expect(dialog.getByTestId("import-add")).toBeDisabled();
+      await expect(dialog.getByTestId("import-given")).toContainText(TRIP.name);
+      expect(await sentOf(page, "giveBotFiles")).toHaveLength(0);
+    });
+
+    test("#8666: Add Bot waits for a checked file destination and keeps both files in review", async ({
+      page,
+    }) => {
+      const dialog = await openImport(page, "engine=on&access=admin");
+      await giveFiles(page, []);
+      await page.evaluate(() => {
+        const { clawtrateFixture: fixture } = window as unknown as {
+          clawtrateFixture: { setState(next: (state: ClawtrateState) => ClawtrateState): void };
+        };
+        fixture.setState((state) => ({
+          ...state,
+          connection: { ...state.connection, importFileTarget: false, serverVersion: "9.0.0" },
+          engineUpdate: { phase: "available", current: "9.0.0", newest: "9.1.0" },
+        }));
+      });
+      await dialog.getByTestId("import-input").setInputFiles(asFile(COMES_WITH));
+      const notice = dialog.getByTestId("import-files-update");
+      await expect(notice).toContainText("The engine on this Mac needs an update");
+      await expect(dialog.getByTestId("import-add")).toBeDisabled();
+      for (const file of [TRIP, NOTES])
+        await expect(dialog.getByTestId("import-given")).toContainText(file.name);
+      await settle(page);
+      await expect(notice).toHaveScreenshot(`import-engine-needed-dark-${size.name}.png`);
+      await notice.getByRole("button", { name: "View engine updates" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.getByTestId("updates-computers")).toContainText("9.1.0");
+      expect(await sentOf(page, "importBot")).toHaveLength(0);
+      expect(await sentOf(page, "giveBotFiles")).toHaveLength(0);
+    });
 
     test("#3870: Export lists the files you gave the bot, none ticked, and shows a ticked one in full", async ({
       page,
@@ -549,8 +633,9 @@ for (const size of SHOWN)
       );
       await dialog.getByTestId("import-add").click();
       await expect(dialog.getByTestId("import-not-added")).toHaveText(
-        "Robin was made, but trip.txt may not have been added. Look on its Knowledge page.",
+        "Robin was made, but trip.txt may not have been added.",
       );
+      await expect(dialog.getByRole("button", { name: "Open", exact: true })).toHaveCount(0);
       await settle(page);
       await expect(page).toHaveScreenshot(`import-bot-unsure-${size.name}.png`);
     });
@@ -631,6 +716,49 @@ for (const size of SHOWN)
       await expect(page).toHaveScreenshot(`import-bot-not-there-${size.name}.png`);
       expect(await sentOf(page, "importBot")).toHaveLength(1);
     });
+
+    test("#7150: on another computer the review keeps what was typed under a note, and Add Bot waits until its own is back", async ({
+      page,
+    }) => {
+      // The form remembers the computer it opened on. Start on this Mac's engine.
+      await openFixture(page, "scene=main&engine=on&access=admin");
+      const own = await page.evaluate(
+        () =>
+          (window as unknown as { clawtrateFixture: ClawtrateBridge }).clawtrateFixture.getState()
+            .connection,
+      );
+      expect(own).toMatchObject({ engine: true, computer: "this Mac" });
+      const dialog = await importFromMenu(page);
+      await dialog.getByTestId("import-input").setInputFiles(asFile(FILE));
+      await dialog.getByTestId("import-name").fill("Wren two");
+      await dialog.getByTestId("import-job").fill("Says when to water.");
+      const add = dialog.getByTestId("import-add");
+      await expect(add).toBeEnabled();
+
+      await connection(page, { gatewayId: "another", computer: "studio", connectedAt: 1 });
+      const note = dialog.getByTestId("import-elsewhere");
+      await expect(note).toHaveText(
+        "Clawtrate is now connected to another computer. What you typed stays here. Go back to this Mac to finish.",
+      );
+      await expect(note).toBeInViewport();
+      await expect(add).toBeDisabled();
+      await expect(dialog.getByTestId("import-name")).toHaveValue("Wren two");
+      await settle(page);
+      await expect(dialog).toHaveScreenshot(`import-bot-elsewhere-${size.name}.png`);
+
+      await connection(page, {
+        gatewayId: own.gatewayId,
+        computer: own.computer!,
+        connectedAt: 2,
+      });
+      await expect(note).toHaveCount(0);
+      await expect(dialog.getByTestId("import-job")).toHaveValue("Says when to water.");
+      await add.click();
+      await expect(dialog).toHaveCount(0);
+      expect(await sentOf(page, "importBot")).toEqual([
+        expect.objectContaining({ name: "Wren two" }),
+      ]);
+    });
   });
 
 test.describe("half way", () => {
@@ -679,6 +807,16 @@ test.describe("half way", () => {
       await expect(button).toBeDisabled();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeVisible();
+    // The engine lists each bot with its creation event, which Open holds it to.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        clawtrateFixture: { setState(next: (state: ClawtrateState) => ClawtrateState): void };
+      };
+      w.clawtrateFixture.setState((state) => ({
+        ...state,
+        bots: state.bots.map((bot) => (bot.name === "Wren" ? { ...bot, botSequence: 5 } : bot)),
+      }));
+    });
     await goOn(page);
     await expect(dialog.getByTestId("import-not-added")).toContainText(NOTES.name);
     await expect(dialog.getByRole("button", { name: "Open" })).toBeEnabled();

@@ -177,6 +177,7 @@ function RailHarness(props: RailProps) {
     onOpen: () => {},
     onShowList: () => {},
     onShowWaiting: () => false,
+    onShowCard: () => {},
     onOpenSettings: () => {},
     onNewBot: () => {},
     inert: false,
@@ -216,6 +217,13 @@ export const textOf = (node: Instance): string => {
   walk(node.props.children);
   return parts.join("");
 };
+
+/** Every word drawn under `root`: `textOf` reads what one element was given, not what it drew. */
+export const drawnText = (root: Instance): string =>
+  root
+    .findAll(({ type }) => typeof type === "string")
+    .flatMap(({ props }) => [props.children].flat(9).filter((each) => typeof each === "string"))
+    .join(" ");
 
 export const waitUntil = async (check: () => boolean, label: string, timeoutMs = 4_000) => {
   const start = Date.now();

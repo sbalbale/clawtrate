@@ -74,13 +74,15 @@ class Box extends Part {
 }
 /** The chat's place in the window: the box drawn there now, and what in it has the keyboard. */
 let box: Box | null = null;
-const inChat = new Part();
+/** The chat's words, at their end. */
+const inChat = Object.assign(new Part(), { scrollHeight: 400, scrollTop: 0, clientHeight: 400 });
 const conversation = Object.assign(new Part(), {
   contains: (each: unknown) => each === box || each === inChat,
 });
 const main = Object.assign(new Part(), {
   querySelector: (selector: string) =>
-    selector === ".composer-input" ? box : selector === ".conversation" ? conversation : null,
+    ({ ".composer-input": box, ".conversation": conversation, ".transcript": inChat })[selector] ??
+    null,
 });
 const keys = new Set<(event: object) => void>();
 let dialog: Part | null = null;
@@ -107,7 +109,13 @@ beforeAll(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      read: (entries: { contentRect: { width: number } }[]) => void;
+      constructor(read: (entries: { contentRect: { width: number } }[]) => void) {
+        this.read = read;
+      }
+      observe(node: unknown) {
+        if (node === main) this.read([{ contentRect: main.getBoundingClientRect() }]);
+      }
       disconnect() {}
     },
   );
@@ -131,7 +139,7 @@ afterEach(async () => {
 });
 
 /** The window on Otto's task "Plan", its draft `WORDS` linking the task "Menu". */
-async function plan() {
+async function plan(panel?: Part) {
   const on = { gatewayId: `caret-${++engines}`, target: 1, connectedAt: 9 };
   const ready = (key: string) => ({
     ...emptyActivity,
@@ -188,6 +196,9 @@ async function plan() {
       {
         createNodeMock: ({ props }: { props: Record<string, unknown> }) => {
           if (props.className === "main-pane") return main;
+          if (props["data-testid"] === "work-panel") return panel ?? null;
+          // What the way back from a look is drawn over.
+          if (props.className === "transcript-wrap") return new Part();
           if (props["data-testid"] !== "composer-input") return null;
           return (box = new Box(props.value as string));
         },
@@ -196,7 +207,10 @@ async function plan() {
   });
   const field = () => tree.root.findAllByProps({ "data-testid": "composer-input" })[0]!;
   const button = (label: string) =>
-    tree.root.findAll(({ type, props }) => type === "button" && props["aria-label"] === label)[0]!;
+    tree.root.findAll(
+      ({ type, props }) =>
+        type === "button" && (props["aria-label"] === label || props.title === label),
+    )[0]!;
   /** The row of "Plan" in the sidebar. */
   const row = async () => {
     const [plan] = tree.root.findAll(
@@ -246,6 +260,38 @@ async function plan() {
   };
 }
 
+it("#7183: Tab reaches the folder filter both ways when no file matches in the drawer", async () => {
+  const stop = (tag: string) =>
+    Object.assign(new Part(), { tag, tabIndex: 0, matches: () => false });
+  const first = stop("button");
+  const refresh = stop("button");
+  const filter = stop("input");
+  const controls = [first, refresh, filter];
+  const panel = Object.assign(new Part(), {
+    contains: (node: unknown) => controls.some((each) => each === node),
+    querySelectorAll: (selector: string) =>
+      controls.filter((each) => selector.split(/,\s*/).includes(each.tag)),
+  });
+  await plan(panel);
+  const press = async (key: string, shiftKey = false) => {
+    const preventDefault = vi.fn();
+    const event = { key, shiftKey, metaKey: key !== "Tab", preventDefault, target: null };
+    await act(async () => [...keys].forEach((listener) => listener(event)));
+    return preventDefault;
+  };
+  await press("\\");
+  expect(tree.root.findAllByProps({ "data-testid": "work-panel" })[0]?.props.role).toBe("dialog");
+  refresh.focus();
+  // Between the controls, native Tab moves the keyboard. Only the ends wrap.
+  expect(await press("Tab")).not.toHaveBeenCalled();
+  filter.focus();
+  expect(await press("Tab", true)).not.toHaveBeenCalled();
+  await press("Tab");
+  expect(document.activeElement).toBe(first);
+  await press("Tab", true);
+  expect(document.activeElement).toBe(filter);
+});
+
 it.each([
   ["caret", 18, "none", "an early "],
   ["selection", 14, "backward", "for an early "],
@@ -278,6 +324,27 @@ it("#6488: of a secret answer in the box nothing is kept for the way back, so it
   expect([box!.value, box!.selectionStart]).toEqual([WORDS, WORDS.length]);
   expect(document.activeElement).not.toBe(box);
 });
+
+it.each([
+  ["unchanged", WORDS, "Save Saturday for an early dinner."],
+  ["changed meanwhile", "Save Sunday for ", "Save Sunday for an early "],
+])(
+  "#6479 #6488: Back to the draft, pressed over the task it links, goes on typing in a draft %s",
+  async (_, words, typed) => {
+    const at = await plan();
+    box!.setSelectionRange(18, 18);
+    await at.press("Open Menu");
+    // The task opened has the keyboard, to be read.
+    expect(document.activeElement).toBe(inChat);
+    at.write("plan", words);
+    // The button is over the chat's words.
+    await at.press("Back to Plan", inChat);
+    expect(document.activeElement).toBe(box);
+    await at.type("an early ");
+    expect(at.draft("plan")).toBe(typed);
+    expect(at.sent).toEqual([]);
+  },
+);
 
 it("#6488: words changed meanwhile keep the end of the draft, where it opens", async () => {
   const at = await plan();

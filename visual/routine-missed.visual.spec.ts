@@ -103,12 +103,12 @@ for (const theme of ["dark", "light"] as const) {
       await expect(page.getByText(old, { exact: true })).toBeVisible();
       await expect(page.getByText("was missed at")).toHaveCount(1);
       await expect(page.getByTestId("engine-line")).toHaveText([
-        "“Weekly report” didn't run Dec 11: this computer was asleep or Clawtrate was closed at 7:30 AM.",
-        "“Last week” didn't run Saturday: this computer was asleep or Clawtrate was closed at 7:30 AM.",
-        "“Garden” didn't run Wednesday: this computer was asleep or Clawtrate was closed at 7:30 AM.",
+        "“Weekly report” didn't run Dec 11: this computer was asleep or Clawtrate was closed at 7:30 AM New York time.",
+        "“Last week” didn't run Saturday: this computer was asleep or Clawtrate was closed at 7:30 AM New York time.",
+        "“Garden” didn't run Wednesday: this computer was asleep or Clawtrate was closed at 7:30 AM New York time.",
         "“A_B” didn't run Dec 17: this computer was asleep or Clawtrate was closed at 7:30 AM.",
-        "“Morning brief” didn't run yesterday: this computer was asleep or Clawtrate was closed at 7:30 AM.",
-        "“Backups” didn't run today: this computer was asleep or Clawtrate was closed at 7:30 AM.",
+        "“Morning brief” didn't run yesterday: this computer was asleep or Clawtrate was closed at 7:30 AM New York time.",
+        "“Backups” didn't run today: this computer was asleep or Clawtrate was closed at 7:30 AM New York time.",
       ]);
       await expect(page.getByTestId("transcript")).toHaveScreenshot(
         `routine-missed-${theme}-1440.png`,
@@ -125,7 +125,7 @@ for (const theme of ["dark", "light"] as const) {
         await open(page, theme, "Garden studio", [earlier, missed(18, longName)]);
         const line = page.getByTestId("engine-line");
         await expect(line).toHaveText(
-          `“${longName}” didn't run yesterday: Garden studio was away at 7:30 AM.`,
+          `“${longName}” didn't run yesterday: Garden studio was away at 7:30 AM New York time.`,
         );
         await expect(line).toBeInViewport();
         expect(
@@ -193,7 +193,7 @@ for (const size of [SIZES.find((each) => each.name === "1440")!, SIZES.find((eac
       const lines = page.getByTestId("engine-line");
       const run = await backupReview(page, name);
       const notice = (day: string) =>
-        `“${name}” didn't run ${day}: this Mac was asleep or Clawtrate was closed at 7:30 AM.`;
+        `“${name}” didn't run ${day}: this Mac was asleep or Clawtrate was closed at 7:30 AM New York time.`;
       const notices = [notice("Wednesday"), notice("today")];
       await expect(lines.or(run)).toHaveText([...notices, "Run now"]);
       const buttons = page.getByRole("button", { name: `Run now: ${name}`, exact: true });
@@ -222,6 +222,65 @@ for (const size of [SIZES.find((each) => each.name === "1440")!, SIZES.find((eac
       expect(sent).toMatchObject([
         { id: "routine-backup", runGuard: expect.stringMatching(/^[0-9a-f]{64}$/u) },
       ]);
+    });
+  });
+
+// The same check with files: a name far wider than the phone, and one of the two gone.
+for (const size of [SIZES.find((each) => each.name === "1440")!, SIZES.find((each) => each.phone)!])
+  test.describe(`#6698: the files of a missed routine's review, ${size.name}`, () => {
+    test.use({ ...contextFor(size, "dark"), timezoneId: "UTC" });
+    const name = "Nightly backup check";
+    const long = `${"Overnight-backup-checklist-for-the-media-box-and-the-two-drives-in-the-garden-studio-".repeat(2)}final.xlsx`;
+    const openWith = async (page: Page, files: string) => {
+      const items = [missed(19, name, "routine-backup")];
+      await open(page, "dark", "this Mac", items, `&routines=on&routinefiles=${files}`);
+      await page.evaluate(() => {
+        const { clawtrateFixture } = window as unknown as { clawtrateFixture: Fixture };
+        clawtrateFixture.setState((state) => ({
+          ...state,
+          routines: {
+            ...state.routines,
+            routines: state.routines.routines.map((each) =>
+              each.id === "routine-backup"
+                ? { ...each, lastStatus: "skipped", lastSkip: "missed", lastError: null }
+                : each,
+            ),
+          },
+        }));
+      });
+    };
+
+    test("#6698: the review names the files its run is given, and a long name wraps inside it", async ({
+      page,
+    }) => {
+      await openWith(page, "backup");
+      await backupReview(page, name);
+      const review = page.getByTestId("run-review");
+      await expect(review.getByTestId("run-review-files")).toHaveText(`Files: ${long}, Sizes.csv`);
+      expect(
+        await review.evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth,
+        ),
+      ).toBe(true);
+      await expect(page.getByTestId("transcript")).toHaveScreenshot(
+        `routine-missed-files-dark-${size.name}.png`,
+      );
+    });
+
+    test("#6698: with a file missing the review names it and offers no Run now", async ({
+      page,
+    }) => {
+      await openWith(page, "backup-lost");
+      const review = page.getByTestId("run-review");
+      await expect(review.getByRole("status")).toHaveText(
+        "Sizes.csv is missing. This routine won't run until you choose it again.",
+      );
+      await expect(review.getByRole("button")).toHaveText(["Check again"]);
+      await expect(page.getByRole("button", { name: `Run now: ${name}` })).toHaveCount(0);
+      await expect(page.getByTestId("transcript")).toHaveScreenshot(
+        `routine-missed-file-gone-dark-${size.name}.png`,
+      );
     });
   });
 

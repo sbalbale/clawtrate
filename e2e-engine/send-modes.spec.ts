@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { devRunDir } from "../apps/desktop/src/host/runtime.ts";
 import { stopChild } from "../e2e/global-setup.ts";
+import { answerRow } from "./answers.ts";
 import { cleanUpEngine, engineRecord, startEngineHost } from "./global-setup.ts";
 import { seedBot } from "./seed.ts";
 
@@ -22,6 +23,12 @@ const tasksOf = (page: Page, bot: string) => page.getByRole("list", { name: `${b
 const botRow = (page: Page, bot: string) =>
   page.getByTestId("bot-list").getByRole("button", { name: new RegExp(`^${bot}(,|$)`) });
 const said = (page: Page, text: string) => transcript(page).getByText(text, { exact: true });
+/** Scrolls to a choice and presses it once it takes a press: one that just moved waits (#7286). */
+async function pressStill(choice: Locator) {
+  await choice.scrollIntoViewIfNeeded();
+  await choice.focus();
+  await choice.click();
+}
 
 /** The scripted replies: to a message that asks for nothing, to an approval, to a question. */
 const HELLO = "Hello from the scripted bot.";
@@ -248,7 +255,7 @@ test("F-468: a question holds a message typed while it is pending, and answering
   await expect(row.getByRole("button")).toHaveText(["Edit", "Cancel"]);
   await expect(said(page, "Also keep the seedlings warm.")).toHaveCount(0);
 
-  await card.getByRole("radio", { name: "North bed" }).click();
+  await card.getByRole("button", { name: "North bed" }).click();
   await expect(row).toHaveCount(0);
   await expect(said(page, WATERED)).toHaveCount(1);
   await expect(said(page, "Also keep the seedlings warm.")).toHaveCount(1);
@@ -292,7 +299,7 @@ test("#6328: words in the box as a question comes wait behind it as a message, a
   await expect(card).toHaveAttribute("data-state", "pending");
   await expect(said(page, "Also keep the seedlings warm.")).toHaveCount(0);
 
-  await card.getByRole("radio", { name: "North bed" }).click();
+  await card.getByRole("button", { name: "North bed" }).click();
   await expect(said(page, WATERED)).toHaveCount(1);
   await expect(row).toHaveCount(0);
   await expect(said(page, "Also keep the seedlings warm.")).toHaveCount(1);
@@ -318,7 +325,7 @@ test("#6328: a file and words in the box as a question comes wait behind it as o
   await expect(row).toContainText("notes.txt");
   await expect(card).toHaveAttribute("data-state", "pending");
 
-  await card.getByRole("radio", { name: "North bed" }).click();
+  await card.getByRole("button", { name: "North bed" }).click();
   await expect(said(page, WATERED)).toHaveCount(1);
   await expect(row).toHaveCount(0);
   await expect(said(page, "Read these notes too.")).toHaveCount(1);
@@ -363,7 +370,8 @@ test("#6328: a message typed on in one window while another begins the answer wa
   await page.goto(URL);
   await botRow(page, "Toadflaxwort").click();
   await expect(card).toHaveAttribute("data-state", "pending");
-  await expect(field(page)).toHaveValue("Also keep the seedlings warm.");
+  // Opened again, the box has the words of both windows (#5866). Together they are a message.
+  await expect(field(page)).toHaveValue("Also keep the seedlings warm.\nThe herb bed");
   await expect(page.getByTestId("as-message")).toBeVisible();
   await field(page).press("Enter");
   await expect(field(page)).toHaveValue("");
@@ -374,7 +382,7 @@ test("#6328: a message typed on in one window while another begins the answer wa
   await field(second).press("Enter");
   await expect(said(page, "The herb bed")).toHaveCount(1);
   await expect(said(page, WATERED)).toHaveCount(1);
-  await expect(said(page, "Also keep the seedlings warm.")).toHaveCount(1);
+  await expect(said(page, "Also keep the seedlings warm. The herb bed")).toHaveCount(1);
 });
 
 test("F-468: Send works at once after Stop and the question still takes an answer", async ({
@@ -398,8 +406,53 @@ test("F-468: Send works at once after Stop and the question still takes an answe
   await expect(said(page, "Send the plan")).toHaveCount(1);
   await expect(said(page, HELLO)).toBeVisible();
   await card.getByRole("radio", { name: "North bed" }).click();
+  await card.getByRole("button", { name: "Send as new message" }).click();
   await expect(card).toHaveCount(0);
   await expect(said(page, "North bed")).toBeVisible();
+});
+
+test("#6447: after Stop, Review and the shortcut go to the question the next run asks, and its answer leaves the earlier one open", async ({
+  page,
+}) => {
+  await newBot(page, "Buckthorn");
+  const cards = page.getByTestId("question-card");
+  await send(page, "Ask me a question");
+  await expect(cards).toHaveCount(1);
+  // The message that waits asks the same question, with the same choices.
+  await send(page, "Ask me a question again", "Alt+Enter");
+  await expect(shelf(page).getByRole("button", { name: "Cancel" })).toBeVisible();
+  await page.getByRole("button", { name: "Stop Buckthorn" }).click();
+  await expect(cards).toHaveCount(2);
+  const [earlier, live] = [cards.first(), cards.last()];
+  await expect(earlier).toContainText(
+    "This run ended. Your answer goes as a new message and waits until the current run is done.",
+  );
+  await expect(live).not.toContainText("This run ended.");
+  await field(page).fill("Order more seeds");
+  const north = live.getByRole("button", { name: "North bed" });
+  await page.getByTestId("needs-you").getByRole("button", { name: "Review" }).click();
+  await expect(north).toBeFocused();
+  await expect(north).toBeInViewport({ ratio: 1 });
+  // Opened again, and at phone width.
+  await page.goto(URL);
+  await botRow(page, "Buckthorn").click();
+  await expect(cards).toHaveCount(2);
+  await page.setViewportSize({ width: 390, height: 650 });
+  await field(page).focus();
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(north).toBeFocused();
+  await expect(north).toBeInViewport({ ratio: 1 });
+  // A choice on the earlier one sends nothing by itself.
+  await pressStill(earlier.getByRole("radio", { name: "South bed" }));
+  await expect(earlier.getByRole("button", { name: "Send as new message" })).toBeEnabled();
+  await expect(shelf(page).filter({ hasText: "South bed" })).toHaveCount(0);
+  await pressStill(north);
+  await expect(said(page, WATERED)).toHaveCount(1);
+  // Said once. The earlier question still offers a choice of the same name.
+  await expect(answerRow(page, "North bed")).toHaveCount(1);
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("This run ended. Your answer goes as a new message.");
+  await expect(field(page)).toHaveValue("Order more seeds");
 });
 
 test("#5356: words typed after Stop answer the open question, as while the bot waited for them", async ({
@@ -465,6 +518,29 @@ test("F-468 F-097: a message queued behind a turn that is stopped runs once the 
   await expect(said(page, "Then send me a summary.")).toHaveCount(1);
   await expect(said(page, HELLO)).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Stop Bergamot" })).toHaveCount(0);
+});
+
+test("#7429: holding Stop leaves the next run alone when the queued message starts", async ({
+  page,
+}) => {
+  await newBot(page, "Salvia");
+  await send(page, "Please wait");
+  await expect(said(page, "Working on it.")).toBeVisible();
+  await send(page, "Ask for approval", "Alt+Enter");
+  await expect(shelf(page)).toContainText("Ask for approval");
+
+  await page.keyboard.down("ControlOrMeta");
+  await page.keyboard.down(".");
+  const card = page.getByTestId("approval-card");
+  await expect(card).toContainText("Turn on the hose?");
+  await expect(page.getByTestId("stop")).toBeVisible();
+  // The key is still down when the second run asks.
+  await page.keyboard.down(".");
+  await page.keyboard.up(".");
+  await page.keyboard.up("ControlOrMeta");
+  await allow(card);
+  await expect(said(page, HOSE)).toHaveCount(1);
+  await expect(transcript(page).getByText(/^Stopped after/)).toHaveCount(1);
 });
 
 test("F-468: a queued message cancelled never runs", async ({ page }) => {

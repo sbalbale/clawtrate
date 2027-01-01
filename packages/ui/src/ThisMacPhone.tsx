@@ -6,6 +6,7 @@
 // in this sheet's state alone while it is open, and its pin only inside its link.
 
 import type {
+  ClawtrateBridge,
   ConnectionState,
   HostInfo,
   KeyMissing,
@@ -18,6 +19,7 @@ import type {
 import { shownComputer } from "@clawtrate/engine/computer-name";
 import { PAIRED_LINES } from "@clawtrate/engine/paired-words";
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { composing } from "./held-keys.ts";
 import { useMachineChange } from "./machine-change.ts";
 import { useBridge } from "./bridge.tsx";
 import { Dialog } from "./bots/Dialog.tsx";
@@ -96,12 +98,9 @@ export const TAILSCALE_WORDS = {
   problems: {
     "not-found": (here: string) =>
       `Tailscale isn't installed on ${here}. Install it and sign in, then press Try again.`,
-    "not-signed-in": (here: string) =>
-      `Tailscale on ${here} isn't signed in. Sign in, then press Try again.`,
-    "not-running": (here: string) =>
-      `Tailscale isn't running on ${here}. Open it, then press Try again.`,
-    "no-https": () =>
-      "HTTPS certificates are off for your Tailscale network. Turn them on in Tailscale's admin console, then press Try again.",
+    "not-signed-in": (here: string) => `Tailscale on ${here} isn't signed in.`,
+    "not-running": (here: string) => `Tailscale isn't running on ${here}.`,
+    "no-https": () => "HTTPS certificates are off for your Tailscale network.",
     version: (here: string) => `Tailscale on ${here} is too old. Update it, then press Try again.`,
     "not-supported": (here: string) => `Clawtrate can't use Tailscale on ${here}.`,
     "no-port": (here: string) =>
@@ -148,6 +147,16 @@ export const TAILSCALE_LOOK_WORDS = {
 /** The look's line, where the engine last saw Tailscale `on` or not. */
 export const tailscaleLookLine = (looking: Exclude<TailscaleLooking, null>, on: boolean) =>
   looking === "slow" && on ? TAILSCALE_LOOK_WORDS.slowOn : TAILSCALE_LOOK_WORDS[looking];
+
+/** Only certificates open in the browser. A stopped or signed-out client needs the app. */
+export function tailscaleOpener(
+  reason: TailscaleProblem | undefined,
+  bridge: Pick<ClawtrateBridge, "openTailscaleApp" | "openTailscaleCertificates">,
+) {
+  if (reason === "no-https") return bridge.openTailscaleCertificates;
+  if (reason === "not-running" || reason === "not-signed-in") return bridge.openTailscaleApp;
+  return undefined;
+}
 
 /** The words of a Tailscale failure, as the table has them. */
 export const tailscaleLine = (reason: TailscaleProblem, here: string) =>
@@ -692,6 +701,28 @@ export function ThisMacSharing({ connection }: { connection: ConnectionState }) 
   );
 }
 
+/** A new window listens once it has the engine's state. Repeated presses keep the same sheet. */
+export function DeviceMenuSheet({ connection }: { connection: ConnectionState }) {
+  const bridge = useBridge();
+  const [opened, setOpened] = useState(false);
+  useEffect(
+    () =>
+      bridge.onConnectDevice?.(() => {
+        // The same sheet may already be open from this computer's page.
+        if (!document.getElementById("phone-sheet-title")) setOpened(true);
+      }),
+    [bridge],
+  );
+  return opened ? (
+    <ThisMacPhoneSheet
+      connection={connection}
+      initial="recorded"
+      fromMenu
+      onClose={() => setOpened(false)}
+    />
+  ) : null;
+}
+
 /**
  * The sheet, opened on `initial`: the code, the ways to turn on, or why the Wi-Fi couldn't.
  * `recorded`: the last two as the engine records them, also as that changes, until the Wi-Fi's
@@ -700,11 +731,13 @@ export function ThisMacSharing({ connection }: { connection: ConnectionState }) 
 export function ThisMacPhoneSheet({
   connection,
   initial,
+  fromMenu = false,
   forPhone = false,
   onClose,
 }: {
   connection: ConnectionState;
   initial: WifiScreen | "recorded";
+  fromMenu?: boolean;
   /** Opened where only a phone is meant (`PhoneCodeSheet`). */
   forPhone?: boolean;
   onClose: () => void;
@@ -749,6 +782,7 @@ export function ThisMacPhoneSheet({
     };
   }, []);
   const [address, setAddress] = useState<AddressState>(null);
+  const [typed, setTyped] = useState("");
   /** Make a new key's question, open, with what to ask for again once there is one (`AskNewKey`). */
   const [newKey, setNewKey] = useState<{
     then: () => void;
@@ -757,17 +791,24 @@ export function ThisMacPhoneSheet({
   /** A code for the secure address the person typed; the sheet stays on the Wi-Fi while it is made. */
   const askAddress = (text: string) => {
     const mine = ++asked.current;
+    setTyped(text);
     setAddress("busy");
+    // No code: back to the ways from this address's sheet, so the reason shows under its field.
+    const refused = (state: AddressState) => {
+      setMaking(false);
+      setAddress(state);
+      setScreen((now) => (now !== "recorded" && now.kind === "made" ? { kind: "offer" } : now));
+    };
     bridge.invoke({ type: "phoneAddressCode", address: text }).then(
       (answer) => {
         if (mine !== asked.current) return;
-        setMaking(false);
         if (answer.kind !== "made")
-          return setAddress(answer.kind === "no-key" ? askedAgain(address, answer) : "failed");
+          return refused(answer.kind === "no-key" ? askedAgain(address, answer) : "failed");
+        setMaking(false);
         setAddress(null);
         setScreen({ kind: "made", code: answer, host: new URL(text.trim()).host });
       },
-      () => mine === asked.current && setAddress("failed"),
+      () => mine === asked.current && refused("failed"),
     );
   };
   const engineId = connection.gatewayId;
@@ -801,6 +842,18 @@ export function ThisMacPhoneSheet({
       () => mine === asked.current && refused({ kind: "problem", reason: "failed" }),
     );
   };
+  // Only use a way already on. Turning on a listener is a separate choice on this sheet.
+  // Claim the initial press once, including when React repeats the mounting effect.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!fromMenu || started.current) return;
+    started.current = true;
+    if (connection.lan?.listening) ask({ kind: "turning" });
+    else if (connection.tunnel?.on && !connection.tunnel.working && !connection.tunnel.offPending)
+      askTailscale();
+    // A later change of route must never make a code by itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const here = connection.computer ?? "this Mac";
   const code: ShownPhoneCode | null =
     screen.kind === "made"
@@ -824,6 +877,30 @@ export function ThisMacPhoneSheet({
   );
   // One ask at a time on the sheet: each way's button waits while another is under way.
   const busy = screen.kind === "turning" || tailscale.kind === "busy" || address === "busy";
+  const openTailscale = tailscaleOpener(
+    tailscale.kind === "problem" ? tailscale.reason : undefined,
+    bridge,
+  );
+  const showingCode = code !== null;
+  useEffect(() => {
+    if (!openTailscale || busy || showingCode || typeof engineId !== "string") return;
+    // Returning from the app or the certificate page only looks. Turning sharing on still takes a press.
+    let live = true;
+    const look = () => {
+      const mine = asked.current;
+      void bridge.invoke({ type: "phoneTailscaleLook", engineId }).then(
+        (answer) => {
+          if (live && answer.kind === "looked" && mine === asked.current) setTailscale(null);
+        },
+        () => {},
+      );
+    };
+    window.addEventListener("focus", look);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", look);
+    };
+  }, [bridge, busy, openTailscale, showingCode, engineId]);
   return (
     <Dialog
       kind="confirm"
@@ -867,6 +944,7 @@ export function ThisMacPhoneSheet({
           forPhone={forPhone}
           here={here}
           address={address}
+          typed={typed}
           wifi={connection.lan !== undefined}
           wifiOn={connection.lan?.listening === true}
           busy={busy}
@@ -878,6 +956,7 @@ export function ThisMacPhoneSheet({
                   tunnel: connection.tunnel,
                   looking,
                   onPress: askTailscale,
+                  openTailscale,
                 }
           }
           onTurnOn={() => ask({ kind: "turning" })}
@@ -939,6 +1018,7 @@ export function WifiOffer({
   screen,
   here,
   address = null,
+  typed = "",
   wifi = true,
   wifiOn = false,
   busy = false,
@@ -952,6 +1032,8 @@ export function WifiOffer({
   screen: WifiScreen;
   here: string;
   address?: AddressState;
+  /** The address last asked for, there again when the sheet comes back from its code. */
+  typed?: string;
   /** Whether the same Wi-Fi is offered, and whether it listens already. */
   wifi?: boolean;
   wifiOn?: boolean;
@@ -964,7 +1046,13 @@ export function WifiOffer({
    * look at it says, and the press.
    */
   tailscale?:
-    | { step: TailscaleStep; tunnel: TunnelState; looking?: TailscaleLooking; onPress: () => void }
+    | {
+        step: TailscaleStep;
+        tunnel: TunnelState;
+        looking?: TailscaleLooking;
+        onPress: () => void;
+        openTailscale?: (() => Promise<boolean>) | undefined;
+      }
     | undefined;
   onTurnOn: () => void;
   onAddress?: (text: string) => void;
@@ -973,8 +1061,8 @@ export function WifiOffer({
 }) {
   const info = useId();
   const tailscaleInfo = useId();
-  const [unfolded, setUnfolded] = useState(false);
-  const [text, setText] = useState("");
+  const [unfolded, setUnfolded] = useState(address !== null);
+  const [text, setText] = useState(typed);
   const turning = screen.kind === "turning";
   const wifiMain = useRef<HTMLButtonElement>(null);
   const tailscaleMain = useRef<HTMLButtonElement>(null);
@@ -987,6 +1075,9 @@ export function WifiOffer({
       wifiMain.current?.focus({ preventScroll: true });
     hadChoice.current = unreadable;
   }, [unreadable]);
+  const certificatesOff =
+    tailscale?.step.kind === "problem" && tailscale.step.reason === "no-https";
+  const wifiInstead = certificatesOff && screen.kind === "offer";
   const wifiWords = turning
     ? wifiOn
       ? WIFI_WORDS.making
@@ -995,9 +1086,11 @@ export function WifiOffer({
       ? KEY_WORDS.make
       : screen.kind === "problem"
         ? WIFI_WORDS.tryAgain
-        : wifiOn
-          ? WIFI_WORDS.makeCode
-          : WIFI_WORDS.turnOn;
+        : wifiInstead
+          ? "Use Wi-Fi instead"
+          : wifiOn
+            ? WIFI_WORDS.makeCode
+            : WIFI_WORDS.turnOn;
   return (
     <div className="b-confirm other-sheet phone-sheet" data-screen={screen.kind}>
       <PhoneSheetHead
@@ -1022,7 +1115,7 @@ export function WifiOffer({
               data-b-focus
               ref={wifiMain}
               aria-disabled={busy || turning || undefined}
-              aria-label={tailscale ? `${wifiWords}, Wi-Fi` : undefined}
+              aria-label={tailscale && !wifiInstead ? `${wifiWords}, Wi-Fi` : undefined}
               onClick={() => {
                 if (busy || turning) return;
                 if (noKey) onNewKey(onTurnOn, wifiMain);
@@ -1083,6 +1176,9 @@ export function WifiOffer({
             : tailscaleLine(tailscale.step.reason, here)}
         </p>
       )}
+      {tailscale?.step.kind === "problem" && tailscale.openTailscale && (
+        <OpenTailscale key={tailscale.step.reason} open={tailscale.openTailscale} busy={busy} />
+      )}
       {tailscale?.step.kind === "no-key" && keyUnreadable(tailscale.step.answer) && (
         <NewKeyChoice
           way={wifi ? "Tailscale" : undefined}
@@ -1111,6 +1207,34 @@ export function WifiOffer({
         />
       )}
     </div>
+  );
+}
+
+export function OpenTailscale({ open, busy }: { open: () => Promise<boolean>; busy: boolean }) {
+  const [opening, setOpening] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className="button"
+        aria-disabled={busy || opening || undefined}
+        onClick={async () => {
+          if (busy || opening) return;
+          setOpening(true);
+          setFailed(false);
+          setFailed(!(await open().catch(() => false)));
+          setOpening(false);
+        }}
+      >
+        Open Tailscale
+      </button>
+      {failed && (
+        <p className="phone-stop" role="alert">
+          Clawtrate couldn't open Tailscale.
+        </p>
+      )}
+    </>
   );
 }
 
@@ -1240,6 +1364,7 @@ export function AddressFields({
           value={text}
           onChange={(event) => onText(event.target.value)}
           onKeyDown={(event) => {
+            if (composing(event)) return;
             if (event.key !== "Enter") return;
             // The press is this field's alone, and a held key makes no code (#5578).
             event.preventDefault();
@@ -1329,6 +1454,18 @@ function TurnOffTailscale({
   const [step, setStep] = useState<TailscaleOffStep>({ kind: "asking" });
   const here = connection.computer ?? "this Mac";
   const engineId = connection.gatewayId;
+  const open = tailscaleOpener(
+    step.kind === "ended" && step.answer.kind === "failed" ? step.answer.reason : undefined,
+    bridge,
+  );
+  useEffect(() => {
+    if (!open || typeof engineId !== "string") return;
+    const look = () => {
+      void bridge.invoke({ type: "phoneTailscaleLook", engineId }).catch(() => {});
+    };
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [open, bridge, engineId]);
   const turnOff = () => {
     if (step.kind === "busy" || typeof engineId !== "string") return;
     setStep({ kind: "busy" });
@@ -1346,19 +1483,27 @@ function TurnOffTailscale({
       testId="tailscale-off"
       role="alertdialog"
     >
-      <TurnOffTailscaleBody here={here} step={step} onCancel={onClose} onTurnOff={turnOff} />
+      <TurnOffTailscaleBody
+        open={open}
+        here={here}
+        step={step}
+        onCancel={onClose}
+        onTurnOff={turnOff}
+      />
     </Dialog>
   );
 }
 
 /** Its content: what it asks, then after a failure why, with Try again, or why it left the entry. */
 export function TurnOffTailscaleBody({
+  open,
   here,
   step,
   onCancel,
   onTurnOff,
 }: {
   here: string;
+  open?: (() => Promise<boolean>) | undefined;
   step: TailscaleOffStep;
   onCancel: () => void;
   onTurnOff: () => void;
@@ -1376,6 +1521,7 @@ export function TurnOffTailscaleBody({
           {tailscaleOffLine(step.answer, here)}
         </p>
       )}
+      {open && <OpenTailscale open={open} busy={false} />}
       <div className="b-actions">
         {left ? (
           <button type="button" className="button" data-b-focus onClick={onCancel}>
