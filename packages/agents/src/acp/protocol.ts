@@ -31,24 +31,21 @@ const numbersOf = (version: string): number[] | undefined =>
   /^v?(\d+)\.(\d+)\.(\d+)/.exec(versionAlone(version))?.slice(1).map(Number);
 
 /**
- * Whether a version is a pre-release, such as "1.5.30-rc.1": one of the words a pre-release takes
- * after its three numbers, not a build's number or a machine's name.
+ * Whether a version has anything after a dash past its three numbers, such as "1.5.30-rc.1",
+ * "1.5.30-1" or "1.5.30-experimental". Which of those is a pre-release can't be told.
  */
-const isPreRelease = (version: string): boolean =>
-  /^v?\d+\.\d+\.\d+-(?:alpha|beta|rc|pre|preview|dev|next|canary|nightly)(?![a-z])/iu.test(
-    versionAlone(version),
-  );
+const isDashed = (version: string): boolean => /^v?\d+\.\d+\.\d+-/u.test(versionAlone(version));
 
 /**
- * Whether `version` is `first` or newer; undefined when it cannot be read. A pre-release of
- * `first` comes before it.
+ * Whether `version` is `first` or newer; undefined when it cannot be read. One with anything after
+ * a dash past the numbers of `first` comes before it, as a pre-release does.
  */
 export function isFrom(version: string, first: string): boolean | undefined {
   const parts = numbersOf(version);
   if (parts === undefined) return undefined;
   const from = numbersOf(first)!;
   const differs = parts.findIndex((part, index) => part !== from[index]);
-  if (differs === -1) return !isPreRelease(version) || isPreRelease(first);
+  if (differs === -1) return !isDashed(version) || isDashed(first);
   return parts[differs]! > from[differs]!;
 }
 

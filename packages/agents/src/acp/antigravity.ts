@@ -16,8 +16,12 @@
 // - Its settings are the session's options `model`, `thought_level` and `mode`.
 // - Signed out, its requests are refused with the protocol's auth-required code. `agy login
 //   --status` ends with 0 signed in and 1 signed out, from 1.5.28; `agy login` is the person's own.
-// - 1.5.30 is the first whose `agy acp` keeps the person's saved permission rules (`allow`, `deny`
-//   and `ask`): no older one runs.
+// - 1.6.4 is the first that runs. 1.5.30 is the first whose `agy acp` keeps the person's saved
+//   permission rules (`allow`, `deny` and `ask`). In 1.6.1 signing in again in one place could sign
+//   out the others on a Mac, and a resumed session could run its commands in its old folder. Until
+//   1.6.2 a permission prompt showed the call as it was asked, not as a hook changed it to run.
+//   Until 1.6.4 `agy acp` asked nothing for its `ask_question` steps, and a question could hang
+//   after a permission check. A version with anything after a dash comes before its release.
 // - It asks with `session/request_permission`, offering Allow and Deny. UNVERIFIED: their kinds.
 // - A session starts in the mode the person's own settings give (`agentMode`, "auto" where it is
 //   offered). A bot that asks first is held to "default", which asks before edits and commands as
@@ -49,9 +53,9 @@ const VERSION_LINE =
   /^(?:google\s+)?(?:(?:agy|antigravity)(?:[\s-]+cli)?\s+)?(?:version:?\s+)?v?(\d{1,9}\.\d{1,9}\.\d{1,9})([-+.][\w.-]*)?(?:\s.*)?$/iu;
 
 /**
- * `agy --version`, read: its version alone ("1.6.4", or "1.6.4-rc.1" for a pre-release) when it
- * printed one line that holds a version, and nothing else. Undefined for anything else, such as the three lines of an editor's
- * launcher.
+ * `agy --version`, read: its version alone ("1.6.4", or "1.6.4-rc.1" with what follows a dash)
+ * when it printed one line that holds a version, and nothing else. Undefined for anything else,
+ * such as the three lines of an editor's launcher.
  */
 export function antigravityVersion(stdout: string): string | undefined {
   const lines = stdout
@@ -61,8 +65,8 @@ export function antigravityVersion(stdout: string): string | undefined {
     .filter((line) => line !== "");
   const match = lines.length === 1 ? VERSION_LINE.exec(lines[0]!) : null;
   if (match === null) return undefined;
-  // A pre-release keeps its word, so it comes before its release (`isFrom`).
-  return match[1]! + (match[2]?.match(/^-[a-z][\w.-]*/iu)?.[0] ?? "");
+  // What follows a dash is kept, so it comes before its release (`isFrom`).
+  return match[1]! + (match[2]?.match(/^-[\w.-]+/u)?.[0] ?? "");
 }
 
 /** The most models a look keeps from a session's list; a list past it is cut there. */
@@ -107,8 +111,8 @@ export const ANTIGRAVITY: AcpAgent = {
   windowsInstall: antigravityWindowsInstall,
   ownVersion: antigravityVersion,
   handshakeName: "Antigravity ACP Server",
-  // The first that keeps the person's saved permission rules; `agy login --status` came before.
-  from: { runs: "1.5.30", asks: "1.5.30" },
+  // The first whose `agy acp` asks for its questions, and shows the call a hook changed as it runs.
+  from: { runs: "1.6.4", asks: "1.6.4" },
   // It loads and resumes a conversation; a session still uses only what the program says when it
   // starts.
   canResumeAfterRestart: true,
