@@ -8,13 +8,14 @@ import {
   useEffect,
   type ReactNode,
 } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import {
   parseThreadLink,
   MAX_COPY_BUILD_MS,
   MAX_COPY_HTML_CHARS,
   MAX_MARKDOWN_NESTING,
 } from "@clawtrate/core";
+import { endBareAddresses } from "@clawtrate/engine/bare-addresses";
 import { questionTree } from "@clawtrate/engine/question-words";
 import type { Root } from "mdast";
 import remarkGfm from "remark-gfm";
@@ -25,17 +26,17 @@ import {
   htmlQuote,
   MAX_RICH_COPY_CHARS,
   plainOfSelection,
+  readInFull,
 } from "./rich-copy.ts";
 import { MERMAID_WORDS } from "./work/mermaid/words.ts";
+import { ReplyMainChat } from "./MainChatButton.tsx";
+import { MAIN_CHAT_LINK, parsePlaceAddress, parseSettingAddress } from "@clawtrate/engine/wire";
+import { SettingLinkButton } from "./bots/SettingLink.tsx";
 import { ThreadLinkChip } from "./ThreadLink.tsx";
 import { WebLink, WithoutLinkSites } from "./LinkSites.tsx";
-import {
-  fileLinkPath,
-  isFileLink,
-  labelHasPath,
-  ReplyFileLink,
-  unhandedFileLink,
-} from "./ReplyFiles.tsx";
+import { addressBeside, isFileLink } from "./link-paths.ts";
+import { ReplyFileLink, unhandedFileLink } from "./ReplyFiles.tsx";
+import { drawLines, LINES } from "./message-lines.ts";
 import { replyMarkup, replyPageOf, typedMarkup } from "./reply-markup.ts";
 import { nestingOf } from "./work/artifact.ts";
 
@@ -54,6 +55,7 @@ type Node = {
     dataAfter?: unknown;
     dataFootnoteRef?: unknown;
     dataFootnoteBackref?: unknown;
+    dataReplyTag?: unknown;
   };
   data?: { meta?: string };
   children?: Node[];
@@ -75,6 +77,26 @@ export function numberDiagrams() {
     visit(tree);
   };
 }
+
+/** A hard break brings a line end of its own, which would be a second line where lines are drawn. */
+export function breakOnce() {
+  const visit = ({ children }: Node) =>
+    children?.forEach((kid, at, all) => {
+      visit(kid);
+      if (kid.tagName !== "br") return;
+      if (all[at + 1]?.value === "\n") all.splice(at + 1, 1);
+      // "<br>" at a line's end has the line's own end after it too.
+      const next = all[at + 1];
+      if (next?.value) next.value = next.value.replace(/^[ \t]*(?:\r\n|\r|\n)/, "");
+    });
+  return (tree: Node) => {
+    for (const node of tree.children ?? []) {
+      const classes = node.properties?.className;
+      if (Array.isArray(classes) && classes.includes(LINES)) visit(node);
+    }
+  };
+}
+
 /** Opening marks that touch a code span before it, and closing marks after it: a few at most. */
 const OPENING = /["'([{«‹“‘「『（［｛【〔〈《]{1,3}$/u;
 const CLOSING = /^["'.,;:!?)\]}»›”’…。，、；：！？）］｝】〕〉》」』]{1,4}/u;
@@ -103,7 +125,7 @@ export function keepCodeWhole() {
             kid.tagName === "a" &&
             typeof kid.properties?.href === "string" &&
             isFileLink(kid.properties.href) &&
-            !labelHasPath(textOf(kid), fileLinkPath(kid.properties.href))
+            addressBeside(kid.properties.href, textOf(kid)) !== null
           ) {
             const after = kids[at + 1];
             const close = after?.type === "text" ? CLOSING.exec(after.value ?? "")?.[0] : undefined;
@@ -186,6 +208,16 @@ const componentsFor = (reply: boolean): Components => ({
     const { dataFootnoteRef, dataFootnoteBackref } = (node as Node | undefined)?.properties ?? {};
     if (dataFootnoteRef !== undefined || dataFootnoteBackref !== undefined)
       return <span data-generated="">{children}</span>;
+    if (href === MAIN_CHAT_LINK.href)
+      return reply ? (
+        <span data-counted={node ? textOf(node as Node) : ""}>
+          <ReplyMainChat />
+        </span>
+      ) : (
+        <>{children}</>
+      );
+    const setting = href ? (parseSettingAddress(href) ?? parsePlaceAddress(href)) : null;
+    if (setting) return reply ? <SettingLinkButton link={setting} /> : <>{children}</>;
     const link = href ? parseThreadLink(href) : null;
     const label = node ? textOf(node as Node) : "";
     if (link) {
@@ -208,9 +240,8 @@ const componentsFor = (reply: boolean): Components => ({
     // The desktop host opens only http and https (`openExternally`), so any other address is
     // words to copy: a scheme's address follows the link's words when they don't already say it.
     if (!/^https?:\/\//i.test(href)) {
-      const address = !/^[a-z][\w+.-]*:/i.test(href) ? "" : href.replace(/^mailto:/i, "");
-      const shownLabel = label.replace(/^mailto:/i, "");
-      return address && address !== shownLabel ? (
+      const address = addressBeside(href, label);
+      return address ? (
         <>
           {children}
           <span data-counted=""> ({address})</span>
@@ -264,7 +295,10 @@ const componentsFor = (reply: boolean): Components => ({
     const page = reply
       ? replyPageOf(language, text.endsWith("\n") ? text.slice(0, -1) : text, code.data?.meta)
       : undefined;
-    return <ReplyCodeBlock text={text} language={language} preview={previewOf} page={page} />;
+    const tags = code.properties?.dataReplyTag !== undefined;
+    return (
+      <ReplyCodeBlock text={text} language={language} preview={previewOf} page={page} tags={tags} />
+    );
   },
   // Transcripts are untrusted; never load remote images from them.
   img: ({ alt }) => <span data-counted="">{alt ? `[image: ${alt}]` : "[image]"}</span>,
@@ -289,28 +323,38 @@ const previewOf = (source: string) => (
  * time, a quote's item. Heard on the document, since the browser sends a copy to the focused
  * element, which needn't be the Markdown that is selected; so it does nothing anywhere else: a
  * selection reaching past the Markdown outside a transcript, one that reaches no message, Markdown
- * not shown (a closed pane's, a hidden view's), and any copy while a field has focus or is the
- * copy's target, are the browser's own.
+ * not shown (a closed pane's, a hidden view's), are left to `copyWords`; any copy while a field has
+ * focus or is the copy's target is the browser's own.
  */
 function copyClean(event: ClipboardEvent) {
   if (event.defaultPrevented || !event.clipboardData) return;
   if (editable(event.target) || editable(document.activeElement)) return;
   const selection = window.getSelection();
   if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
-  const range = selection.getRangeAt(0);
-  const at = range.commonAncestorContainer;
-  const holder = at instanceof Element ? at : at.parentElement;
+  const range = selection.getRangeAt(0).cloneRange();
+  // Three clicks on the last paragraph select past its Markdown, to the next words on the page.
+  const first = elementOf(range.startContainer)?.closest("[data-markdown]");
+  if (first && !first.contains(range.endContainer)) {
+    const past = range.cloneRange();
+    past.setStart(first, first.childNodes.length);
+    if (!past.toString().trim()) range.setEnd(first, first.childNodes.length);
+  }
+  const holder = elementOf(range.commonAncestorContainer);
   // This component's own Markdown: the Word and presentation readers draw with `.md` too.
   const md = holder?.closest("[data-markdown]");
   let copied: { plain: string; html: string | null } | null;
   try {
     if (md) {
       if (!md.checkVisibility()) return;
-      const plain = plainOfSelection(selection);
-      copied = { plain, html: formOfSelection(range, plain, md) };
+      copied = readInFull(range, md, () => {
+        const plain = plainOfSelection(selection);
+        return { plain, html: formOfSelection(range, plain, md) };
+      });
     } else {
       const transcript = holder?.closest(".transcript");
-      copied = transcript?.checkVisibility() ? acrossMessages(selection, range, transcript) : null;
+      copied = transcript?.checkVisibility()
+        ? readInFull(range, transcript, () => acrossMessages(selection, range, transcript))
+        : null;
     }
   } catch {
     // Anything here failing leaves the copy the browser's own.
@@ -322,13 +366,33 @@ function copyClean(event: ClipboardEvent) {
   if (copied.html !== null) event.clipboardData.setData("text/html", copied.html);
 }
 
+/** Readers that draw a document's own colours and pages, whose copies are their own. */
+const DOCUMENTS = ".docx, .pptx, .pdf-viewer";
+
+/**
+ * Any other words of the app, such as a draft's or a brief's, are copied as text alone: the browser
+ * would paste them in the app's colours, light text on a dark ground. Heard on the window, after
+ * every copy of its own on the document.
+ */
+function copyWords(event: ClipboardEvent) {
+  if (event.defaultPrevented || !event.clipboardData) return;
+  if (editable(event.target) || editable(document.activeElement)) return;
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
+  if (elementOf(selection.getRangeAt(0).commonAncestorContainer)?.closest(DOCUMENTS)) return;
+  const words = plainOfSelection(selection);
+  if (!words) return;
+  event.preventDefault();
+  event.clipboardData.setData("text/plain", words);
+}
+
 /**
  * A message's own words in a transcript, drawn whole or in part, the passages a sent message
- * quoted (`QuotedText`), which sit beside its bubble, and the start of a passage a message drawn in
- * part was cut inside, drawn as text (`PersonText`).
+ * quoted (`QuotedText`), which sit beside its bubble, the start of a passage a message drawn in
+ * part was cut inside, drawn as text (`PersonText`), and a draft's text on its card.
  */
 const MESSAGE_WORDS =
-  ".bubble > [data-markdown], .bubble > .cut-text > [data-markdown], .sent-quote-text, .bubble > .cut-text > .cut-quote";
+  ".bubble > [data-markdown], .bubble > .cut-text > [data-markdown], .sent-quote-text, .bubble > .cut-text > .cut-quote, .draft-text";
 
 /**
  * What a selection across a transcript gives from each message's words it reaches: each part's
@@ -365,7 +429,7 @@ function acrossMessages(selection: Selection, range: Range, transcript: Element)
           ? null
           : md.matches(".sent-quote-text")
             ? htmlQuote(plain)
-            : md.matches(".cut-quote")
+            : md.matches(".cut-quote, .draft-text")
               ? htmlParagraph(plain)
               : formOfSelection(part, plain, md);
       html = form === null ? null : html + form;
@@ -388,6 +452,8 @@ function acrossMessages(selection: Selection, range: Range, transcript: Element)
   };
 }
 
+const elementOf = (node: globalThis.Node) => (node instanceof Element ? node : node.parentElement);
+
 /** A field a person types in: its own copy is the browser's. */
 const editable = (node: EventTarget | null) =>
   node instanceof Element &&
@@ -395,28 +461,44 @@ const editable = (node: EventTarget | null) =>
     null;
 
 let listening = false;
-/** The one listener for copies of rendered Markdown, set when the first is drawn. */
+/** The listeners for copies, set when the first Markdown is drawn. */
 function useCleanCopy() {
   useEffect(() => {
     if (listening) return;
     listening = true;
     document.addEventListener("copy", copyClean);
+    window.addEventListener("copy", copyWords);
   }, []);
 }
 
 /** Only the custom anchor sees a local path. It never becomes an href or an image source. */
 const keepLinks = (url: string, key: string) =>
-  key === "href" && (parseThreadLink(url) || isFileLink(url)) ? url : defaultUrlTransform(url);
+  key === "href" &&
+  (url === MAIN_CHAT_LINK.href ||
+    parseThreadLink(url) ||
+    parseSettingAddress(url) ||
+    parsePlaceAddress(url) ||
+    isFileLink(url) ||
+    /^tel:/i.test(url))
+    ? url
+    : defaultUrlTransform(url);
 
 /** A parser that gives back a file's worker result or a previously parsed reply. */
 function parsedAlready(this: { parser?: unknown }, tree: Root) {
   this.parser = () => tree;
 }
 
-const PLAIN_REMARK_PLUGINS = [remarkGfm];
-const REPLY_REMARK_PLUGINS = [remarkGfm, replyMarkup];
-const TYPED_REMARK_PLUGINS = [remarkGfm, typedMarkup];
-const REHYPE_PLUGINS = [numberDiagrams, keepCodeWhole];
+const bareAddresses = () => endBareAddresses;
+
+const PLAIN_REMARK_PLUGINS = [remarkGfm, bareAddresses];
+const TYPED_REMARK_PLUGINS: Options["remarkPlugins"] = [
+  remarkGfm,
+  bareAddresses,
+  typedMarkup,
+  [drawLines, { typed: true }],
+];
+const REPLY_REMARK_PLUGINS = [remarkGfm, bareAddresses, replyMarkup, drawLines];
+const REHYPE_PLUGINS = [numberDiagrams, breakOnce, keepCodeWhole];
 
 // Keep recent replies for a return to the same chat. Never keep the rendered
 // components: links, file cards and previews belong to the task drawing them.
@@ -455,7 +537,8 @@ export const ReplyCache = createContext<ReturnType<typeof createReplyCache> | nu
 /**
  * Model output rendered as GitHub-flavored markdown. Raw HTML is not rendered. With `tree`, the
  * text's own Markdown parsed off the page's thread (`markdown-preview.ts`), it is drawn from that
- * tree and the text is not parsed again. `typed`: a person's own message, its tags shown as words.
+ * tree and the text is not parsed again. The lines of a reply, and of a person's own message
+ * (`typed`), are drawn as lines; a file's wrap.
  */
 export const Markdown = memo(function Markdown({
   text,

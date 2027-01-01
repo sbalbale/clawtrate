@@ -1,38 +1,42 @@
 import type { BridgeCommand, Transcript, TranscriptItem } from "@clawtrate/core";
+import { goesUp, seekOn, type SeekWay, type Way } from "./read-back.ts";
 import { codeExcerpt } from "./work/code-lines.ts";
-import { foldCase } from "./work/reader-find.ts";
+import { foldCase } from "./work/fold-case.ts";
 
-type Page = Pick<
-  Transcript,
-  "sessionKey" | "status" | "hasMore" | "earlierLimit" | "startsInRun"
-> & {
-  items: readonly Pick<TranscriptItem, "id" | "role">[];
-};
+export { findHistory } from "./history-page.ts";
 
-/** A negative result is conclusive only once the start of this chat has arrived. */
-export function findHistory(key: string, page: Page | undefined, current: boolean) {
-  if (!current || !page || page.sessionKey !== key || page.status !== "ready") return "unavailable";
-  if (page.startsInRun || page.earlierLimit) return "limited";
-  if (page.hasMore) return "searching";
-  // #5905 can page past a large message or run. Its system line stays between the two pages.
-  return page.items.some(
-    ({ role, id }) =>
-      role === "system" &&
-      (id.startsWith("too-large-messages:") || id.startsWith("too-large-steps:")),
-  )
-    ? "limited"
-    : "complete";
+/**
+ * Where the search for a message of this time goes on in a chat that doesn't show it, after `way`:
+ * it begins above all that is shown when it is older, else in the gap there is (`seekOn`). Null once
+ * the whole way was read, or none leads there.
+ */
+export function searchWay(
+  page: Pick<Transcript, "hasMore" | "startsInRun" | "earlierLimit" | "readsBack" | "gapBefore"> & {
+    items: readonly Pick<TranscriptItem, "timestamp">[];
+  },
+  timestamp: number | null,
+  way?: SeekWay,
+): SeekWay | null {
+  const now = { gap: page.gapBefore !== undefined, up: goesUp(page) };
+  if (way !== undefined) return seekOn(now, way);
+  const oldest = page.items.find((item) => item.timestamp !== null)?.timestamp ?? null;
+  const older = timestamp !== null && oldest !== null && timestamp < oldest;
+  return seekOn(now, older && now.up ? "up" : "newest");
 }
 
 /** Scrolling, following a quote and Find can all reach the same page together. */
 export function earlierReader(key: string | null, send: (command: BridgeCommand) => Promise<void>) {
-  let pending: Promise<void> | undefined;
-  return () => {
+  const pending = new Map<Way | undefined, Promise<void>>();
+  return (way?: Way) => {
     if (key === null) return Promise.resolve();
-    pending ??= send({ type: "loadEarlier", key }).finally(() => {
-      pending = undefined;
-    });
-    return pending;
+    let read = pending.get(way);
+    if (read === undefined) {
+      read = send({ type: "loadEarlier", key, ...(way && { way }) }).finally(() => {
+        pending.delete(way);
+      });
+      pending.set(way, read);
+    }
+    return read;
   };
 }
 

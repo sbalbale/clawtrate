@@ -5,9 +5,9 @@
 // The lead's `message_bot` calls and the messages that brought answers back are the same record seen
 // from the chat, so they are drawn once: as the line of what was asked, and as the bot's own answer.
 import type { TeamAsked, TeamEntry, TeamStopped } from "./bot-teams.ts";
-import { activeRun, isActive, type Run, type Step } from "./runs.ts";
+import { activeRun, isActive, standsAt, type Run, type Step } from "./runs.ts";
 import type { ChatFile, ChatPicture, Transcript, TranscriptItem } from "./types.ts";
-import { onlyOthers } from "./who-answers.ts";
+import { onlyOthers, takesAnswer } from "./who-answers.ts";
 
 /** One bot asked from the chat, by its lead's run or by a person's "@" message. */
 export type TeamAsk = {
@@ -53,12 +53,20 @@ export type TeamPart =
   | { kind: "ended"; ask: TeamAsk }
   /** A person's message to the one bot it names. */
   | { kind: "to"; botId: string }
-  | { kind: "stopped"; rows: (TeamStopped & { row: string | null })[] };
+  | { kind: "stopped"; rows: TeamStopRow[] };
+
+/** What was known at Stop, with the outcome of that exact run when it is available. */
+type TeamStopRow = TeamStopped & {
+  row: string | null;
+  run: Run | null;
+  actions: number;
+};
 
 /** A row of the chat: an item of its transcript, or one put among them that has only its `team`. */
 export type TeamItem = TranscriptItem & { team?: TeamPart };
 
 export type TeamMemberState =
+  | "paused"
   | "needs"
   | "working"
   /** The lead, while what it asked is still out. */
@@ -203,6 +211,7 @@ export function openChat(
   transcript: Transcript,
   leadId: string,
   read: { entries: readonly TeamEntry[]; asked: readonly TeamAsked[] },
+  paused: readonly string[] = [],
 ): OpenChat {
   const asks = teamAsks(transcript, read);
   const answers = new Map(
@@ -251,7 +260,8 @@ export function openChat(
   });
 
   // The rows only the reads hold, each before the first of the chat's own that came after it.
-  const oldest = base.find((item) => item.timestamp !== null)?.timestamp ?? null;
+  const first = base.find((item) => item.timestamp !== null);
+  const oldest = first ? standsAt(first) : null;
   const shownHere = (at: number) => !transcript.hasMore || oldest === null || at >= oldest;
   const stepAt = new Map(
     transcript.runs.flatMap((run) =>
@@ -277,8 +287,9 @@ export function openChat(
       }
       // What a run asked goes within it: never after the message that started another.
       if (asking && start !== undefined && starts.has(next.id)) return i;
-      if (next.timestamp === null) continue;
-      if (next.timestamp > at || (after && next.timestamp === at)) return i;
+      const stands = standsAt(next);
+      if (stands === null) continue;
+      if (stands > at || (after && stands === at)) return i;
     }
     return base.length;
   };
@@ -330,8 +341,20 @@ export function openChat(
         : []),
     ];
   });
+  const pending = new Set<string>();
   for (const entry of read.entries) {
-    if (entry.kind === "answer" || entry.card.status === "pending") continue;
+    if (entry.kind === "answer") continue;
+    if (entry.card.status === "pending") {
+      // Older engines only identify these questions on the page that contains them.
+      if (
+        entry.kind === "question" &&
+        entry.card.runId &&
+        takesAnswer(entry.card) &&
+        !entry.card.questions.some((q) => q.secret)
+      )
+        pending.add(entry.card.runId);
+      continue;
+    }
     const ask = asks.get(entry.taskKey);
     if (ask)
       placed.push(
@@ -341,9 +364,14 @@ export function openChat(
   const merged = withPlaced(items, placed);
 
   // The bots that wait on the person, after everything said: as a chat's own waiting cards.
-  for (const ask of asks.values())
-    if (ask.stand?.state === "waiting")
+  for (const ask of asks.values()) {
+    const stand = ask.stand;
+    if (
+      stand?.state === "waiting" ||
+      (stand?.openQuestion ?? (stand?.run && pending.has(stand.run.id)))
+    )
       merged.push(only(needsRow(ask.taskKey), null, { kind: "needs", ask }));
+  }
 
   const rowOf = new Map(
     merged.flatMap((item, at) => {
@@ -365,10 +393,23 @@ export function openChat(
         ...item,
         team: {
           kind: "stopped",
-          rows: item.teamStopped.map((each) => ({
-            ...each,
-            row: rowOf.get(each.taskKey)?.row ?? null,
-          })),
+          rows: item.teamStopped.map((each) => {
+            const { taskKey, runId } = each;
+            // A bot named with @ has no "asked" row. Its run is in the same read as the others.
+            const stand = asks.get(taskKey)?.stand;
+            const run =
+              taskKey === transcript.sessionKey
+                ? transcript.runs.find((candidate) => candidate.id === runId)
+                : stand?.run?.id === runId
+                  ? stand.run
+                  : null;
+            return {
+              ...each,
+              row: rowOf.get(taskKey)?.row ?? null,
+              run: run ?? null,
+              actions: stand?.run?.id === runId ? stand.actions : 0,
+            };
+          }),
         },
       };
     if (item.role !== "assistant" || item.team) return item;
@@ -390,7 +431,7 @@ export function openChat(
         ({ sourceSessionKey: key }) => key === null || !asks.has(key),
       ),
     },
-    atWork: atWorkOf(transcript, leadId, asks, chains, rowOf, answers),
+    atWork: atWorkOf(transcript, leadId, asks, chains, rowOf, answers, paused),
     quiet: quietRuns(base, chains, rowOf),
     lastAnswer:
       drawn.findLast(
@@ -556,7 +597,16 @@ function closingsOf(
 }
 
 const URGENT: readonly TeamMemberState[] = [
-  ...(["needs", "working", "waiting", "failed", "no-answer", "stopped", "answered"] as const),
+  ...([
+    "needs",
+    "working",
+    "paused",
+    "waiting",
+    "failed",
+    "no-answer",
+    "stopped",
+    "answered",
+  ] as const),
 ];
 
 function atWorkOf(
@@ -566,6 +616,7 @@ function atWorkOf(
   chains: readonly Chain[],
   rowOf: Rows,
   answers: ReadonlyMap<string, Extract<TeamEntry, { kind: "answer" }>>,
+  paused: readonly string[],
 ): TeamAtWork | null {
   const active = activeRun(transcript);
   const going = chains.filter(
@@ -584,7 +635,8 @@ function atWorkOf(
     ),
   ];
   for (const ask of asked) {
-    const state = memberState(ask);
+    const state =
+      ask.stand?.state === "queued" && paused.includes(ask.botId) ? "paused" : memberState(ask);
     if (state === null) continue;
     const row = rowOf.get(ask.taskKey)?.row ?? null;
     const next: TeamMember = {

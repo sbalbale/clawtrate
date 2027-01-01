@@ -1,6 +1,6 @@
 // Bot and task row state, timestamps, previews and accessible names.
 
-import type { Bot, Task } from "@clawtrate/core";
+import { pastFailures, type Bot, type Task } from "@clawtrate/core";
 import { rowTime } from "../../../../packages/ui/src/format.ts";
 import { isUnread, unseen, type SeenMap } from "../../../../packages/ui/src/unread.ts";
 import { NO_BOTS_WORDS } from "../../../../packages/ui/src/whose.ts";
@@ -23,8 +23,9 @@ export type BotSummary = {
   unread: boolean;
   /**
    * The most urgent state among the tasks: waiting for you, failed or blocked,
-   * done with failures (until that task is opened), working. Done and unread is
-   * the unread dot; idle is nothing.
+   * done with failures (until that task is opened), working. A routine's failure
+   * before a later good run is left out. Done and unread is the unread dot; idle
+   * is nothing.
    */
   state: RunState | null;
 };
@@ -84,7 +85,10 @@ export function summarize(
       latestAt = at;
     }
   }
-  const states = new Set(tasks.map((task) => taskState(task, seen, onScreenKey)));
+  const past = pastFailures(tasks);
+  const states = new Set(
+    tasks.filter((task) => !past.has(task.key)).map((task) => taskState(task, seen, onScreenKey)),
+  );
   return {
     latest,
     latestAt,
@@ -108,18 +112,18 @@ export const STATE_WORDS: Record<RunState, string> = {
 /**
  * A bot's accessible name: its name and state first, as assistive tools read a
  * busy bot ("Otto, working"), then its tasks and what else is true: "Otto,
- * working, 14 tasks, unread".
+ * working, 14 tasks, unread". `count` is null while not all of them are listed.
  */
 export function botLabel(
   bot: Bot,
-  count: number,
+  count: number | null,
   summary: BotSummary,
   extra: { primary?: boolean; label?: string | null } = {},
 ): string {
   return (
     bot.name +
     (summary.state ? `, ${STATE_WORDS[summary.state]}` : "") +
-    `, ${count} ${count === 1 ? "task" : "tasks"}` +
+    (count === null ? "" : `, ${count} ${count === 1 ? "task" : "tasks"}`) +
     (summary.unread ? ", unread" : "") +
     (extra.label ? `, ${extra.label}` : "") +
     (extra.primary ? ", primary bot" : "")
@@ -200,6 +204,8 @@ export function taskLabel(task: Task, state: RunState | null, unread: boolean): 
 export const LIST_WORDS = {
   loadingTitle: "Loading bots",
   loadingBody: "Loading this gateway's bots.",
+  awayTitle: "Bots not loaded yet",
+  awayBody: "Your bots show here once this iPhone connects.",
   emptyTitle: "No bots",
   emptyBody: "Bots appear here once the gateway has one.",
   failedTitle: "Couldn't load bots and tasks",
@@ -210,6 +216,7 @@ export const LIST_WORDS = {
 /** A bot's tasks, in words: while they load, with none, and the way back to the bots. */
 export const TASK_WORDS = {
   loading: "Loading tasks",
+  stillLoading: "This task is still loading. Try again in a moment.",
   none: "No tasks yet",
   back: "Back to bots",
 } as const;
@@ -220,7 +227,7 @@ export function noTasksBody(botName: string): string {
 }
 
 /**
- * The list's note when it has no bot to show: while they load, when the read
+ * The list's note when it has no bot to show: before they are read, while they load, when the read
  * failed (an unsuccessful read never says the gateway has none), and when the
  * gateway has none, said with a team to one who makes no bot as who can. Null when there are bots.
  */
@@ -247,6 +254,13 @@ export function listNote(
         discovery.error ??
         (on === undefined ? W.failedBody : `Couldn't load the bots and tasks on ${on}.`),
       state: "failed",
+    };
+  // Never read, so nobody knows yet whether there are any.
+  if (discovery.status === "idle")
+    return {
+      title: W.awayTitle,
+      body: on === undefined ? W.awayBody : `The bots on ${on} show here once it connects.`,
+      state: "loading",
     };
   if (!makes) return { title: NO_BOTS_WORDS.title, body: NO_BOTS_WORDS.who, state: "empty" };
   const empty = on === undefined ? W.emptyBody : `No bots on ${on} yet.`;

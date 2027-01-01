@@ -46,16 +46,47 @@ export function teamChatRefusal(state: StateView, taskId: string): string | unde
   return undefined;
 }
 
+/** The team chat the routine was made for, as it was then; undefined for any other routine. */
+const teamOf = (state: StateView, { id, target, taskId }: CheckIn): string | undefined =>
+  state.scheduledTeam(id, target === "one-task" ? (taskId ?? undefined) : undefined);
+
+/** Whether the routine was made for a bot team's chat, whatever became of the team since. */
+export const isOfTeam = (state: StateView, routine: CheckIn): boolean =>
+  teamOf(state, routine) !== undefined;
+
+/**
+ * A chat keeps the same bots when someone unticks a helper and picks it again.
+ * Compare the complete member records, including each bot's job, creation time and computer.
+ * The last field of team_routine_chats can be nested JSON or its text on older records.
+ */
+function sameDestination(saved: string, current: string | null): boolean {
+  if (current === null) return false;
+  if (saved === current) return true;
+  const ordered = (text: string) => {
+    const fields: unknown = JSON.parse(text);
+    if (!Array.isArray(fields) || fields.length !== 8) return null;
+    const last = fields[7];
+    const members: unknown = typeof last === "string" ? JSON.parse(last) : last;
+    if (!Array.isArray(members) || !members.every(Array.isArray)) return null;
+    fields[7] = members.map((member) => JSON.stringify(member)).sort();
+    return JSON.stringify(fields);
+  };
+  try {
+    const original = ordered(saved);
+    return original !== null && original === ordered(current);
+  } catch {
+    // An unreadable destination cannot confirm a chat.
+    return false;
+  }
+}
+
 /** Compared before dispatch, even when a routine is disabled and Run now is pressed. */
 export function teamHold(
   state: StateView,
   routine: CheckIn,
   at?: number,
 ): { pause: "team" | "team-lost"; reason: string } | undefined {
-  const saved = state.scheduledTeam(
-    routine.id,
-    routine.target === "one-task" ? (routine.taskId ?? undefined) : undefined,
-  );
+  const saved = teamOf(state, routine);
   if (saved === undefined) return undefined;
   if (saved === "unconfirmed") return { pause: "team-lost", reason: TEAM_UNCONFIRMED };
   const { taskId } = routine;
@@ -74,7 +105,7 @@ export function teamHold(
   const owner = from === state.ownerPerson() ? null : from;
   if (
     routine.target !== "one-task" ||
-    current !== saved ||
+    !sameDestination(saved, current) ||
     state.task(taskId)?.botId !== routine.botId ||
     !runsIn(state, routine, taskId) ||
     owner !== state.chatFrom(taskId) ||

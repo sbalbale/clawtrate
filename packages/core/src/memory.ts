@@ -1,13 +1,22 @@
 import type { Step } from "./runs.ts";
-import type { ClawtrateState } from "./types.ts";
+import type { ClawtrateState, ImportProduct } from "./types.ts";
 
 export const MAX_MEMORY_BYTES = 256 * 1024;
+/** The bridge carries the refusal as text, including when only the engine client is newer. */
+export const MEMORY_FORMAT_UPDATE =
+  "Update Clawtrate on your bots' machine to keep line breaks, spacing, links and formatting.";
 export const ROOT_MEMORY = ["MEMORY.md", "USER.md"] as const;
 
 export type MemoryFile = {
   path: string;
   hash: string | null;
   modifiedAt: number | null;
+  /**
+   * On the engine, the app it was brought over from (#6692), and `broughtAt` when, while it is as it
+   * came: who wrote it there, and when, isn't known. An older engine never says so.
+   */
+  broughtFrom?: ImportProduct;
+  broughtAt?: number;
 };
 
 export type MemoryDocument = MemoryFile & { content: string };
@@ -23,15 +32,17 @@ export type ReferenceOrigin = { kind: "file"; name: string } | { kind: "passage"
 
 /**
  * Who saved a memory item: the person, a bot in one of its turns, or nobody recorded ("earlier").
- * `from`: the reference the person saved it from, when they gave one.
+ * `from` names a Knowledge reference. `importedFile` names a local file the person picked
+ * for its notes without giving the bot the file.
  */
 export type MemorySource =
-  | { by: "person"; from?: ReferenceOrigin }
+  | { by: "person"; from?: ReferenceOrigin; importedFile?: string }
   | { by: "bot"; botId: string; taskId: string; turnId: string | null }
   | { by: "earlier" };
 
 /** One memory item as the engine lists it, with who saved it and when it last changed. */
 export type MemoryEntry = {
+  sharedWith?: string[];
   id: string;
   /**
    * This item in this version of its file, which reading its source and editing it name (#6382). An
@@ -54,6 +65,12 @@ export type MemoryEntry = {
   text: string;
   source: MemorySource;
   updatedAt: number;
+  /**
+   * The app it was brought over from, on an item "earlier" that came with an import (#6692):
+   * `updatedAt` is then when it was brought over. Who wrote it there, and when, isn't known. An
+   * older engine never says so.
+   */
+  broughtFrom?: ImportProduct;
   /**
    * The item's own for as long as it lives, whatever it reads, and never another's (#6687): what an
    * edit and a removal hold it to. An older engine sends none.
@@ -89,7 +106,14 @@ export interface BotReferences {
     from: ReferenceOrigin;
     updatedAt: number;
   }[];
-  steps: { name: string; description: string; from: ReferenceOrigin; addedAt: number }[];
+  steps: {
+    name: string;
+    description: string;
+    from: ReferenceOrigin;
+    addedAt: number;
+    hash?: string;
+    made?: string;
+  }[];
 }
 /**
  * On the engine, a file the person gave the bot that a run read, by the name they gave it and when
@@ -116,7 +140,13 @@ export function fileReadState(
 /** On the engine: a memory file it couldn't read, and why, as a sentence. */
 export type MemoryUnread = { scope: MemoryScope; taskId?: string; file: string; reason: string };
 /** On the engine: the items of the files it read, and those it couldn't. */
-export type MemoryItems = { items: MemoryEntry[]; unread: MemoryUnread[] };
+export type MemoryItems = {
+  items: MemoryEntry[];
+  unread: MemoryUnread[];
+  importNotes?: true;
+  shareTeams?: string[];
+  missingShares?: { teamId: string; entryId: string }[];
+};
 /** On the engine: one item as its file holds it, without its list mark, and the revision it is of. */
 export type MemoryItemSource = { text: string; revision: string };
 /**
@@ -196,7 +226,7 @@ export function replacedItem(
  * the size limit left out, `cut` a memory file it left the rest of out.
  */
 export type ContextPart = {
-  kind: "instructions" | "job" | "frame" | "memory" | "left-out" | "situation";
+  kind: "instructions" | "job" | "frame" | "memory" | "team-notes" | "left-out" | "situation";
   text: string;
   scope?: MemoryScope;
   file?: string;

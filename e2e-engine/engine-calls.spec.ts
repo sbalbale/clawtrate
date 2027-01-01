@@ -219,7 +219,19 @@ test("F-672: a question the bot can't go on without stays open past its wait, ke
   const theirs = other.getByTestId("question-card");
   await expect(theirs).toHaveAttribute("data-state", "pending");
   const turns = own.turns.length;
-  const choice = await answerFromBoth(mine, yours);
+  // Its run is over: a choice is only marked, and each window sends its own as a new message.
+  const chosen = async (on: Page, answer: typeof mine) => {
+    await on
+      .getByTestId("question-card")
+      .getByRole("radio", { name: answer.choice, exact: true })
+      .click();
+    const goes = on.getByRole("button", { name: "Send as new message" });
+    await expect(goes).toBeEnabled();
+    return { ...answer, press: () => goes.click() };
+  };
+  const both = [await chosen(page, mine), await chosen(other, yours)] as const;
+  expect(own.turns.length).toBe(turns);
+  const choice = await answerFromBoth(...both);
   await expect.poll(() => own.turns.length).toBe(turns + 1);
   const late = `Answer to "${NEEDED.question}": ${choice}`;
   expect(own.turns.at(-1)!.text).toBe(late);
@@ -276,7 +288,7 @@ test("F-113: an answer after the agent stops waiting but before its turn ends ap
   expect(own.relay!.stopWaiting("ask_question")).toBe(1);
   await expect.poll(() => own.pausing()).toBe(1);
   try {
-    await card.getByRole("radio", { name: /Lake loop/ }).click();
+    await card.getByRole("button", { name: /Lake loop/ }).click();
     await expect(card).toHaveCount(0);
   } finally {
     own.release();
