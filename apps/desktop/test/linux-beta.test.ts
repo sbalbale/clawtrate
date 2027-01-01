@@ -2,12 +2,13 @@
 // installed app's check, the result record it leaves, and the workflow's own guards. GitHub's
 // answers and the packages are stand-ins, and the keys are made here.
 
+import { createPackage } from "@electron/asar";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   confinementIn,
   desktopArguments,
@@ -25,7 +26,12 @@ import {
   type Proc,
   type Said,
 } from "../../../e2e-packaged/linux-beta/installed.ts";
-import { BETA_FEED_URL, makeLatestMac, releaseFolder } from "../packaging/beta-files.ts";
+import {
+  BETA_FEED_URL,
+  makeLatestMac,
+  PUSH_SENDER_URL,
+  releaseFolder,
+} from "../packaging/beta-files.ts";
 import { DEB_CHECK, runDebCheck } from "../packaging/linux-beta-deb-check.ts";
 import {
   APP_ARCHIVE,
@@ -120,6 +126,7 @@ describe("which beta the Linux build takes", () => {
       commit: COMMIT,
       epoch: String(Date.parse("2026-12-21T06:20:20.000Z") / 1000),
       team: "TEAMID1234",
+      push: PUSH_SENDER_URL,
     });
   });
 
@@ -188,7 +195,37 @@ describe("the built packages", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  const archive = Buffer.from(`main bundle ... "${LINUX_BETA_FEED_URL}" ...`);
+  /**
+   * An app.asar as the packager writes it: the main bundle with the feed's address, and the
+   * engine's notification setting, cut from a real bundle, falling back to `fallback`, or no
+   * engine at all for `null`.
+   */
+  async function appArchive(fallback: string | null): Promise<Buffer> {
+    const root = mkdtempSync(join(tmpdir(), "clawtrate-linux-app-"));
+    try {
+      const files: Record<string, string> = {
+        "out/main/index.js": `var feed="${LINUX_BETA_FEED_URL}";`,
+      };
+      if (fallback !== null)
+        files["out/main/engine.js"] =
+          `function KQe(e){let t=e.CLAWTRATE_ENGINE_PUSH_URL?.trim()||void 0,n=t??${fallback};` +
+          "return n===void 0?{}:VQe(n)===void 0?{url:n}:t===void 0?{}:{unusable:!0}}KQe(process.env);";
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(join(root, "app", path, ".."), { recursive: true });
+        writeFileSync(join(root, "app", path), text);
+      }
+      await createPackage(join(root, "app"), join(root, "app.asar"));
+      return readFileSync(join(root, "app.asar"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  let archive: Buffer;
+  let silent: Buffer;
+  beforeAll(async () => {
+    archive = await appArchive(`\`${PUSH_SENDER_URL}\``);
+    silent = await appArchive("void 0");
+  });
   const name = (arch: string) => `clawtrate_${VERSION}_${arch}.deb`;
   /** Writes each package and answers for it as dpkg-deb would, with `change` for its arch. */
   function build(change: Record<string, Partial<DebContents> & { name?: string }> = {}) {
@@ -205,7 +242,7 @@ describe("the built packages", () => {
     return (path: string) => read.get(path)!;
   }
 
-  it("#6985: are one clawtrate package for each of amd64 and arm64, built to read the Linux Beta feed alone", () => {
+  it("#6985: are one clawtrate package for each of amd64 and arm64, built to read the Linux Beta feed alone and to notify an iPhone", () => {
     const read = build();
     writeFileSync(join(dir, "builder-debug.yml"), "electron-builder's own notes");
     mkdirSync(join(dir, "linux-unpacked"));
@@ -227,7 +264,11 @@ describe("the built packages", () => {
     ["another package", { amd64: { fields: { Package: "clawtrate-beta" } } }, "is clawtrate-beta"],
     ["another version", { arm64: { fields: { Version: "0.2.159" } } }, "at version 0.2.159"],
     ["another architecture", { arm64: { fields: { Architecture: "armhf" } } }, "for armhf"],
-    ["two for one architecture", { arm64: { fields: { Architecture: "amd64" } } }, "two for amd64"],
+    [
+      "an arm64 name on an amd64 package",
+      { arm64: { fields: { Architecture: "amd64" } } },
+      `clawtrate_${VERSION}_arm64.deb, for amd64`,
+    ],
     ["no app archive", { amd64: { archive: null } }, `has no /${APP_ARCHIVE}`],
     [
       "an app built for the Mac Beta feed",
@@ -242,11 +283,31 @@ describe("the built packages", () => {
     [
       "a file not named for the version",
       { arm64: { name: "clawtrate_0.2.159_arm64.deb" } },
-      `which is not named for ${VERSION}`,
+      `which is not named clawtrate_${VERSION}_<architecture>.deb`,
+    ],
+    [
+      "a file named another way",
+      { amd64: { name: `Clawtrate-${VERSION}-linux-amd64.deb` } },
+      `Clawtrate-${VERSION}-linux-amd64.deb, which is not named clawtrate_${VERSION}_<architecture>.deb`,
     ],
   ] as const)("#6985: are refused with %s", (_name, change, message) => {
     const read = build(change as never);
     expect(() => packageFacts(dir, VERSION, read)).toThrow(message);
+  });
+
+  it("#6985: are refused when a package's engine has no address to notify an iPhone through", async () => {
+    for (const [engine, why] of [
+      [silent, "has an engine built to notify through no address"],
+      [
+        await appArchive("`https://push.example`"),
+        "has an engine built to notify through https://push.example, not",
+      ],
+      [await appArchive(null), "has no out/main/engine.js"],
+    ] as const) {
+      const read = build({ arm64: { archive: engine } });
+      expect(() => packageFacts(dir, VERSION, read)).toThrow(`The Linux app of ${VERSION} ${why}`);
+      expect(() => packageFacts(dir, VERSION, read)).toThrow("so it may not notify an iPhone");
+    }
   });
 
   it("#6985: are refused when one is missing, or one is not a file", () => {
@@ -258,18 +319,23 @@ describe("the built packages", () => {
     expect(() => packageFacts(dir, "0.2", read)).toThrow("not a three-number beta");
   });
 
-  it("#6985: names a package for its version only between separators", () => {
-    expect(packageName(`Clawtrate-${VERSION}-linux-amd64.deb`, VERSION)).toBe(true);
-    expect(packageName(`clawtrate_${VERSION}_arm64.deb`, VERSION)).toBe(true);
+  it("#6985: takes a package only by the name the packaging and the trial give it", () => {
+    expect(packageName(VERSION, "amd64")).toBe(`clawtrate_${VERSION}_amd64.deb`);
+    expect(packageName(VERSION, "arm64")).toBe(`clawtrate_${VERSION}_arm64.deb`);
     for (const other of [
-      `Clawtrate-${VERSION}0-linux-amd64.deb`,
-      `Clawtrate-1${VERSION}-linux-amd64.deb`,
-      `Clawtrate-${VERSION}-linux-amd64.rpm`,
-      `Clawtrate ${VERSION} linux.deb`,
-      `-Clawtrate-${VERSION}-linux.deb`,
-      `Clawtrate-0x2x160-linux-amd64.deb`,
-    ])
-      expect(packageName(other, VERSION), other).toBe(false);
+      `clawtrate_${VERSION}0_amd64.deb`,
+      `clawtrate_1${VERSION}_amd64.deb`,
+      `clawtrate-${VERSION}-amd64.deb`,
+      `Clawtrate_${VERSION}_amd64.deb`,
+      `clawtrate_${VERSION}_amd64.deb.deb`,
+      `clawtrate_${VERSION}_x86_64.deb`,
+    ]) {
+      const read = build({ amd64: { name: other } });
+      expect(() => packageFacts(dir, VERSION, read), other).toThrow(
+        `include ${other}, which is not named`,
+      );
+      rmSync(join(dir, other));
+    }
   });
 
   it("#6985: reads dpkg-deb's fields", () => {
@@ -810,9 +876,9 @@ describe("the result record", () => {
       "has no size and digests",
     ],
     [
-      "one package twice",
+      "the amd64 package given as arm64's",
       { packages: [packages[0]!, { ...packages[0]!, arch: "arm64" as const }] },
-      "names one package twice",
+      `names clawtrate_${VERSION}_amd64.deb, which is not a package of ${VERSION}`,
     ],
     ["no deb-check result", { debCheck: "" as never }, "says neither that the beta's deb-check"],
     ["no attestation", { attestation: { id: "", url: "" } }, "no attestation"],
@@ -927,6 +993,20 @@ describe("the workflow", () => {
     );
     expect(new Set([built, own, packages, debCheck, upload]).size).toBe(5);
     expect(job.steps[upload]!.with?.path).toBe("apps/desktop/dist/*.deb");
+  });
+
+  it("#6985: gives the build the release's notification address and checks each package's engine for it before upload", () => {
+    // The address is the workflow's own commit's: `select` never checks out the beta's.
+    const checkouts = select!.steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+    expect(checkouts.map((step) => step.with)).toEqual([{ "persist-credentials": false }]);
+    expect(select!.outputs).toMatchObject({ push: "${{ steps.select.outputs.push }}" });
+    expect(build!.env.CLAWTRATE_ENGINE_PUSH_URL).toBe("${{ needs.select.outputs.push }}");
+    const packages = index(build!, (step) => step.id === "packages");
+    expect(build!.steps[packages]!.name).toBe(
+      "Check the packages and their engines' notification address",
+    );
+    expect(packages).toBeGreaterThan(index(build!, (step) => step.name === "Build the packages"));
+    expect(packages).toBeLessThan(index(build!, (step) => step.id === "upload"));
   });
 
   it("#6985: runs the beta's own deb-check on each package, from the workflow's own commit, and records what it found", () => {

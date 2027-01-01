@@ -44,6 +44,7 @@ jobs:
       commit: ${{ steps.select.outputs.commit }}
       epoch: ${{ steps.select.outputs.epoch }}
       team: ${{ steps.select.outputs.team }}
+      push: ${{ steps.select.outputs.push }}
       attempt: ${{ steps.select.outputs.version && github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
@@ -118,6 +119,8 @@ jobs:
       CLAWTRATE_NIGHTLY_UPDATE_FEED_URL: https://clawtrate.dev/updates/channel/beta/linux/feed.json
       CLAWTRATE_ENGINE_VERSION: ${{ needs.select.outputs.version }}
       CLAWTRATE_ENGINE_TEAM_ID: ${{ needs.select.outputs.team }}
+      # Where the app's own engine sends its notifications, as in the Mac and Windows betas.
+      CLAWTRATE_ENGINE_PUSH_URL: ${{ needs.select.outputs.push }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -150,7 +153,9 @@ jobs:
         with:
           path: .workflow
           persist-credentials: false
+      # Each package by its one name, with the Linux Beta feed and an engine that can notify an iPhone.
       - id: packages
+        name: Check the packages and their engines' notification address
         run: node .workflow/apps/desktop/packaging/linux-beta.ts packages apps/desktop/dist "$VERSION"
       # The beta's own check of each package, where its commit has one.
       - id: deb-check

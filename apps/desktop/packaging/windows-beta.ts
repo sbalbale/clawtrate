@@ -262,10 +262,14 @@ const PUSH_SETTING =
  * The address anywhere else, such as in a link or another setting, isn't enough, and code this
  * doesn't recognise is refused. It is read as text: nothing in the app is run.
  */
-export function requireSender(version: string, archive: Buffer): void {
+export function requireSender(
+  version: string,
+  archive: Buffer,
+  system: BetaSystem = "Windows",
+): void {
   const refuse = (why: string): never => {
     throw new Error(
-      `The Windows app of ${version} ${why}, so it may not notify an iPhone. ` +
+      `The ${system} app of ${version} ${why}, so it may not notify an iPhone. ` +
         "A beta before 0.2.254 can't be built any more: its code doesn't take the address.",
     );
   };
