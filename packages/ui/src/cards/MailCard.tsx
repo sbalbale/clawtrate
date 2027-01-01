@@ -7,6 +7,7 @@
 import type { ApprovalCard as Approval, ApprovalDecision, ApprovalMail } from "@clawtrate/core";
 import { useState, type FocusEvent, type RefObject } from "react";
 import { useCardEnv } from "./context.tsx";
+import { DecideButton } from "./DecideButton.tsx";
 import { mailRows, mailShown, mailWords, mayDecline, maySend, pressFailed } from "./mail-words.ts";
 import { MailLetter } from "./MailLetter.tsx";
 import { MessageFiles } from "./MessageFiles.tsx";
@@ -101,10 +102,25 @@ export function MailCardView({
           </div>
         )}
       </MailLetter>
+      {/* Answer rights describe an open request. After it closes, the owner's own
+          marked device can also open the browser. This never enables Send. */}
+      {shown === "unconfirmed" &&
+        (env.connection.scopes.includes("owner") || env.connection.ownersDevice === true) && (
+          <div className="request-actions">
+            <a
+              className="button"
+              href={`https://mail.google.com/mail/?authuser=${encodeURIComponent(mail.from)}#sent`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open Sent
+            </a>
+          </div>
+        )}
       {declinable && (
         <div className="request-actions">
           {mine && (
-            <button
+            <DecideButton
               type="button"
               className="button"
               data-variant="primary"
@@ -112,11 +128,16 @@ export function MailCardView({
               onClick={() => void decide("allow-once")}
             >
               Send
-            </button>
+            </DecideButton>
           )}
-          <button type="button" className="button" {...off} onClick={() => void decide("deny")}>
+          <DecideButton
+            type="button"
+            className="button"
+            {...off}
+            onClick={() => void decide("deny")}
+          >
             Don’t send
-          </button>
+          </DecideButton>
         </div>
       )}
       {/* A press whose answer was lost may still have been taken: the record's state says so. */}

@@ -19,6 +19,7 @@ import {
 } from "@clawtrate/agents";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -27,6 +28,7 @@ import { tempDir } from "../../../test/temp-dir.ts";
 import { canAskEveryTime, canAskEveryTimeNow, canAskFirst } from "../src/agents/setup.ts";
 import type * as Writes from "../src/devices/writes.ts";
 import { ENGINE_PROTOCOL, startEngine } from "../src/index.ts";
+import { RUNS_PAUSED_MS } from "../src/start.ts";
 import { addPerson } from "./helpers.ts";
 import { connect, manualClock, owner, SECRET, type Frame, type Peer } from "./socket.ts";
 
@@ -322,7 +324,7 @@ describe("#3617: a Member's turn asks before every change", () => {
     const unasked = "This run changes things without asking, so it can't read a chat sam wrote in.";
     expect(await reads(claude.opened[1]!, e.taskId)).toEqual({
       refused: true,
-      text: `${unasked} Tell the person both ways: they can ask you in that chat itself, or turn on Ask before changes in your settings.`,
+      text: `${unasked} The person can ask you in that chat or turn on Ask before changes.`,
     });
     expect(await set("ask")).toMatchObject({ ok: true });
     expect(await reads(claude.opened[1]!, e.taskId)).toEqual({
@@ -714,6 +716,70 @@ describe("#3617: a Member's turn asks before every change", () => {
   });
 });
 
+describe("#7965: Restart to Update while a claimed run checks its program", () => {
+  async function pausedAtCheck(startsOnly: boolean) {
+    const clock = manualClock();
+    const claude = playing([[[say("Done")]]], { asksEveryTime: true });
+    const checking = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<boolean>();
+    // The send already knows the program can ask. The run checks it again before it begins.
+    claude.agent.asksEveryTimeNow = () => {
+      checking.resolve();
+      return checked.promise;
+    };
+    const e = await shared({ claude }, { clock });
+    const messageId = made(await e.send(e.sam, "Plan the week"));
+    await checking.promise;
+    e.engine.pauseRuns!(true, startsOnly);
+    try {
+      // The app can catch up without waiting for the program.
+      expect(await request(e.me, "read", "devices.list", {})).toMatchObject({ ok: true });
+    } finally {
+      checked.resolve(true);
+    }
+    const { turns } = await e.when(() => true);
+    expect(turns).toMatchObject([{ messageId, status: "queued" }]);
+    expect(claude.opened).toEqual([]);
+    return { e, clock, claude, messageId, turnId: turns[0]!.id };
+  }
+
+  it.each(["cancel", "expiry", "restart"])(
+    "#7965: a run checked during the pause stays queued and starts once after %s",
+    async (end) => {
+      const { e, clock, claude, messageId, turnId } = await pausedAtCheck(end !== "restart");
+      let when = e.when;
+      if (end === "restart") {
+        await e.engine.close();
+        expect(claude.given).toEqual([]);
+        when = (await e.enterAll()).when;
+      } else if (end === "expiry") clock.advance(RUNS_PAUSED_MS);
+      else e.engine.pauseRuns!(false);
+      const { turns } = await when(ended(1));
+      expect(turns).toMatchObject([{ id: turnId, messageId, status: "finished" }]);
+      expect(claude.given).toHaveLength(1);
+      expect(everyTime(claude.opened)).toEqual([true]);
+    },
+  );
+
+  it.each(["turn.stop", "task.delete"])(
+    "#7965: %s during the pause keeps a claimed message from reaching the bot",
+    async (kind) => {
+      const { e, claude, turnId } = await pausedAtCheck(true);
+      const result =
+        kind === "turn.stop"
+          ? await command(e.sam, kind, { turnId })
+          : await command(e.me, kind, { taskId: e.taskId });
+      expect(result).toMatchObject({ ok: true });
+      e.engine.pauseRuns!(false);
+      const taskId = made(await command(e.me, "task.create", { botId: e.botId, title: "Next" }));
+      await command(e.me, "message.send", { taskId, text: "Plan the weekend" });
+      await e.when(ended(1), taskId);
+      expect(claude.given).toHaveLength(1);
+      expect(claude.given[0]!.text).toContain("Plan the weekend");
+    },
+  );
+});
+
 describe("#3617: a message waits behind someone else's turn", () => {
   it("#3617: with a team, only the same person's message joins the running turn; anyone else's gets its own reply after it", async () => {
     const claude = playing([[[question("q"), say("One")]], [[say("Two")]], [[say("Three")]]], {
@@ -857,6 +923,70 @@ describe("#3617: who changed a bot, from whole turns", () => {
       by: { owner: true, you: true },
     });
   });
+
+  it.each(["", ", after a restart"])(
+    "#8819: what a run wrote is shown after the owner's save also when a run whose message was sent before began later%s",
+    async (how) => {
+      const restarts = how !== "";
+      const gate = () => {
+        let open = () => {};
+        const opened = new Promise<void>((resolve) => (open = resolve));
+        return { open, opened };
+      };
+      const [opening, closed, looks, looked] = [gate(), gate(), gate(), gate()];
+      const runs = [[[question("writes")]], [[question("waited")]]];
+      const { agent, opened } = playing(restarts ? [[], [], ...runs] : runs, {}, async () => {
+        if (!restarts || opened.length > 2) return;
+        if (opened.length === 2) opening.open();
+        await closed.opened;
+      });
+      // A Member's run begins only once its program was asked whether it can be held to ask.
+      let answers = restarts;
+      agent.asksEveryTimeNow = async () => {
+        if (!answers) {
+          looks.open();
+          await looked.opened;
+        }
+        return true;
+      };
+      let e = await shared({ claude: { agent } });
+      const says = async (peer: Peer) => {
+        const taskId = made(await command(e.me, "task.create", { botId: e.botId }));
+        e.theirs(peer, taskId);
+        const sent = await command(peer, "message.send", { taskId, text: "Hello" });
+        expect(sent).toMatchObject({ ok: true });
+        return taskId;
+      };
+      const sams = await says(e.sam);
+      if (!restarts) await looks.opened;
+      const kits = await says(e.kit);
+      if (restarts) {
+        await opening.opened;
+        const ends = e.engine.close();
+        closed.open();
+        await ends;
+        answers = false;
+        e = { ...e, ...(await e.enterAll()) };
+        await looks.opened;
+      }
+      const writes = await e.asked("writes", kits);
+      const file = (name: string) => join(opened[0]!.cwd, name);
+      writeFileSync(file("CLAUDE.md"), "By the run.\n");
+      looked.open();
+      await e.asked("waited", sams);
+      const hash = createHash("sha256")
+        .update(readFileSync(file("AGENTS.md")))
+        .digest("hex");
+      const given = { botId: e.botId, name: "AGENTS.md", text: "By the owner.\n", hash };
+      expect(await request(e.me, "call", "bot.file.write", given)).toMatchObject({ ok: true });
+      await e.answer(e.kit, writes, { text: "Friday" });
+      await e.when(ended(1), kits);
+      // The last change of its instructions, and either run may have made it.
+      expect(await changes(e.me, e.botId)).toEqual([
+        { what: "instructions", at: expect.any(Number), run: {} },
+      ]);
+    },
+  );
 
   it("#3617: a shared skill's new version, put in the bot's folder as the owner's turn starts, stays the change of the Manager who made it", async () => {
     const claude = playing([[[say("Done.")]]]);

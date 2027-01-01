@@ -127,6 +127,21 @@ describe("#4044: what a restart to update does to the bots", () => {
     expect(restartStopsLine(here([waits("ada", "approval", false)]))).toBeNull();
   });
 
+  it("#7081: Restart counts one run with both a hidden and an ordinary question until the hidden one is answered", () => {
+    const waiting: Task = {
+      ...task("ada", 1, "waiting"),
+      asking: { requestId: "first", kind: "question", prompt: "Which?", createdAt: 1, live: true },
+      openRequests: ["first", "second"],
+      liveHiddenQuestion: true,
+    };
+    expect(restartStopsLine(here([waiting]))).toBe(
+      "1 run on this Mac stops when Clawtrate restarts.",
+    );
+    delete waiting.liveHiddenQuestion;
+    waiting.openRequests = ["first"];
+    expect(restartStopsLine(here([waiting]))).toBeNull();
+  });
+
   it("#4044: the warning names this computer as Settings › Computers does", () => {
     expect(restartStopsLine(here([task("ada", 1, "running")], "this PC"))).toBe(
       "1 run on this PC stops when Clawtrate restarts.",
@@ -168,4 +183,26 @@ describe("#4044: what a restart to update does to the bots", () => {
       draw({ connection: initialState.connection, bots: [bot("ada")], tasksByBot: {} }),
     ).toContain(KEEP);
   });
+});
+
+describe("#8838: what a restart on Windows says about opening Clawtrate meanwhile", () => {
+  const WAIT = "Don't open Clawtrate yourself while the update installs. It opens by itself.";
+  const others = ["darwin", "linux", undefined];
+
+  it.each(["running", "done"] as const)(
+    "#8838: is the Restarting screen's last line on Windows alone, with a run %s",
+    (status) => {
+      const lines = (platform: string | undefined) => {
+        const state = here([task("ada", 1, status)]);
+        const drawn = renderToStaticMarkup(createElement(Restarting, { state, platform }));
+        return [...drawn.matchAll(/<p>(.*?)<\/p>/g)].map(([, line]) =>
+          line!.replaceAll("&#x27;", "'"),
+        );
+      };
+      const before = lines("darwin");
+      expect(before).toHaveLength(status === "running" ? 1 : 0);
+      for (const platform of others) expect(lines(platform)).toEqual(before);
+      expect(lines("win32")).toEqual([...before, WAIT]);
+    },
+  );
 });

@@ -1,16 +1,27 @@
 // The messages that came back and wait for the box to be free (#5864), at the end of their chat: with
 // their words, the bot they go to and why they are back. Each goes into the box by itself once that
 // is free, and is sent from there. Until then, and in a chat with no box, it can be copied or
-// deleted here. One whose engine is slow to say whether it arrived stands here too, to be read and
-// copied meanwhile. So does a new bot's first request that nobody can say of: it never goes into the
-// box or out by itself, and is there until the engine can say, or the person sends it again.
-import { gatewayStamp, unansweredSend, withThreadLinks, type LinkedThread } from "@clawtrate/core";
+// deleted here, and one that Cancel left here can be sent (#6500). One whose engine is slow to say
+// whether it arrived stands here too, to be read and copied meanwhile. So does a new bot's first
+// request that nobody can say of: it never goes into the box or out by itself, and is there until the
+// engine can say, or the person sends it again.
+import {
+  gatewayStamp,
+  unansweredSend,
+  withThreadLinks,
+  type Bot,
+  type LinkedThread,
+} from "@clawtrate/core";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useBridge } from "./bridge.tsx";
+import { useBridge, useClawtrateSelector } from "./bridge.tsx";
+import { useRetryUpdate } from "./bots/retry-update.tsx";
+import { retryPlace, retryTarget } from "./bots/retry-target.ts";
 import {
   composedText,
+  isSecondClick,
   MISSING_CHIP,
   missingFilesReason,
+  sendCanceled,
   unkeptNote,
   whyCameBack,
 } from "./Composer.tsx";
@@ -75,6 +86,7 @@ const BACK_HERE = / (?:Your message is|Yours is|It's) back here\.$/;
 const BACK_TO_BOX = "goes back to the message box once that's empty.";
 
 type Chat = {
+  bot: Pick<Bot, "id" | "worksOn">;
   taskKey: string;
   /** The chat's draft, and beside it that of its stand-in while it has one. */
   keys: readonly string[];
@@ -113,7 +125,14 @@ function WaitingRow({
   ...chat
 }: Chat & { waiting: WaitingSend }) {
   const bridge = useBridge();
-  const { box, connected, onAnnounce } = chat;
+  const { box, connected, onAnnounce, bot } = chat;
+  const connection = useClawtrateSelector((s) => s.connection);
+  const accounts = useClawtrateSelector((s) => s.accounts);
+  const machines = useClawtrateSelector((s) => s.workMachines);
+  const binding = accounts.bindings.find((each) => each.botId === bot.id);
+  const retryOn = retryTarget(connection, bot, binding, machines);
+  const update = useRetryUpdate(connection, machines);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const { copied, copy } = useCopied();
   const [links, setLinks] = useState<readonly LinkedThread[]>([]);
   const tasks = send.tasks.join("\n");
@@ -146,15 +165,20 @@ function WaitingRow({
     </div>
   );
   const sendAgain = () =>
+    retryOn &&
     sendUnsure(name, send, () =>
       bridge
         .invoke({
           ...{ type: "sendSetupMessage", key: chat.taskKey, text: send.text, id: send.id },
-          ...{ stamp: gatewayStamp(bridge.getState().connection), kept: true, again: true },
+          ...{ stamp: gatewayStamp(connection), kept: true, again: true, retryOn },
         })
         .then(
           () => true,
-          (error: unknown) => unansweredSend(error),
+          (error: unknown) => {
+            if (unansweredSend(error)) return true;
+            setRefusal(error instanceof Error ? error.message : String(error));
+            return false;
+          },
         ),
     );
   const drop = async () => {
@@ -213,7 +237,13 @@ function WaitingRow({
             <CopyFace copied={copied}>Copy</CopyFace>
           </button>
         )}
-        {unsure && (
+        {unsure && refusal && (
+          <span role="alert">
+            {refusal} {retryPlace(retryOn, binding, accounts.accounts, machines, connection)}
+          </span>
+        )}
+        {unsure && update && <span>{update}</span>}
+        {unsure && retryOn && (
           <button
             type="button"
             className="link-button"
@@ -223,8 +253,24 @@ function WaitingRow({
             {send.repeats ? AGAIN : AGAIN_TWICE}
           </button>
         )}
+        {send.canceled && box && (
+          <button
+            type="button"
+            className="link-button"
+            disabled={!connected}
+            onClick={(event) =>
+              !isSecondClick(event) && sendCanceled(bridge, chat.taskKey, { name, send })
+            }
+          >
+            Send
+          </button>
+        )}
         {!asked && (
-          <button type="button" className="link-button" onClick={() => void drop()}>
+          <button
+            type="button"
+            className="link-button"
+            onClick={(event) => !isSecondClick(event) && void drop()}
+          >
             Delete
           </button>
         )}

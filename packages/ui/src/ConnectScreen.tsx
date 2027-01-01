@@ -11,7 +11,8 @@ import { hereOf } from "./format.ts";
 import { ChevronIcon, CopyIcon } from "./icons.tsx";
 import { CommandText } from "./CommandText.tsx";
 import { GetHelpButton } from "./help-context.tsx";
-import { OTHER_WORDS, useWait } from "./OtherComputer.tsx";
+import { diskFullTitle, OTHER_WORDS, useWait } from "./OtherComputer.tsx";
+import { shortcutKeys } from "./shortcut-keys.ts";
 import { MACHINE_WORDS } from "./setup/machine-words.ts";
 
 const PRODUCT_NAME = "Clawtrate";
@@ -27,7 +28,7 @@ export function CommandLine({ command, label }: { command: string; label: string
     if (result === "manual" && codeRef.current) selectContents(codeRef.current);
     setManual(result === "manual");
   };
-  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘C" : "Ctrl+C";
+  const shortcut = shortcutKeys("⌘C");
   return (
     <>
       <div className="command">
@@ -254,6 +255,26 @@ export function EngineConnect({
           </details>
         )}
         {tryAgain}
+      </section>
+    );
+  else if (stopped && connection.diskFull)
+    body = (
+      <section className="panel" aria-labelledby="engine-title" data-testid="engine-disk-full">
+        <div role="status">
+          <h2 id="engine-title">{diskFullTitle(bridge.getState?.()?.botHomes)}</h2>
+          <p className="panel-lede">{OTHER_WORDS.diskFullLine}</p>
+        </div>
+        <div className="actions">
+          <button
+            type="button"
+            className="button"
+            data-variant="primary"
+            data-size="lg"
+            onClick={wait.tryNow}
+          >
+            {OTHER_WORDS.tryAgain}
+          </button>
+        </div>
       </section>
     );
   else if (stopped)

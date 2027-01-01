@@ -5,9 +5,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { createReplyCache, Markdown, ReplyCache } from "../src/Markdown.tsx";
-import { fileLinkPath, isFileLink, labelHasPath } from "../src/ReplyFiles.tsx";
+import { fileLinkPath, isFileLink, labelHasPath } from "../src/link-paths.ts";
 import { personalityExcerpt } from "../src/bots/Personality.tsx";
 import { replyPageOf } from "../src/reply-markup.ts";
+import { htmlOfMarkdown } from "../src/rich-copy.ts";
 import { replyBlockOf } from "../src/work/CodeBlock.tsx";
 import { codeExcerpt, linesOf } from "../src/work/code-lines.ts";
 
@@ -101,7 +102,7 @@ describe("Files named in a bot's words", () => {
         const html = draw("[Open draft](" + url + ")", reply);
         expect(html).not.toMatch(/href=|<button|token=secret/);
         expect(html).toContain(
-          `<p>Open draft <span class="md-code-run">(<code>${shown}</code>)</span></p>`,
+          `<p>Open draft<span data-counted=""> </span><span class="md-code-run"><span data-counted="">(<code>${shown}</code>)</span></span></p>`,
         );
       }
     }
@@ -136,19 +137,19 @@ describe("Files named in a bot's words", () => {
       // Keeping the line number when the label names only the file, and keeping a distinct file name.
       [
         "[src/router/config.ts](src/router/config.ts#L42)",
-        '<p>src/router/config.ts <span class="md-code-run">(<code>src/router/config.ts:42</code>)</span></p>',
+        '<p>src/router/config.ts<span data-counted=""> </span><span class="md-code-run"><span data-counted="">(<code>src/router/config.ts:42</code>)</span></span></p>',
       ],
       [
         "[my-config.ts](config.ts)",
-        '<p>my-config.ts <span class="md-code-run">(<code>config.ts</code>)</span></p>',
+        '<p>my-config.ts<span data-counted=""> </span><span class="md-code-run"><span data-counted="">(<code>config.ts</code>)</span></span></p>',
       ],
       [
         "[](src/router/config.ts#L42)",
-        '<p><span class="md-code-run"><code>src/router/config.ts:42</code></span></p>',
+        '<p><span class="md-code-run"><code data-counted="">src/router/config.ts:42</code></span></p>',
       ],
       [
         "See [the router config](src/router/config.ts#L42).",
-        '<p>See the router config <span class="md-code-run">(<code>src/router/config.ts:42</code>).</span></p>',
+        '<p>See the router config<span data-counted=""> </span><span class="md-code-run"><span data-counted="">(<code>src/router/config.ts:42</code>)</span>.</span></p>',
       ],
     ] as const) {
       expect(draw(markdown), markdown).toBe(
@@ -177,11 +178,61 @@ describe("Files named in a bot's words", () => {
         reply,
       );
       expect(html).toContain(
-        "Write to the team (team@example.com), ada@example.com, Pip (xmpp:pip@example.com) or ",
+        'Write to the team<span data-counted=""> (team@example.com)</span>, ada@example.com, Pip<span data-counted=""> (xmpp:pip@example.com)</span> or ',
       );
       expect(html).toContain('<a href="https://example.org/guide"');
       expect(html.match(/<a /g)).toHaveLength(1);
     }
+  });
+});
+
+describe("Addresses in a bot's words", () => {
+  const hrefs = (text: string) =>
+    [...draw(text).matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((each) => each.slice(1));
+
+  it("#8949: a bare address ends at Chinese or Japanese punctuation, which stays as words", () => {
+    const text =
+      "见 https://a.example/x。然后（https://b.example/y）、https://c.example/z、www.d.example，好。“https://e.example/q”";
+    expect(hrefs(text)).toEqual([
+      ["https://a.example/x", "https://a.example/x"],
+      ["https://b.example/y", "https://b.example/y"],
+      ["https://c.example/z", "https://c.example/z"],
+      ["http://www.d.example", "www.d.example"],
+      ["https://e.example/q", "https://e.example/q"],
+    ]);
+    for (const drawn of [draw(text), draw(text, false), htmlOfMarkdown(text)!])
+      expect(drawn.replace(/<[^>]*>/g, "")).toBe(text);
+    expect(hrefs("「https://a.example/x?.」と")).toEqual([
+      ["https://a.example/x", "https://a.example/x"],
+    ]);
+  });
+
+  it("#8949: an address with other letters in it, or one that says where it ends, is as it was", () => {
+    for (const [text, url] of [
+      [
+        "https://ja.example.org/wiki/けいおん・人々 です",
+        "https://ja.example.org/wiki/けいおん・人々",
+      ],
+      ["https://例え.example/パス?q=値 を", "https://例え.example/パス?q=値"],
+      ["<https://a.example/x。y>", "https://a.example/x。y"],
+      ["[見る](https://a.example/x。y)", "https://a.example/x。y"],
+      ["https://a.example/x_(y), then", "https://a.example/x_(y)"],
+    ])
+      expect(
+        hrefs(text!).map(([href]) => decodeURI(href!)),
+        text,
+      ).toEqual([url]);
+  });
+
+  it("#8941: a link to a phone number says the number, unless its words do", () => {
+    const words = (text: string) => draw(text).replace(/<[^>]*>/g, "");
+    expect(words("[Call the clinic](tel:+15550100).")).toBe("Call the clinic (+15550100).");
+    expect(words("[+1 555-0100](tel:+15550100)")).toBe("+1 555-0100");
+    expect(words("[Room 12](tel:+15550112)")).toBe("Room 12 (+15550112)");
+    expect(draw("[Call](tel:+15550100)")).not.toContain("href");
+    expect(htmlOfMarkdown("[Call the clinic](tel:+15550100)")).toBe(
+      "<p>Call the clinic (+15550100)</p>",
+    );
   });
 });
 
@@ -202,8 +253,11 @@ describe("Visuals in a reply", () => {
       "<mark><strong>report</strong></mark>",
     );
     const marked = draw('Read <mark title="private" onclick="run()">this</mark>.');
-    expect(marked).toContain("Read this.");
-    expect(marked).not.toMatch(/<mark|onclick|private/);
+    // Its attributes are words too (#6971), and it is no element.
+    expect(marked).toContain(
+      '&lt;mark title=&quot;private&quot; onclick=&quot;run()&quot;&gt;</span>this<span data-reply-tag="">&lt;/mark&gt;',
+    );
+    expect(marked).not.toContain("<mark");
     expect(draw("<section>Trail data</section>")).toContain(
       "&lt;section&gt;Trail data&lt;/section&gt;",
     );

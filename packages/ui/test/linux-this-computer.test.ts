@@ -1,7 +1,7 @@
 // The app on Linux calls its computer "this computer", the name of its own row in Settings ›
 // Computers, as the engine does: on the first screen, in New bot's line where this computer may not
 // make bots, in Settings › Notifications, and where nobody can say yes to a code for this
-// computer's own address. Where to get a code names each system's row. On a Mac and on Windows the
+// computer's own address. Where to get a code leads to Settings › Computers. On a Mac and on Windows the
 // words stay "this Mac" and "this PC".
 import {
   initialState,
@@ -24,9 +24,9 @@ import {
   notificationsOffLine,
   onDevice,
 } from "../src/notify.ts";
-import { connectProblem, OTHER_WORDS } from "../src/OtherComputer.tsx";
+import { connectProblem } from "../src/OtherComputer.tsx";
 import { machinesOf } from "../src/setup/MachinesSection.tsx";
-import { WHERE_WORDS } from "../src/WhereCode.tsx";
+import { whereToMakeCode } from "../src/setup/machine-words.ts";
 
 /** Each system's browser, as its user agent starts. */
 const AGENTS = {
@@ -116,14 +116,23 @@ describe("the first screen, while this computer's engine starts", () => {
 });
 
 describe("where to get a setup code", () => {
-  it("#6985: names the other computer's own row on every system: This Mac, This PC or This computer", () => {
-    const rows = PLATFORMS.map(row);
-    expect(rows).toEqual(["This computer", "This Mac", "This PC"]);
-    const path =
-      "Settings › Computers › This Mac, This PC or This computer › Connect a phone or computer";
-    expect(OTHER_WORDS.openThereLine).toBe(`On the other computer: ${path}, then Copy code.`);
-    expect(WHERE_WORDS.getLine).toBe(
-      `On the other computer, open Clawtrate and go to ${path}. Press Make a code, then Copy code.`,
+  const settings =
+    "On that computer, open Clawtrate, choose that computer in Settings › Computers and click Make a code. For a team, an Owner can do this.";
+
+  it("#6985: from a Linux computer, leads to Settings › Computers and Make a code, which every system has", () => {
+    expect(whereToMakeCode("this computer")).toBe(settings);
+    expect(whereToMakeCode("this computer")).not.toMatch(/tray|menu bar|Connect a device/);
+    // Where a turned-down code sends the person for a new one, too.
+    const used = { kind: "not-let-in", ended: "declined" } as const;
+    expect(connectProblem(used, "this computer").reason).toBe(`That code is used up. ${settings}`);
+  });
+
+  it("#6985: from a Mac or a PC, the menu bar and the tray stay", () => {
+    expect(whereToMakeCode("this Mac")).toBe(
+      "On that computer, click Clawtrate in the menu bar, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.",
+    );
+    expect(whereToMakeCode("this PC")).toBe(
+      "On that computer, click Clawtrate in the tray, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.",
     );
   });
 });

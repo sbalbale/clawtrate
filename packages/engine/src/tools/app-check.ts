@@ -6,9 +6,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { writeRecords } from "../apps/apps.ts";
 import { filled, fitting, whole } from "../apps/shape.ts";
 import type { AppCollection, AppValues } from "../wire/frames.ts";
-import { inTab, pageBrowser, previewsRunning } from "./page-preview.ts";
+import { inTab, pageBrowser, previewsRunning, type Tab } from "./page-preview.ts";
 import { runtime } from "./page.ts";
-import { refuse } from "./tool.ts";
+import { refuseApp } from "./app-not-made.ts";
+import { refuse, type ToolContext } from "./tool.ts";
 
 export type AppSample = Record<string, AppValues[]>;
 
@@ -64,11 +65,12 @@ export function sampleRecords(collections: readonly AppCollection[], sample: App
   const now = Date.now();
   for (const [key, entries] of Object.entries(sample)) {
     const collection = collections.find((each) => each.key === key);
-    if (collection === undefined) return refuse(`sample: the app has no collection ${key}.`);
+    if (collection === undefined)
+      return refuseApp(`sample: the app has no collection ${key}.`, "sample");
     for (const [at, entry] of entries.entries()) {
       const fits = fitting(collection, entry, "add");
       const made = "refused" in fits ? fits : whole(collection, fits.values);
-      if ("refused" in made) return refuse(`sample: ${key}[${at}]: ${made.refused}`);
+      if ("refused" in made) return refuseApp(`sample: ${key}[${at}]: ${made.refused}`, "sample");
       const { values } = made;
       const day = Object.values(values).find((value) => /^\d{4}-\d\d-\d\d$/.test(String(value)));
       const time = day ? Date.parse(`${day}T12:00:00Z`) : now - (entries.length - at) * DAY_MS;
@@ -137,6 +139,8 @@ export async function checkApp(
     check,
   }: { page: string; collections: AppCollection[]; sample: AppSample; check?: string },
   signal: AbortSignal,
+  log?: (line: string) => void,
+  checking?: ToolContext["checkingApp"],
 ): Promise<AppCheck> {
   const records = sampleRecords(collections, sample);
   const browser = pageBrowser();
@@ -148,10 +152,7 @@ export async function checkApp(
     probe: check ? `${with_.page}\n${check}` : "",
   };
   const look = { width: SHOWN.width, height: 2 * HEIGHT + GAP, dark: false };
-  // Turned away, its bot would write the whole app again.
-  while (previewsRunning() >= 2 && !signal.aborted) await sleep(100);
-  if (signal.aborted) return refuse("Cancelled.");
-  return inTab(browser.path, look, signal, async ({ call, run }) => {
+  const work = async ({ call, run }: Tab): Promise<AppCheck> => {
     const { errors, logs, found, writes } = await run<Said>(with_.host, input, "errors");
     if (errors.length > 0)
       return { problems: [...new Set([...errors, ...logs.map((log) => `Log: ${log}`)])] };
@@ -162,5 +163,18 @@ export async function checkApp(
       problems: [...problems.slice(0, MAX_PROBLEMS), ...(left > 0 ? [`And ${left} more.`] : [])],
       png: data,
     };
-  });
+  };
+  let done = checking?.();
+  while (done === null && !signal.aborted) {
+    await sleep(100);
+    if (!signal.aborted) done = checking?.();
+  }
+  try {
+    // Turned away, its bot would write the whole app again.
+    while (previewsRunning() >= 2 && !signal.aborted) await sleep(100);
+    if (signal.aborted) return refuse("Canceled.");
+    return await inTab(browser.path, look, signal, work, log, "app");
+  } finally {
+    done?.();
+  }
 }

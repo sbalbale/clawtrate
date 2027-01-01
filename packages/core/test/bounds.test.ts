@@ -27,6 +27,7 @@ import {
   MAX_TRACKED_TASKS,
   STATE,
   TRANSCRIPT,
+  ROUTINES,
   enforceState,
   storedRunPrefix,
   WORST_STATE_CHARS,
@@ -49,6 +50,30 @@ describe("the totals", () => {
     expect(worstCase(bound)).toBe(2 + (3 + 1 + 10 + 1) + (3 + 1 + 4 + 1));
     expect(JSON.stringify({ a: "12345678", b: "12" }).length).toBeLessThanOrEqual(worstCase(bound));
   });
+});
+
+it("#6698: ten files on each of 200 routines add only their ids to the state", () => {
+  const plain = Array.from({ length: 200 }, (_, r) => ({ id: `routine-${r}`, name: "Stock" }));
+  const files = (r: number) =>
+    Array.from({ length: 10 }, (_, f) => ({
+      id: "00000000-0000-4000-8000-" + String(r * 10 + f).padStart(12, "0"),
+      from: "00000000-0000-4000-9000-" + String(r * 10 + f).padStart(12, "0"),
+      name: '"'.repeat(255),
+      type: "application/vnd.clawtrate.page",
+      size: 25 * 1024 * 1024,
+      lost: true,
+    }));
+  const held = plain.map((each, r) => ({
+    ...each,
+    ...{ fileIds: files(r).map((file) => file.id), lostFiles: 10 },
+  }));
+  const read = held.map((each, r) => ({ ...each, files: files(r) }));
+  const kept = enforce(ROUTINES, { routines: read });
+  expect(kept).toEqual({ routines: held });
+  // What is left is the same for any names: under 425 characters for each routine.
+  const size = (routines: unknown) => JSON.stringify({ routines }).length;
+  expect(size(read) - size(plain)).toBeGreaterThan(1_300_000);
+  expect(JSON.stringify(kept).length - size(plain)).toBeLessThanOrEqual(200 * 425);
 });
 
 describe("a model's row", () => {
@@ -351,7 +376,10 @@ it("#5686: the line of a suggested bot keeps its 80-character name and the longe
       job: each.repeat(MAX_BOT_JOB_CHARS),
       receipt: null,
     };
-    const answered = { ...engineLine, receipt: { botId: "maple", name: each.repeat(80) } };
+    const answered = {
+      ...engineLine,
+      receipt: { botId: "maple", name: each.repeat(80), createdAt: 123 },
+    };
     const kept = enforce(TRANSCRIPT, { items: [{ engineLine }, { engineLine: answered }] });
     expect(kept.items.map((item) => item.engineLine)).toEqual([engineLine, answered]);
   }
@@ -380,6 +408,22 @@ it("#2990: the line of a bot that moved here keeps the name of the agent that de
   const engineLine = { kind: "bot-moved", botId: "ada", ...has };
   const kept = enforce(TRANSCRIPT, { items: [{ engineLine }] });
   expect(kept.items[0]?.engineLine).toEqual(engineLine);
+});
+
+it("#9035: what a bot changed of itself keeps the run it did that in, and that it set the bot up", () => {
+  const change = { botId: "ada", changeId: "change", undone: false, turnId: "turn-1", setup: true };
+  const lines = [
+    { kind: "bot-setting-changed", setting: "instructions", ...change },
+    { kind: "run-setting-changed", setting: "fast", ...change },
+    { kind: "mac-view-only", ...change },
+    { kind: "skill-learned", name: "water", change: "made", ...change },
+  ];
+  const kept = enforce(TRANSCRIPT, { items: lines.map((engineLine) => ({ engineLine })) });
+  expect(kept.items.map((item) => item.engineLine)).toEqual(lines);
+  const limitLowered = { kind: "run-limit-lowered", to: 5, ...change };
+  expect(enforce(TRANSCRIPT, { items: [{ limitLowered }] }).items[0]?.limitLowered).toEqual(
+    limitLowered,
+  );
 });
 
 it("#4657: a bot's level on its Mac, and its line, card and request that name it, are kept", () => {
@@ -414,6 +458,12 @@ it("#6661: when a chat with that yes was made is kept", () => {
   const chat = { mayUseMac: true, createdAt: 1_766_900_000_000 };
   const state = { tasksByBot: { ada: [chat] } } as unknown as ClawtrateState;
   expect(enforceState(state).tasksByBot.ada?.[0]).toEqual(chat);
+});
+
+it("#6469: which computer a chat's run is on is kept whole, the engine's own as null", () => {
+  const chats = [{ runningOn: "0b7c1d52-6f3e-4a8e-9a41-2f6d3c9e7b10" }, { runningOn: null }, {}];
+  const state = { tasksByBot: { ada: chats } } as unknown as ClawtrateState;
+  expect(enforceState(state).tasksByBot.ada).toEqual(chats);
 });
 
 it("#4657: a chat's own yes to the Mac is kept", () => {
@@ -569,6 +619,11 @@ describe("#6711: a routine its bot scheduled, on its chat's line", () => {
     const items = [{ missedRun }, { limitLowered }];
     expect(enforce(TRANSCRIPT, { items }).items).toEqual(items);
   });
+});
+
+it("#6307: when the bot was given a message that waited stays with it", () => {
+  const told = { timestamp: 1_000, wentAt: 4_000 };
+  expect(enforce(TRANSCRIPT, { items: [told] }).items).toEqual([told]);
 });
 
 it("#4319: the runs a chat's line says are used stay with it", () => {

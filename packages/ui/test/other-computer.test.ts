@@ -34,6 +34,8 @@ import {
   onSavedMachine,
   OTHER_WORDS,
   OtherComputerCover,
+  OtherComputerSheetProvider,
+  SshChoices,
   SavedWait,
   unreachedWords,
   WaitCard,
@@ -142,11 +144,12 @@ function sheet(
   text = "",
   onSsh?: () => void,
   adds = false,
+  here = "this Mac",
 ) {
   return unescape(
     renderToStaticMarkup(
       createElement(ConnectOtherBody, {
-        here: "this Mac",
+        here,
         text,
         read,
         problem: null,
@@ -241,7 +244,7 @@ describe("Connect to another computer", () => {
     expect(open).toContain(">Connect over SSH</button>");
     expect(open).toContain("Clawtrate is open on that computer");
     expect(open).toContain(
-      "On the other computer: Settings › Computers › This Mac, This PC or This computer › Connect a phone or computer, then Copy code.",
+      "On that computer, click Clawtrate in the menu bar, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.",
     );
     expect(open.slice(0, ways)).not.toContain("clawtrate-engine");
     expect(open.slice(ways)).toContain("Other ways</summary>");
@@ -250,12 +253,24 @@ describe("Connect to another computer", () => {
     );
   });
 
+  it("#6985: from a Linux computer, Where to get the code leads to Settings › Computers, not a menu bar", () => {
+    const settings =
+      "On that computer, open Clawtrate, choose that computer in Settings › Computers and click Make a code. For a team, an Owner can do this.";
+    for (const page of [
+      sheet(null, true, "", () => {}, false, "this computer"),
+      sheet(null, false, "", () => {}, true, "this computer"),
+    ]) {
+      expect(page).toContain(settings);
+      expect(page).not.toContain("menu bar");
+    }
+  });
+
   it("#5715: Add a computer where nothing names another one says where to get the code, then SSH under Other ways, and no command", () => {
     const add = sheet(null, false, "", () => {}, true);
     const parts = [
       "Add a computer</h2>",
       "Where to get the code",
-      "On the other computer, open Clawtrate and go to Settings › Computers › This Mac, This PC or This computer › Connect a phone or computer. Press Make a code, then Copy code.",
+      "On that computer, click Clawtrate in the menu bar, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.",
       "No Clawtrate there yet? Get it at clawtrate.dev.",
       "Other ways</summary>",
       "Over SSH",
@@ -281,6 +296,21 @@ describe("Connect to another computer", () => {
     expect(namesNone([found(true), found(false)])).toBe(false);
   });
 
+  it("#8669: Add, reconnect and replacement codes on Windows name the tray and the team Owner’s way to make a code", () => {
+    const line =
+      "On that computer, click Clawtrate in the tray, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.";
+    expect(sheet(null, false, "", undefined, true, "this PC")).toContain(line);
+    expect(sheet(null, true, "", undefined, false, "this PC")).toContain(line);
+    expect(connectProblem({ kind: "used" }, "this PC").line).toContain(line);
+    expect(connectProblem({ kind: "expired" }, "this PC").line).toContain(line);
+    expect(
+      connectProblem({ kind: "key", found: "other", name: "studio" }, "this PC").reason,
+    ).toContain(line);
+    expect(connectProblem({ kind: "not-let-in", ended: "closed" }, "this PC").reason).toContain(
+      line,
+    );
+  });
+
   it("#5452: offers no SSH beside a code that connects a computer again", () => {
     const again = sheet(null, true);
     expect(again).not.toContain("SSH");
@@ -290,10 +320,10 @@ describe("Connect to another computer", () => {
 
   it("says an expired code, a used code and an address that doesn't answer in the design's words", () => {
     expect(connectProblem({ kind: "expired" }, "this Mac").line).toBe(
-      "This code has expired. Make a new one on that computer.",
+      "This code has expired. On that computer, click Clawtrate in the menu bar, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.",
     );
     expect(connectProblem({ kind: "used" }, "this Mac").line).toBe(
-      "This code couldn't be used. It may have been used already. Make a new one on that computer.",
+      "This code couldn't be used. It may have expired or been used already. On that computer, click Clawtrate in the menu bar, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.",
     );
     expect(connectProblem({ kind: "unreachable", name: "studio" }, "this PC").line).toBe(
       "Can't reach studio from this PC.",
@@ -328,7 +358,7 @@ describe("Connect to another computer", () => {
     expect(connectProblem(away, "this Mac")).toEqual({ line, reason: check });
     // With the name of the button that is there.
     const off = (button: string) =>
-      `Clawtrate may be switched off for your local network. Switch it on in System Settings › Privacy & Security › Local Network, then press ${button}.`;
+      `macOS may be blocking Clawtrate on your local network. Allow access, then press ${button}.`;
     expect(connectProblem({ ...away, heldBack: true }, "this Mac")).toEqual({
       line,
       reason: off("Connect"),
@@ -371,12 +401,13 @@ describe("Connect to another computer", () => {
       connectProblem({ kind: "key", name: "studio", found }, "this Mac");
     expect(said("other")).toEqual({
       line: "studio shows another key than the one in this code.",
-      reason: "The code wasn't sent. Make a new one on that computer and paste it here.",
+      reason:
+        "The code wasn't sent. On that computer, click Clawtrate in the menu bar, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.",
     });
     expect(said("none")).toEqual({
       line: "studio has no key to show.",
       reason:
-        "The code wasn't sent. Update and restart Clawtrate on that computer, then make a new code there.",
+        "The code wasn't sent. Update and restart Clawtrate there first. On that computer, click Clawtrate in the menu bar, then Connect a device. For a team, an Owner can choose that computer in Settings › Computers and click Make a code.",
     });
   });
 
@@ -410,7 +441,8 @@ describe("Connect to another computer", () => {
       press: "paste",
     });
     expect(addedNote(home({ ended: true, kind: "ssh" }), "studio")).toEqual({
-      line: "studio was added, but it's no longer connected. Connect it again from its page in Computers.",
+      line: "studio was added, but it's no longer connected.",
+      press: "setup",
     });
     expect(addedNote(undefined, "studio")).toEqual({
       line: "studio isn't on this list anymore.",
@@ -422,6 +454,63 @@ describe("Connect to another computer", () => {
     expect(said(home({ connected: true }), true)).toContain("Those bots are now beside yours.");
     expect(said(home({ connected: true }))).not.toContain("beside");
     expect(said(home({ connecting: true }), true)).toContain("Its bots are still loading.");
+  });
+
+  it("#8543: a lost SSH session can repeat the add with its saved target unless removal is unfinished", () => {
+    const home: BotHome = {
+      id: "one",
+      name: "Studio",
+      kind: "ssh",
+      connected: false,
+      current: false,
+      ended: true,
+      bots: [],
+      tasksByBot: {},
+    };
+    const entry = {
+      id: home.id,
+      name: home.name,
+      target: "sam@box",
+      current: false,
+      revoked: true,
+      removal: null,
+    };
+    for (const unfinished of [true, false]) {
+      const machine = {
+        kept: entry,
+        run: {
+          name: entry.target,
+          status: "done" as const,
+          step: "connect",
+          results: {},
+          opened: false as const,
+        },
+        list: [unfinished ? { ...entry, unfinished: true as const } : entry],
+      };
+      const state = { ...initialState, connection: { ...thisMac, machine }, botHomes: [home] };
+      const invoke = vi.fn(() => new Promise<never>(() => {}));
+      let drawn!: ReturnType<typeof create>;
+      act(() => {
+        drawn = create(
+          createElement(BridgeProvider, {
+            bridge: { ...bridgeOf(state), invoke },
+            children: createElement(AddedNote, { home, name: home.name }),
+          }),
+        );
+      });
+      const buttons = drawn.root.findAllByType("button");
+      if (unfinished) expect(buttons).toHaveLength(0);
+      else {
+        expect(buttons[0]!.children).toEqual(["Set up again"]);
+        act(() => buttons[0]!.props.onClick());
+        expect(invoke).toHaveBeenCalledExactlyOnceWith({
+          type: "machineAdd",
+          name: "sam@box",
+          by: expect.any(String),
+        });
+      }
+      act(() => drawn.unmount());
+    }
   });
 
   it("#4082: says why a code pasted on a computer's page changed nothing: another change runs, or that computer isn't listed", () => {
@@ -543,8 +632,13 @@ describe("Settings › Machines", () => {
       expect(card.split("It shows a different key than the one this Mac knows")).toHaveLength(2);
       expect(card).toContain("<details");
       expect(card).toContain(">-R</span>");
+      expect(card).not.toMatch(/Check name and user|Connect with a code/);
       expect(card).toContain(">Try again<");
     }
+    // An inconclusive retry leaves the changed-key warning in force.
+    const unclear = drawn({ state: "ssh-failed" });
+    expect(unclear).toContain("It shows a different key than the one this Mac knows");
+    expect(unclear).not.toMatch(/Check name and user|Connect with a code/);
     // Try again found it off: said under the card's own title.
     const off = drawn({ state: "unreachable" });
     expect(off).toContain("This may not be studio.");
@@ -556,14 +650,44 @@ describe("Settings › Machines", () => {
       renderToStaticMarkup(
         createElement(BridgeProvider, {
           bridge: bridgeOf({ ...initialState, connection }),
-          children: createElement(OtherComputerCover, {
-            state: { connection, discovery: initialState.discovery },
+          children: createElement(OtherComputerSheetProvider, {
+            here: "this Mac",
+            onSsh: () => {},
+            children: createElement(OtherComputerCover, {
+              state: { connection, discovery: initialState.discovery },
+            }),
           }),
         }),
       ),
     );
 
-  it("#6053: the window gives the add steps for a locked SSH key and an open chat points to them", () => {
+  it("#7174: checking the saved SSH name opens it with the user and sends nothing", () => {
+    const onSsh = vi.fn();
+    const bridge = { ...bridgeOf(initialState), invoke: vi.fn(), send: vi.fn() };
+    let drawn!: ReturnType<typeof create>;
+    act(() => {
+      drawn = create(
+        createElement(BridgeProvider, {
+          bridge,
+          children: createElement(OtherComputerSheetProvider, {
+            here: "this Mac",
+            onSsh,
+            children: createElement(SshChoices, { target: "sam@homelab" }),
+          }),
+        }),
+      );
+    });
+    const check = drawn.root
+      .findAllByType("button")
+      .find((each) => each.children[0] === "Check name and user");
+    act(() => check!.props.onClick());
+    expect(onSsh).toHaveBeenCalledExactlyOnceWith("sam@homelab");
+    expect(bridge.invoke).not.toHaveBeenCalled();
+    expect(bridge.send).not.toHaveBeenCalled();
+    act(() => drawn.unmount());
+  });
+
+  it("#6053 #7863: the window gives the add's words for a locked SSH key and an open chat points to them", () => {
     const refused = (here: string, gaveUp: WaitGaveUp) =>
       studio({
         status: "reconnecting",
@@ -574,35 +698,42 @@ describe("Settings › Machines", () => {
         },
         wait: { since: 1, failed: 1, gaveUp },
       });
-    const connection = refused("this PC", { why: "sign-in-failed", passphrase: true });
     const result = { state: "sign-in-failed", why: "passphrase" };
-    const add = stopWords(
-      { name: "studio", step: "connected", status: "stopped", results: {} },
-      { call: "reach", result },
-      "this PC",
-      false,
-    );
-    const html = cover(connection);
-    const text = html.replace(/<[^>]+>/g, "");
-    expect(text).toContain(add.title);
-    expect(text).toContain(lineText(add.line!));
-    expect(text).toContain(lineText(add.info!));
-    expect(text).toContain(add.code!);
-    expect(html).toContain('aria-label="Copy command"');
-    expect(html).toContain(">Try again<");
-    expect(html).not.toContain("Terminal");
     const strip = (connection: ConnectionState) =>
       stripFor({ ...initialState, connection }, "dropped", null, "unreached");
-    expect(strip(connection)).toMatchObject({
-      text: "Your SSH key for studio needs its passphrase",
-      more: null,
-      action: "computer",
-    });
+    for (const here of ["this Mac", "this PC"]) {
+      const connection = refused(here, { why: "sign-in-failed", passphrase: true });
+      const add = stopWords(
+        { name: "studio", step: "connected", status: "stopped", results: {} },
+        { call: "reach", result },
+        here,
+        false,
+      );
+      const [main, ways] = cover(connection).split("<details");
+      const text = main!.replace(/<[^>]+>/g, "");
+      expect(text).toContain(add.title);
+      expect(text).toContain(lineText(add.line!));
+      expect(text).toMatch(/Connect with a code\s*Check again/);
+      expect(main).not.toContain("Try again");
+      expect(main).not.toContain("Copy command");
+      // Windows alone has commands, and only there.
+      if (here === "this Mac") expect(ways).toBeUndefined();
+      else expect(ways!.replace(/<[^>]+>/g, "")).toContain(add.others!.code);
+      expect(strip(connection)).toMatchObject({
+        text: "Your SSH key for studio is locked",
+        more: null,
+        action: "computer",
+      });
+    }
     for (const here of ["this Mac", "this computer", "this PC"]) {
       const unknown = refused(here, { why: "sign-in-failed" });
-      const line = "Check that ssh box works in Terminal, then press Try again.";
-      expect(cover(unknown).replace(/<[^>]+>/g, "")).toContain(line);
-      expect(strip(unknown)).toMatchObject({ more: line, action: "tryAgain" });
+      const [main, ways] = cover(unknown).split("<details");
+      expect(main).toContain("studio refused the sign-in.");
+      expect(main).toContain("Check name and user");
+      expect(main).toContain("Connect with a code");
+      expect(main).not.toContain("Terminal");
+      expect(ways?.replace(/<[^>]+>/g, "")).toContain("ssh box");
+      expect(strip(unknown)).toMatchObject({ more: null, action: "computer" });
     }
   });
 
@@ -832,12 +963,12 @@ describe("Settings › Machines", () => {
       });
       expect(words({ why: "key-not-kept" })?.title).toBe("Can't check studio's key");
       expect(lineText(words({ why: "sign-in-failed" })!.line)).toBe(
-        "Check that ssh studio works in Terminal, then press Try again.",
+        "Clawtrate tried studio over SSH.",
       );
       const key = { why: "key", found: "none" } as const;
       expect(words(key)).toMatchObject({
         title: "studio has no key to show",
-        code: "~/.local/bin/clawtrate-engine pair --new-key",
+        others: { code: "~/.local/bin/clawtrate-engine pair --new-key" },
         key: true,
       });
       // A connection that stopped on an error of its own.
@@ -905,11 +1036,16 @@ describe("Settings › Machines", () => {
       expect(words({ why: "unreachable" }).title).toBe("Can't reach Den.");
       expect(words({ why: "sign-in-failed" }).title).toContain("Den");
       expect(lineText(words({ why: "sign-in-failed" }).line)).toBe(
-        "Check that ssh homelab works in Terminal, then press Try again.",
+        "Clawtrate tried homelab over SSH.",
       );
+      expect(words({ why: "sign-in-failed" })).toMatchObject({
+        checkSsh: "homelab",
+        others: { code: "ssh homelab" },
+      });
       expect(words({ why: "host-unknown" }).title).toBe("Den is waiting for your OK.");
       const kept = words({ why: "key-not-kept" });
       expect(kept.title).toBe("Can't check Den's key");
+      expect(kept.byCode).toBe(true);
       expect(lineText(kept.line)).toContain("homelab");
       expect(lineText(kept.line)).not.toContain("Den");
     });

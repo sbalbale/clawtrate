@@ -1,6 +1,8 @@
 // Settings › Bot teams on the engine (#4322): `teams=<scene>` gives the fixture an engine that
 // keeps bot teams, and answers the page's commands as the engine would, short of the engine.
 //   none        no team yet
+//   one-bot     no team yet, and only Pip
+//   one-left    as one, after Otto and Marlow were deleted for good
 //   one         Real estate: Pip leads Otto and Marlow, with a goal and an example task
 //   many        as one, with Release check after it
 //   lead-gone   as one, after Pip was removed
@@ -22,6 +24,8 @@ import {
 
 const SCENES = [
   "none",
+  "one-bot",
+  "one-left",
   "one",
   "many",
   "lead-gone",
@@ -80,19 +84,23 @@ export function botTeamsScene(scene: BotTeamsScene, state: ClawtrateState): Claw
   failing = scene === "failing";
   unconfirmed = scene === "unconfirmed";
   const gone = scene === "lead-gone";
+  const alone = scene === "one-bot" || scene === "one-left";
   const homes: BotTeam = {
     ...HOMES,
-    members: HOMES.members.map((member) =>
-      gone && member.botId === "pip"
-        ? { ...member, removed: "Pip" }
-        : scene === "apart" && member.botId !== "pip"
-          ? { ...member, unreachable: member.botId === "otto" ? "closed" : "computer" }
-          : member,
-    ),
+    members: HOMES.members
+      .filter(({ botId }) => scene !== "one-left" || botId === "pip")
+      .map((member) =>
+        gone && member.botId === "pip"
+          ? { ...member, removed: "Pip" }
+          : scene === "apart" && member.botId !== "pip"
+            ? { ...member, unreachable: member.botId === "otto" ? "closed" : "computer" }
+            : member,
+      ),
   };
   // The gateway's own unnamed bot isn't an engine's.
   const bots = state.bots
     .filter((bot) => bot.id !== "main" && !(gone && bot.id === "pip"))
+    .filter((bot) => !alone || bot.id === "pip")
     .map((bot) =>
       scene === "asks" && bot.id === "pip" ? { ...bot, permissions: "ask" as const } : bot,
     );
@@ -107,7 +115,11 @@ export function botTeamsScene(scene: BotTeamsScene, state: ClawtrateState): Claw
       ...{ botTeams: true, botTeamProposals: true, botTeamOpen: true },
     },
     botTeams:
-      scene === "none" || scene === "crowd" ? [] : scene === "many" ? [homes, RELEASE] : [homes],
+      scene === "none" || scene === "one-bot" || scene === "crowd"
+        ? []
+        : scene === "many"
+          ? [homes, RELEASE]
+          : [homes],
   };
 }
 
@@ -195,9 +207,14 @@ export function botTeamsCommand(
     unconfirmed = false;
     // The app hears of the save only after its answer was given up.
     const kept = botTeamsCommand(command, get, (state) => setTimeout(() => set(state)))!;
-    const lost = Object.assign(new Error("The engine didn't confirm it."), {
-      name: "OutcomeUnknownError",
-    });
+    const lost = Object.assign(
+      new Error(
+        "Your bots' computer didn't confirm this. Check whether it changed before you try again.",
+      ),
+      {
+        name: "OutcomeUnknownError",
+      },
+    );
     return kept.then(() => Promise.reject(lost));
   }
   const put = (botTeams: BotTeam[]) => set({ ...get(), botTeams });

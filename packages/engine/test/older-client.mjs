@@ -240,6 +240,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         hits: found.hits.map(({ messageId, botId, role }) => ({ messageId, botId, role })),
         thrown,
       });
+    } else if (what === "earlier") {
+      await session.apply({ type: "loadEarlier", key: taskId });
+      out({ look: look() });
     } else if (what === "look") out({ look: look() });
     else if (what === "connections") out({ offered, grants });
     else if (what === "limits") out({ windows, providers: client.state.usage?.limits.providers });
@@ -271,6 +274,7 @@ for await (const line of createInterface({ input: process.stdin })) {
             tool: value.toolName,
             card: value.raw !== null && value.raw !== undefined,
             messaged: value.messaged ?? null,
+            ...(value.toolCallId === "stopped-typing" && { typing: value.result?.text ?? null }),
           });
         Object.values(value).forEach(walk);
       };

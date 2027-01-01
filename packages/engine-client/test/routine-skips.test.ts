@@ -33,6 +33,48 @@ const run = {
   turn: null,
 };
 
+describe("#6700: a run that waits to begin", () => {
+  it("#6700: a routine and its runs say what it waits for and in which chat, and nothing once it began", async () => {
+    const turn = { state: "running", waitsOn: "work", startedAt: null, endedAt: null };
+    const sent = { ...run, taskId: "shelves", turnId: "u1" };
+    let read = { ...sent, turn } as object;
+    const client = {
+      state: {
+        connection: { hello: 1 },
+        routines: { routines: [], omitted: 0 },
+        tasksByBot: { wren: [{ key: "shelves", title: "Shelf counts" }] },
+      },
+      read: async (kind: string) =>
+        kind === "checkin.get"
+          ? { ...checkIn, lastStatus: "sent" }
+          : { runs: [{ ...read, name: "Morning brief", botId: "wren" }], next: null },
+    } as unknown as EngineClient;
+    const ask = (type: string, more = {}) =>
+      ROUTINE_COMMANDS[type as "readRoutine"](
+        { type, id: "routine-1", offset: 0, botId: null, ...more } as never,
+        { client } as never,
+      ) as Promise<unknown>;
+    const waits = { waitsOn: "work", waitsIn: "Shelf counts", waitsDue: 400 };
+    read = { ...sent, slot: 400, turn };
+    expect(await ask("readRoutine")).toMatchObject({
+      ...{ lastTurn: "running", waitsTurn: "u1" },
+      ...waits,
+    });
+    for (const type of ["readRoutineRuns", "readRoutineHistory"])
+      expect(await ask(type)).toMatchObject({ runs: [{ turn: "running", ...waits }] });
+    // One a person started was due at no time of its own.
+    read = { ...sent, slot: 400, manual: true, turn };
+    expect(await ask("readRoutine")).toMatchObject({ waitsOn: "work" });
+    expect(await ask("readRoutine")).not.toHaveProperty("waitsDue");
+    // A reason from a newer engine still isn't Running.
+    read = { ...sent, turn: { ...turn, waitsOn: "moon" } };
+    expect(await ask("readRoutine")).toMatchObject({ waitsOn: "start" });
+    read = { ...sent, turn: { ...turn, waitsOn: undefined, startedAt: 500 } };
+    expect(await ask("readRoutine")).not.toHaveProperty("waitsOn");
+    expect(await ask("readRoutine")).not.toHaveProperty("waitsIn");
+  });
+});
+
 describe("#3537: why a run was skipped", () => {
   it("#3537: a routine's last run and each run name their kind of skip", () => {
     const kinds = [
@@ -49,6 +91,21 @@ describe("#3537: why a run was skipped", () => {
       });
       expect(runOf({ ...run, status } as never)).toMatchObject({ status: "skipped", skip });
     }
+  });
+
+  it("#6703: a missed run says the computer was asleep or without Clawtrate only where the engine does", () => {
+    const status = "skipped-missed";
+    for (const [reason, missed] of [
+      ["The computer was asleep when it was due.", "asleep"],
+      ["Clawtrate was closed when it was due.", "closed"],
+    ])
+      expect(runOf({ ...run, status, reason } as never)).toMatchObject({ skip: "missed", missed });
+    const reason = "Its time was missed.";
+    expect(runOf({ ...run, status, reason } as never)).not.toHaveProperty("missed");
+    // Another skip's words never tell of it.
+    const asleep = "The computer was asleep when it was due.";
+    const busy = runOf({ ...run, status: "skipped-busy", reason: asleep } as never);
+    expect(busy).not.toHaveProperty("missed");
   });
 
   it("#4319: a routine and its run skipped for the bot's daily run limit say so", () => {
@@ -77,6 +134,25 @@ describe("#3537: why a run was skipped", () => {
       error: reason,
     });
     expect(routineOf({ ...checkIn, notRun: "week-limit" } as never).notRun).toBe("week-limit");
+  });
+
+  it("#8503: a failed routine keeps the subscription that needs sign-in, never a model or plugin refusal", () => {
+    const turn = {
+      state: "failed" as const,
+      failureKind: "auth-required",
+      signIn: "opencode",
+      failureMessage: "OpenCode isn't signed in.",
+    };
+    expect(runOf({ ...run, turn }).signIn).toBe("opencode");
+    expect(
+      runOf({ ...run, turn: { ...turn, failureKind: "not-signed-in", signIn: "work" } }).signIn,
+    ).toBe("work");
+    expect(
+      runOf({ ...run, turn: { ...turn, failureMessage: "A plugin is unavailable." } }).signIn,
+    ).toBeUndefined();
+    expect(runOf({ ...run, turn: { ...turn, state: "done" } }).signIn).toBeUndefined();
+    const { signIn: _absent, ...old } = turn;
+    expect(runOf({ ...run, turn: old }).signIn).toBeUndefined();
   });
 
   it("#2532: a routine's run whose computer disconnected is told from one that failed", () => {
