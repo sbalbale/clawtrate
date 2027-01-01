@@ -12,8 +12,9 @@
 // (windows-beta.ts). `select` also takes apps/desktop/package.json as the tag's commit has it, and
 // refuses a commit with no `package:linux` script: a beta made before the Linux packaging has
 // nothing to build its packages with. `packages` checks the .debs the build left in <output
-// folder>: one for amd64 and one for arm64, each the `clawtrate` package at <version>, with the
-// Linux Beta feed's address in its app archive. It reads each with `dpkg-deb` and prints their
+// folder>: one for amd64 and one for arm64, each the `clawtrate` package at <version> named
+// `clawtrate_<version>_<arch>.deb`, with the Linux Beta feed's address in its app archive and an
+// engine that notifies an iPhone through the release's address, as windows-beta.ts `sender` reads it. It reads each with `dpkg-deb` and prints their
 // architectures, names, sizes and digests as one line of JSON. `record` writes the result record
 // from the run's environment, naming each result by the job and attempt that produced it, so a
 // rerun of some jobs still names the ones it kept.
@@ -36,6 +37,7 @@ import { BETA_FOLDER, REPOSITORY } from "./beta-files.ts";
 import {
   checkArtifacts,
   producingJobs,
+  requireSender,
   SELECT_FILES,
   selectRelease,
   tagCommit,
@@ -150,21 +152,16 @@ export interface PackageFacts {
 }
 
 /**
- * Whether `name` is a package file named for `version`: plain characters, `.deb` at the end and
- * the version between separators, as `Clawtrate-0.3.0-linux-amd64.deb` or `clawtrate_0.3.0_amd64.deb`.
+ * The one name a package of `version` for `arch` may have, `clawtrate_<version>_<arch>.deb`: the
+ * name the packaging gives it (deb-check.ts) and the Linux beta's trial takes.
  */
-export function packageName(name: string, version: string): boolean {
-  return (
-    /^[A-Za-z0-9][A-Za-z0-9._+-]*\.deb$/.test(name) &&
-    parseVersion(version)?.length === 3 &&
-    new RegExp(`[-_]${version.replaceAll(".", "\\.")}[-_]`).test(name)
-  );
-}
+export const packageName = (version: string, arch: string) => `${PACKAGE}_${version}_${arch}.deb`;
 
 /**
- * The packages the build left in `dir`, checked: exactly one .deb for each architecture, each the
- * `clawtrate` package at `version`, whose app archive holds the Linux Beta feed's address. A build
- * given any other feed compiles another address in its place.
+ * The packages the build left in `dir`, checked: exactly one .deb for each architecture, by the
+ * one name it may have, each the `clawtrate` package at `version`, whose app archive holds the
+ * Linux Beta feed's address and an engine that falls back to the release's notification address.
+ * A build given any other feed compiles another address in its place.
  */
 export function packageFacts(dir: string, version: string, read = readDeb): PackageFacts[] {
   const refuse: (why: string) => never = (why) => {
@@ -177,19 +174,21 @@ export function packageFacts(dir: string, version: string, read = readDeb): Pack
     if (!entry.name.endsWith(".deb")) continue;
     const { name } = entry;
     if (!entry.isFile()) refuse(`include ${name}, which is not a file`);
-    if (!packageName(name, version)) refuse(`include ${name}, which is not named for ${version}`);
+    const arch = ARCHITECTURES.find((each) => name === packageName(version, each));
+    if (!arch)
+      refuse(`include ${name}, which is not named ${packageName(version, "<architecture>")}`);
     const path = join(dir, name);
     const { fields, archive } = read(path);
     if (fields.Package !== PACKAGE)
       refuse(`include ${name}, which is ${fields.Package ?? "no package"}, not ${PACKAGE}`);
     if (fields.Version !== version)
       refuse(`include ${name}, at version ${fields.Version ?? "none"}, not ${version}`);
-    const arch = ARCHITECTURES.find((each) => each === fields.Architecture);
-    if (!arch) refuse(`include ${name}, for ${fields.Architecture ?? "no architecture"}`);
-    if (found.has(arch)) refuse(`include two for ${arch}`);
+    if (fields.Architecture !== arch)
+      refuse(`include ${name}, for ${fields.Architecture ?? "no architecture"}`);
     if (!archive) refuse(`include ${name}, which has no /${APP_ARCHIVE}`);
     if (!archive.includes(LINUX_BETA_FEED_URL))
       refuse(`include ${name}, whose app was not built to read ${LINUX_BETA_FEED_URL}`);
+    requireSender(version, archive, "Linux");
     const bytes = readFileSync(path);
     found.set(arch, {
       arch,
@@ -271,7 +270,7 @@ export function resultRecord(
   )
     problem(`must give one package for each of ${ARCHITECTURES.join(" and ")}, in that order`);
   for (const each of input.packages) {
-    if (!packageName(each.name, input.candidate))
+    if (each.name !== packageName(input.candidate, each.arch))
       problem(`names ${each.name}, which is not a package of ${input.candidate}`);
     if (
       !Number.isSafeInteger(each.size) ||
@@ -281,8 +280,6 @@ export function resultRecord(
     )
       problem(`has no size and digests for ${each.name}`);
   }
-  if (new Set(input.packages.map((each) => each.name)).size !== input.packages.length)
-    problem("names one package twice");
   if (
     !input.artifacts.length ||
     input.artifacts.some((each) => !Number.isSafeInteger(each.id) || !DIGEST.test(each.digest))
