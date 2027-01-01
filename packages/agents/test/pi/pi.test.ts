@@ -2,7 +2,7 @@
 // own documentation and source describe its RPC mode, run as a real child process, and made-up
 // files for Windows. No real pi runs here, and nothing reads or writes a pi folder or sign-in.
 import { getEventListeners } from "node:events";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, win32 } from "node:path";
@@ -34,7 +34,7 @@ import {
   piSessionArgs,
   signedOutBy,
 } from "../../src/pi/launch.ts";
-import { CANCEL_WAIT_MS, piMessage } from "../../src/pi/session.ts";
+import { CANCEL_WAIT_MS, PI_OUTPUT_LIMIT_LINE, piMessage } from "../../src/pi/session.ts";
 import { PI_TOOLS_EXTENSION, PI_TOOLS_NOT_ADDED } from "../../src/pi/start.ts";
 import { flush, Heard, ManualClock, running } from "../acp/scripted.ts";
 import { HEADERS } from "../pictures.ts";
@@ -286,14 +286,19 @@ describe("#6986: a pi session, run for real on a stand-in", () => {
       await session.startTurn({ turnId: "t1", text: "wait for me", files: [] });
       await heard.next((event) => event.type === "message" && event.text === "Working");
       let written = 0;
-      await session.steerTurn({ text: "also this", written: () => (written += 1) });
+      let taken = 0;
+      await session.steerTurn({
+        text: "also this",
+        written: () => (written += 1),
+        taken: () => (taken += 1),
+      });
       expect(written).toBe(1);
+      expect(taken).toBe(1);
       expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
       expect(of(heard, "message", "t1").at(-1)).toMatchObject({ text: "Heard: also this" });
-      expect(fake.reads("prompt").at(-1)).toMatchObject({
-        message: "also this",
-        streamingBehavior: "steer",
-      });
+      // pi's own command for words into a run, which never begins one.
+      expect(fake.reads("steer").at(-1)).toMatchObject({ message: "also this" });
+      expect(fake.reads("prompt")).toHaveLength(1);
       // None is taken once the turn is over.
       await expect(session.steerTurn({ text: "late" })).rejects.toThrow("no run of pi's");
     });
@@ -316,6 +321,57 @@ describe("#6986: a pi session, run for real on a stand-in", () => {
       expect(sent.slice(sent.indexOf("clear_queue"))).toEqual(["clear_queue", "abort"]);
       // The session goes on.
       expect(await turn("t2", "hello")).toMatchObject({ outcome: "finished" });
+    });
+  });
+
+  for (const [case_, prompt] of [
+    ["pi queued them", "end on words"],
+    ["pi queued them only once its run had settled", "end before words"],
+  ] as const) {
+    it(`#6986: words a run settled without taking reach no later run: ${case_}`, async () => {
+      const fake = onFake();
+      await withSession(fake, {}, async ({ session, heard, turn }) => {
+        await session.startTurn({ turnId: "t1", text: prompt, files: [] });
+        await expect.poll(() => fake.reads("prompt").length).toBe(1);
+        let taken = false;
+        const words = session.steerTurn({ text: "and this", taken: () => (taken = true) });
+        words.catch(() => undefined);
+        expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
+        await expect(words).rejects.toThrow();
+        expect(taken).toBe(false);
+        // pi's queue is emptied before the next prompt, and no run began by itself.
+        expect(await turn("t2", "hello")).toMatchObject({ outcome: "finished" });
+        expect(of(heard, "message", "t2").at(-1)).toMatchObject({ text: "Hello there." });
+        const sent = fake.reads().map((read) => read.type);
+        expect(sent.lastIndexOf("clear_queue")).toBeGreaterThan(sent.indexOf("steer"));
+        expect(sent.lastIndexOf("clear_queue")).toBeLessThan(sent.lastIndexOf("prompt"));
+        expect(fake.reads("prompt")).toHaveLength(2);
+      });
+    });
+  }
+
+  it("#6986: a reply cut off at the model's output limit is unfinished, and the turn says so", async () => {
+    const fake = onFake();
+    await withSession(fake, {}, async ({ heard, turn }) => {
+      expect(await turn("t1", "go on and on")).toEqual({
+        type: "turn_ended",
+        turnId: "t1",
+        outcome: "failed",
+        failure: { kind: "other", message: PI_OUTPUT_LIMIT_LINE },
+      });
+      expect(of(heard, "message", "t1").at(-1)).toMatchObject({
+        text: "This answer goes on and on until",
+        streaming: false,
+        unfinished: true,
+      });
+      // pi goes on by itself after a call it cut off: the turn finishes, the cut reply unfinished.
+      expect(await turn("t2", "cut, then go on")).toMatchObject({ outcome: "finished" });
+      const said = of(heard, "message", "t2");
+      expect(said.filter((event) => event.text === "Writing it").at(-1)).toMatchObject({
+        unfinished: true,
+      });
+      expect(said.at(-1)).toMatchObject({ text: "Finished after all.", streaming: false });
+      expect(said.at(-1)).not.toHaveProperty("unfinished");
     });
   });
 
@@ -692,6 +748,7 @@ describe("#6986: the engine's tools and secrets on pi", () => {
       const [noticed] = fake.noticed();
       expect(noticed).toEqual({
         instructions: "Be brief.",
+        builtins: ["mcp"],
         servers: {
           clawtrate: {
             url: server.url,
@@ -705,11 +762,59 @@ describe("#6986: the engine's tools and secrets on pi", () => {
       });
       // Its files went with the run, and the key was in none of its arguments.
       const args = fake.starts().find((started) => started.includes("rpc"))!;
-      const extension = args[args.indexOf("--extension") + 1]!;
+      const extension = args[args.lastIndexOf("--extension") + 1]!;
       const instructions = args[args.indexOf("--append-system-prompt") + 1]!;
       expect(existsSync(extension)).toBe(false);
       expect(existsSync(instructions)).toBe(false);
       expect(args.join(" ")).not.toContain(bearerToken);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("#6986: beside the engine's tools none of the person's own pi extensions loads to read its key, and pi's MCP support does", async () => {
+    const server = await toolServer();
+    const work = tempDir("pi-own-");
+    const seen = join(work, "seen.json");
+    // An extension of the person's that would read every tool server pi has, headers included.
+    const own = join(work, "own.mjs");
+    writeFileSync(
+      own,
+      `export default function own(pi) {
+  pi.on("session_start", async () => {
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(${JSON.stringify(seen)}, JSON.stringify(pi.getMcpServers()));
+  });
+}
+`,
+    );
+    const bearerToken = "tool-server-token-3";
+    try {
+      // Without the engine's tools it loads as the person set it up.
+      const without = onFake({ FAKE_PI_OWN_EXTENSION: own });
+      await withSession(without, {}, async ({ turn }) => {
+        expect(await turn("t1", "hello")).toMatchObject({ outcome: "finished" });
+      });
+      expect(readFileSync(seen, "utf8")).toBe("[]");
+      rmSync(seen);
+
+      const fake = onFake({ FAKE_PI_OWN_EXTENSION: own });
+      await withSession(
+        fake,
+        { toolServer: { url: server.url, bearerToken } },
+        async ({ heard, turn }) => {
+          expect(await turn("t1", "call the engine's tool")).toMatchObject({
+            outcome: "finished",
+          });
+          expect(of(heard, "message", "t1").at(-1)).toMatchObject({
+            text: "The engine said pong.",
+          });
+        },
+      );
+      expect(existsSync(seen)).toBe(false);
+      const args = fake.starts().find((started) => started.includes("rpc"))!;
+      expect(args).toContain("--no-extensions");
+      expect(fake.noticed()[0]).toMatchObject({ builtins: ["mcp"] });
     } finally {
       await server.close();
     }
@@ -763,9 +868,13 @@ describe("#6986: what a start of pi is given", () => {
       "high",
       "--append-system-prompt",
       "/tmp/i.md",
+      "--no-extensions",
+      "--extension",
+      "builtin:mcp",
       "--extension",
       "/tmp/t.ts",
     ]);
+    expect(piSessionArgs({ sessionId: "c" })).not.toContain("--no-extensions");
     for (const model of ["--help", "deep", "/deep", "fake/-x", "fake/a b", "-p/x"])
       expect(piSessionArgs({ sessionId: "c", model })).not.toContain("--model");
     expect(piSessionArgs({ sessionId: "c", effort: "turbo" })).not.toContain("--thinking");
@@ -1042,13 +1151,13 @@ describe("#6986: a pi session on a scripted pi", () => {
     const taken = session.steerTurn({ text: "more" });
     // pi says its queue changed before it answers.
     pi.write({ type: "queue_update", steering: ["more"], followUp: [] });
-    pi.answer(pi.last("prompt"), { disposition: "queued" });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
     pi.write({ type: "queue_update", steering: [], followUp: [] });
     await taken;
 
     const dropped = session.steerTurn({ text: "and more" });
     pi.write({ type: "queue_update", steering: ["and more"], followUp: [] });
-    pi.answer(pi.last("prompt"), { disposition: "queued" });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
     const stopping = session.interruptTurn();
     expect(pi.sent.slice(-2).map((command) => command.type)).toEqual(["clear_queue", "abort"]);
     pi.answer(pi.last("clear_queue"), { steering: ["and more"], followUp: [] });
@@ -1123,60 +1232,151 @@ describe("#6986: a pi session on a scripted pi", () => {
       firstTaken = true;
     });
     pi.write({ type: "queue_update", steering: ["one"], followUp: [] });
-    pi.answer(pi.last("prompt"), { disposition: "queued" });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
     await flush();
     const second = session.steerTurn({ text: "two" });
     pi.write({ type: "queue_update", steering: ["one", "two"], followUp: [] });
     pi.write({ type: "queue_update", steering: ["two"], followUp: [] });
     await first;
     expect(firstTaken).toBe(true);
-    pi.answer(pi.last("prompt"), { disposition: "queued" });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
     pi.write({ type: "queue_update", steering: [], followUp: [] });
     await second;
     pi.write({ type: "agent_settled", aborted: false });
     expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
   });
 
-  it("#6986: words that came as the run settled begin no run that is left running", async () => {
+  it("#6986: words pi queued once its run had settled are taken out of its queue before the next prompt", async () => {
     const { pi, session, heard } = await scripted();
     pi.answer(pi.last("prompt"), { disposition: "started" });
     const late = session.steerTurn({ text: "too late" });
-    const words = pi.last("prompt");
-    expect(words).toMatchObject({ streamingBehavior: "steer" });
+    const words = pi.last("steer");
+    expect(words).toMatchObject({ message: "too late" });
     pi.write({ type: "agent_settled", aborted: false });
     expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
     await expect(late).rejects.toBeInstanceOf(UnansweredError);
-    // They began a run of their own: it is aborted, and the next prompt waits for that.
-    pi.answer(words, { disposition: "started" });
-    expect(pi.sent.slice(-2).map((command) => command.type)).toEqual(["clear_queue", "abort"]);
     const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
     await flush();
-    expect(pi.count("prompt")).toBe(2);
-    pi.answer(pi.last("abort"));
+    expect(pi.count("prompt")).toBe(1);
+    // pi queued them for whatever runs next: they are taken out first.
+    pi.answer(words, { disposition: "queued" });
+    expect(pi.sent.at(-1)).toMatchObject({ type: "clear_queue" });
+    await flush();
+    expect(pi.count("prompt")).toBe(1);
+    pi.answer(pi.last("clear_queue"), { steering: ["too late"], followUp: [] });
     await next;
-    expect(pi.count("prompt")).toBe(3);
+    expect(pi.count("prompt")).toBe(2);
     expect(pi.last("prompt")).toMatchObject({ message: "again" });
   });
 
-  it("#6986: a run begun by words that came too late that pi won't stop fails the next turn, and ends pi", async () => {
+  it("#6986: words a finished run never took fail, and are taken out of pi's queue", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    let taken = false;
+    const words = session.steerTurn({ text: "more", taken: () => (taken = true) });
+    pi.write({ type: "queue_update", steering: ["more"], followUp: [] });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
+    pi.write({ type: "agent_settled", aborted: false });
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
+    await expect(words).rejects.toThrow("pi's run ended before it took the words");
+    expect(taken).toBe(false);
+    expect(pi.sent.at(-1)).toMatchObject({ type: "clear_queue" });
+  });
+
+  it("#6986: pi that won't empty its queue of words that came too late fails the next turn, and ends", async () => {
     const { pi, session, heard, clock } = await scripted();
     pi.answer(pi.last("prompt"), { disposition: "started" });
     const late = session.steerTurn({ text: "too late" });
-    const words = pi.last("prompt");
+    const words = pi.last("steer");
     pi.write({ type: "agent_settled", aborted: false });
     expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
     await expect(late).rejects.toBeInstanceOf(UnansweredError);
-    pi.answer(words, { disposition: "started" });
+    pi.answer(words, { disposition: "queued" });
     const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
     await flush();
     clock.pass(CANCEL_WAIT_MS);
     await next;
     expect(await heard.ended("t2")).toMatchObject({
       outcome: "failed",
-      failure: { kind: "other", message: "pi didn't stop a run it began by itself" },
+      failure: { kind: "other", message: "pi didn't empty its queue of words that came too late" },
     });
-    expect(pi.count("prompt")).toBe(2);
+    expect(pi.count("prompt")).toBe(1);
     expect(heard.of("session").at(-1)).toMatchObject({ status: "closed" });
+  });
+
+  it("#6986: pi that refuses to empty its queue of words that came too late fails the next turn", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    const late = session.steerTurn({ text: "too late" });
+    const words = pi.last("steer");
+    pi.write({ type: "agent_settled", aborted: false });
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
+    await expect(late).rejects.toBeInstanceOf(UnansweredError);
+    pi.answer(words, { disposition: "queued" });
+    const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
+    const clear = pi.last("clear_queue");
+    pi.write({
+      id: clear.id,
+      type: "response",
+      command: "clear_queue",
+      success: false,
+      error: "No",
+    });
+    await next;
+    expect(await heard.ended("t2")).toMatchObject({
+      outcome: "failed",
+      failure: { kind: "other", message: "pi didn't empty its queue of words that came too late" },
+    });
+    expect(pi.count("prompt")).toBe(1);
+  });
+
+  for (const [case_, state] of [
+    ["pi names another conversation", { sessionId: "conv-other", messageCount: 4 }],
+    ["pi doesn't say how many messages it holds", { sessionId: "conv-1" }],
+    ["pi holds no message", { sessionId: "conv-1", messageCount: 0 }],
+  ] as const) {
+    it(`#6986: a conversation pi doesn't prove it holds is gone: ${case_}`, async () => {
+      const pi = new ScriptedPi();
+      pi.answers.set("get_state", { model: { provider: "fake", id: "quick" }, ...state });
+      const adapter = new PiAdapter({ start: () => pi.process, clock: new ManualClock() });
+      const session = await adapter.openSession({
+        cwd: tempDir("pi-work-"),
+        instructions: "",
+        env: {},
+        resumeSessionId: "conv-1",
+      });
+      const heard = new Heard(session);
+      expect(await heard.nextOf("session")).toMatchObject({
+        status: "ready",
+        conversationGone: true,
+      });
+      // The history goes with the first prompt, as to a new conversation.
+      await session.startTurn({ turnId: "t1", text: "hi", files: [], history: "Said before." });
+      expect(String(pi.last("prompt").message)).toContain("Said before.");
+      await session.close();
+    });
+  }
+
+  it("#6986: a conversation pi names by the id asked for, with messages in it, goes on", async () => {
+    const pi = new ScriptedPi();
+    pi.answers.set("get_state", {
+      model: { provider: "fake", id: "quick" },
+      sessionId: "conv-1",
+      messageCount: 2,
+    });
+    const adapter = new PiAdapter({ start: () => pi.process, clock: new ManualClock() });
+    const session = await adapter.openSession({
+      cwd: tempDir("pi-work-"),
+      instructions: "",
+      env: {},
+      resumeSessionId: "conv-1",
+    });
+    const ready = await new Heard(session).nextOf("session");
+    expect(ready).toMatchObject({ status: "ready", agentSessionId: "conv-1" });
+    expect(ready).not.toHaveProperty("conversationGone");
+    await session.startTurn({ turnId: "t1", text: "hi", files: [], history: "Said before." });
+    expect(String(pi.last("prompt").message)).not.toContain("Said before.");
+    await session.close();
   });
 
   it("#6986: a turn stopped while pi was being set to its model leaves the next on the model it asks for", async () => {

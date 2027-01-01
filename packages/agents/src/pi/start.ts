@@ -5,6 +5,8 @@
 // pi takes a tool server for one run only from an extension given on its command line, which
 // registers it (`pi.registerMcpServer`, in pi's extensions and MCP documentation): its `mcp.json`
 // files are settings of the person's or of the folder's, and the folder's are off (`--no-approve`).
+// pi gives every extension each registered server, headers included (`pi.getMcpServers()`), so a
+// start with it loads none of the person's own extensions (`--no-extensions`, in `piSessionArgs`).
 // A server of the person's own under the same name comes before it. UNVERIFIED, as no run of a real
 // pi settled it: that the registration connects as pi's documentation says, and that a command pi
 // runs no longer has the two variables once the extension has taken them out of pi's environment.
