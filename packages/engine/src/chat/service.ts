@@ -993,6 +993,7 @@ export class ChatServices {
       // A press needs its addresses until the service answers, even after the post went.
       if (this.chat.pressed(seq) === undefined) this.#forget(seq);
     }
+    this.#addresses();
   }
 
   /** Forgets each address whose time is over, by itself too: nothing else may happen by then. */
@@ -1012,11 +1013,14 @@ export class ChatServices {
       kept.length === 0 ? () => {} : clock.after(next - now, () => this.#addresses());
   }
 
-  /** Nothing more goes to an answer's addresses, once its last line is there. */
+  /**
+   * Nothing more goes to an answer's addresses, once its last line is there. What failed can still
+   * go from Clawtrate, by the address it came with.
+   */
   #forget(seq: number): void {
     if (this.#db.prepare("SELECT 1 FROM chat_signs WHERE seq = ?").get(seq) !== undefined) return;
-    this.#tokens.delete(seq);
     this.#copies.delete(seq);
+    if (!this.chat.goesAgain(seq)) this.#tokens.delete(seq);
   }
 
   #showCards(): void {
@@ -2084,6 +2088,7 @@ export class ChatServices {
             ...(part && stands !== "posted" && { part: true as const }),
             ...(stands === "failed" && { why }),
             ...(reply.again && { again: true as const }),
+            ...(reply.againMs !== undefined && { againMs: reply.againMs }),
           },
         }),
       ...(readFirst && { readFirst }),
