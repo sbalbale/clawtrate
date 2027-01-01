@@ -37,6 +37,14 @@ const filled = (beta: boolean) => {
   return html;
 };
 
+/** The stand-in beta's commands, in the page's order. */
+const COMMANDS = [
+  "gh attestation verify Clawtrate-0.3.0-linux-amd64.deb --repo sidebandstudio/clawtrate",
+  "gh attestation verify Clawtrate-0.3.0-linux-arm64.deb --repo sidebandstudio/clawtrate",
+  "sudo apt install ./Clawtrate-0.3.0-linux-amd64.deb",
+  "sudo apt install ./Clawtrate-0.3.0-linux-arm64.deb",
+];
+
 for (const width of [390, 1440]) {
   for (const beta of [true, false]) {
     test(`#6985: the Linux download page ${beta ? "offers both packages, and the check before the apt line" : "with no build says so and how to keep bots on a Linux computer"} at ${width}`, async ({
@@ -58,19 +66,14 @@ for (const width of [390, 1440]) {
       const download = main.getByRole("link", { name: "Download for Linux" });
       if (beta) {
         await expect(download).toHaveAttribute("href", /Clawtrate-0\.3\.0-linux-amd64\.deb$/);
-        // Copy copies each command exactly, though the template breaks some over two lines.
+        // Each command shows on one line, though the template breaks some over two lines.
         await expect
           .poll(() =>
             main
               .locator(".snippet code")
               .evaluateAll((all) => all.map((code) => (code as HTMLElement).innerText)),
           )
-          .toEqual([
-            "gh attestation verify Clawtrate-0.3.0-linux-amd64.deb --repo sidebandstudio/clawtrate",
-            "gh attestation verify Clawtrate-0.3.0-linux-arm64.deb --repo sidebandstudio/clawtrate",
-            "sudo apt install ./Clawtrate-0.3.0-linux-amd64.deb",
-            "sudo apt install ./Clawtrate-0.3.0-linux-arm64.deb",
-          ]);
+          .toEqual(COMMANDS);
       } else {
         await expect(download).toHaveCount(0);
         await expect(main).toContainText("There's no Linux app yet.");
@@ -79,6 +82,18 @@ for (const width of [390, 1440]) {
       // Nothing is wider than the window.
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       await expect(main).toHaveScreenshot(`site-linux-${beta ? "package" : "none"}-${width}.png`);
+      // Pressing Copy puts exactly that one line on the clipboard, after the picture so its
+      // "Copied" stays out of it.
+      if (beta) {
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+        const copies = main.locator(".snippet [data-copy]");
+        await expect(copies).toHaveCount(COMMANDS.length);
+        for (const [index, command] of COMMANDS.entries()) {
+          await copies.nth(index).click();
+          await expect(copies.nth(index)).toContainText("Copied");
+          expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+        }
+      }
     });
   }
 }
