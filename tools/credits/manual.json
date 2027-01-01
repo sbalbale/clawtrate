@@ -680,7 +680,7 @@
       "id": "antigravity-mark",
       "name": "Antigravity logo",
       "sourceUrl": "https://antigravity.google/press",
-      "sourceDetail": "Google's own press-kit file \"Icon - one color\" (antigravity-symbol-one-color.svg), its one path and viewBox unchanged, drawn in the text colour as Google gives it in near-black and in white",
+      "sourceDetail": "Google's own press-kit file \"Icon - one color\" (antigravity-symbol-one-color.svg), its one path and viewBox unchanged, drawn in Google's own near-black (#121317) on a light theme and in white on a dark one",
       "repoPath": "packages/ui/src/agent-logos.ts",
       "marks": ["Antigravity"],
       "license": "Trademark",

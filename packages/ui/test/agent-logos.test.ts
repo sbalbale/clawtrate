@@ -8,6 +8,7 @@ import {
   type EngineAgent,
   type GatewayAccount,
 } from "@clawtrate/core";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -132,6 +133,30 @@ describe("the logos' data", () => {
       AGENT_LOGOS[name].shapes.map((shape) => shapeFill(AGENT_LOGOS[name], shape));
     expect(fills("claude-code")).toEqual(["#D97757"]);
     expect(new Set(fills("codex"))).toEqual(new Set(["currentColor"]));
+  });
+
+  it("#6989: draws Antigravity's mark only as Google gives it, white on a dark theme and near-black on a light one", () => {
+    const css = readFileSync(new URL("../src/agent-logo.css", import.meta.url), "utf8").replace(
+      /\/\*[\s\S]*?\*\//gu,
+      "",
+    );
+    /** The colour the rule that starts with `selector` gives. */
+    const colourOf = (selector: string) => {
+      const at = css.indexOf(`${selector} {`);
+      return at === -1 ? undefined : /color:\s*([^;]+);/u.exec(css.slice(at))?.[1];
+    };
+    const mark = ':is(.agent-tile, .sp-icon)[data-logo="antigravity"]';
+    expect(colourOf(mark)).toBe("#ffffff");
+    expect(colourOf(`:root[data-theme="light"] ${mark}`)).toBe("#121317");
+    expect(colourOf(`:root[data-theme="system"] ${mark}`)).toBe("#121317");
+    expect(css).toMatch(
+      /@media \(prefers-color-scheme: light\) \{\s*:root\[data-theme="system"\]/u,
+    );
+    expect(
+      new Set(
+        AGENT_LOGOS.antigravity.shapes.map((shape) => shapeFill(AGENT_LOGOS.antigravity, shape)),
+      ),
+    ).toEqual(new Set(["currentColor"]));
   });
 
   it("gives each of the engine's agents its program's logo", () => {

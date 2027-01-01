@@ -598,7 +598,7 @@ SOFTWARE.
 
 ### Antigravity logo
 
-Source: https://antigravity.google/press (Google's own press-kit file "Icon - one color" (antigravity-symbol-one-color.svg), its one path and viewBox unchanged, drawn in the text colour as Google gives it in near-black and in white).
+Source: https://antigravity.google/press (Google's own press-kit file "Icon - one color" (antigravity-symbol-one-color.svg), its one path and viewBox unchanged, drawn in Google's own near-black (#121317) on a light theme and in white on a dark one).
 
 The Antigravity name and mark belong to Google LLC. The mark appears unchanged beside the program's name, only to identify the program.
 
