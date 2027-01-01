@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { AgentLimits, LimitWindow, TurnFailure } from "../adapter.ts";
+import type { AgentLimits, LimitWindow, TryingAgain, TurnFailure } from "../adapter.ts";
 import type { CodexErrorInfo } from "./protocol/v2/CodexErrorInfo.ts";
 import type { RateLimitSnapshot } from "./protocol/v2/RateLimitSnapshot.ts";
 import type { TurnError } from "./protocol/v2/TurnError.ts";
@@ -10,20 +10,29 @@ export const DEFAULT_QUOTA = "codex";
 
 /**
  * `quotas`: what Codex last said of each of its quotas (`limitId`), each kept apart. `acted`: the
- * turn did something its events don't show (`Turn.acted`).
+ * turn did something its events don't show (`Turn.acted`). `provider`: whose model the conversation
+ * is on, as Codex names them.
  */
 export function turnFailure(
   error: TurnError | null,
   quotas: readonly RateLimitSnapshot[],
   acted = false,
+  provider?: string,
 ): TurnFailure {
   const message = error?.additionalDetails?.trim() || error?.message;
   const said = message ? { message } : {};
   const info = error?.codexErrorInfo ?? null;
   if (info === "serverOverloaded") return { kind: "busy", ...said };
-  if (info === "unauthorized") return { kind: "not_signed_in", ...said };
+  // Codex's own code is for a sign-in it could not renew; a key the service refused is a plain 401.
+  // That of a provider of the person's own is no sign-in of Codex's: its words tell them more.
+  if (info === "unauthorized" || (httpStatus(info) === 401 && provider === "openai"))
+    return { kind: "not_signed_in", ...said };
   if (info === "modelNotFound") return { kind: "model_refused", ...said };
-  if (info === "usageLimitExceeded" || info === "rateLimitExceeded" || httpStatus(info) === 429) {
+  // Too many requests at once is no plan used up, unless one of its limits is full or none is known.
+  const tooMany = info === "rateLimitExceeded" || httpStatus(info) === 429;
+  const known = quotas.some((quota) => (quota.primary ?? quota.secondary) != null);
+  if (tooMany && known && fullWindows(quotas).length === 0) return { kind: "busy", ...said };
+  if (info === "usageLimitExceeded" || tooMany) {
     const resetsAt = limitResetsAt(quotas);
     return { kind: "usage_limit", ...(resetsAt ? { resetsAt } : {}), ...said };
   }
@@ -31,6 +40,22 @@ export function turnFailure(
     return { kind: "other", tooLong: true, ...(acted ? { acted: true as const } : {}), ...said };
   }
   return { kind: "other", ...said };
+}
+
+/**
+ * A retry of Codex's own as the engine may say it: its two numbers, which only its message's end
+ * gives ("Reconnecting... 2/5"), and one of the engine's words. Undefined for one without numbers.
+ */
+export function tryingAgain({ message, codexErrorInfo: info }: TurnError): TryingAgain | undefined {
+  const [, attempt, of] = (/ (\d+)\/(\d+)$/.exec(message) ?? []).map(Number);
+  if (attempt === undefined || of === undefined) return undefined;
+  const status = httpStatus(info);
+  if (info === "rateLimitExceeded" || status === 429) return { attempt, of, reason: "rate_limit" };
+  if (info === "serverOverloaded") return { attempt, of, reason: "busy" };
+  // Codex failed to connect, and with no status there was no answer at all.
+  return typeof info === "object" && info !== null && status === null
+    ? { attempt, of, reason: "connection" }
+    : { attempt, of };
 }
 
 /**
@@ -91,14 +116,17 @@ export function codexLimits(limits: RateLimitSnapshot): AgentLimits | undefined 
   return { windows, ...(limits.planType == null ? {} : { plan: limits.planType }) };
 }
 
+const fullWindows = (quotas: readonly RateLimitSnapshot[]) =>
+  quotas
+    .flatMap((quota) => [quota.primary, quota.secondary])
+    .filter((window) => window != null && window.usedPercent >= 100);
+
 /**
  * When every exhausted window of every quota resets, the latest of them; unknown if one gives no
  * time.
  */
 function limitResetsAt(quotas: readonly RateLimitSnapshot[]): string | undefined {
-  const windows = quotas
-    .flatMap((quota) => [quota.primary, quota.secondary])
-    .filter((window) => window != null && window.usedPercent >= 100);
+  const windows = fullWindows(quotas);
   if (windows.length === 0 || windows.some((window) => window?.resetsAt == null)) return undefined;
   const latest = Math.max(...windows.map((window) => window!.resetsAt!));
   return isoFromSeconds(latest);

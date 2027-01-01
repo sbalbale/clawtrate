@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { connect } from "node:net";
@@ -8,8 +9,35 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+/**
+ * Only the bare helper reads access without asking, taking a picture or sending input.
+ * Give a cold start one more chance before any work, never replay work or prolong a
+ * check between pieces of text. A late answer belongs to its own process alone.
+ */
+export async function screenState(helpers: string, stop?: AbortSignal, retry = true) {
+  for (;;) {
+    stop?.throwIfAborted();
+    const deadline = AbortSignal.timeout(2000);
+    const signal = stop ? AbortSignal.any([stop, deadline]) : deadline;
+    try {
+      const { stdout } = await promisify(execFile)(join(helpers, "ClawtrateConsole"), [], {
+        signal,
+      });
+      if (!signal.aborted) return stdout.trim();
+    } catch {
+      if (!deadline.aborted) return "failed";
+    }
+    stop?.throwIfAborted();
+    if (!retry) return "check-timeout";
+    retry = false;
+  }
+}
+
 /** Only the explicit direct-capture refusal has this meaning. Discard all driver text. */
 export class CaptureConfirmationRequired extends Error {}
+
+/** Nothing was sent, as the app there isn't in front. The driver's text names it, so discard that too. */
+export class NotInFront extends Error {}
 
 export interface Driver {
   call(
@@ -144,7 +172,18 @@ export async function startDriver(
       )
     )
       throw new CaptureConfirmationRequired();
-    if (result.isError || "toolResult" in result) throw new Error("Computer action refused.");
+    // A text that went in only partly comes as an error that says how much of it did.
+    const partly =
+      name === "type_text" &&
+      (result.structuredContent as { effect?: unknown } | undefined)?.effect === "partial";
+    if (
+      result.isError === true &&
+      (result.structuredContent as { code?: unknown } | undefined)?.code ===
+        "background_unavailable"
+    )
+      throw new NotInFront();
+    if ((result.isError && !partly) || "toolResult" in result)
+      throw new Error("Computer action refused.");
     if (!Array.isArray(result.content)) throw new Error("Invalid computer response.");
     const image = result.content.find(
       (part) => part.type === "image" && part.mimeType === "image/png",

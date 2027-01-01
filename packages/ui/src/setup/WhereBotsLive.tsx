@@ -3,8 +3,16 @@
 // or a setup code. Use ‹name› and Add set Clawtrate up there a step at a time; the host does it and
 // the page draws `connection.machine.run` alone, each result only as the desk's line for its state.
 // Once a run is done the app is on that machine, and the first run goes on there (`FirstRun`).
-import type { FoundMachine, GatewayBefore, JoinWait, MachineRun } from "@clawtrate/core";
+import {
+  type FoundMachine,
+  type GatewayBefore,
+  type JoinWait,
+  type MachineRun,
+  MAX_SSH_NAME_CHARS,
+} from "@clawtrate/core";
 import { useEffect, useId, useState, type ReactNode } from "react";
+import { CopyFace, useCopied } from "../copied.tsx";
+import { composing } from "../held-keys.ts";
 import { useBridge, useClawtrateState } from "../bridge.tsx";
 import { botsInApp } from "../background-engine.ts";
 import { BackgroundEngineCard } from "../BackgroundEngine.tsx";
@@ -18,6 +26,7 @@ import {
   isTailscaleHost,
   Line,
   OtherWays,
+  SshChoices,
   THIS_WINDOW,
   useEnterLink,
   useOpenOtherComputer,
@@ -171,7 +180,7 @@ export function MachinesList({
               </Mark>
               <div className="fr-grow">
                 <p className="fr-name">{away}</p>
-                <p className="fr-line">{W.gatewayThere}</p>
+                <p className="fr-line">{W.gatewayHere}</p>
               </div>
               <Button primary onClick={() => (match ? onUse(away) : onAdd(away))}>
                 {W.choose(away)}
@@ -285,6 +294,7 @@ export function AddMachine({
           data-b-focus
           onChange={(event) => onName(event.target.value)}
           onKeyDown={(event) => {
+            if (composing(event)) return;
             // The press that opened this form, still held, starts no setup (#5578).
             if (event.key === "Enter" && !event.repeat) onAdd();
           }}
@@ -451,18 +461,41 @@ export function RunSteps({
   );
 }
 
+function CopySshKey({ identity }: { identity: NonNullable<StopWords["sshKey"]> }) {
+  const { copied, copy } = useCopied();
+  const [failed, setFailed] = useState(false);
+  const press = async () => setFailed((await copy(identity.line)) !== "copied");
+  return (
+    <>
+      <Button primary onClick={() => void press()}>
+        <CopyFace copied={copied}>{identity.label}</CopyFace>
+      </Button>
+      {failed && (
+        <p role="alert" className="form-error">
+          {W.keyCopyFailed}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** Panel 5: what stopped the run, then the one thing to do. */
 export function RunStopped({
   words,
   titleId,
   onAgain,
+  onCheck,
+  onConnected,
 }: {
   words: StopWords;
   titleId: string;
   onAgain: () => void;
+  onCheck: (target: string) => void;
+  onConnected?: (() => void) | undefined;
 }) {
   const infoId = useId();
-  const { button } = words;
+  const { button, sshKey } = words;
+  const offersCode = words.checkSsh || words.byCode;
   const oneLine = !words.line && !words.code && !button;
   return (
     <ul className="fr-card">
@@ -488,13 +521,42 @@ export function RunStopped({
               </p>
             )}
             {words.code && <Code line={words.code} />}
+            {sshKey?.file && <p className="fr-line">{sshKey.file}</p>}
+            {sshKey && (
+              <>
+                <div className="fr-acts">
+                  <CopySshKey key={sshKey.line} identity={sshKey} />
+                  <Button onClick={onAgain}>{W.checkAgain}</Button>
+                </div>
+                <details className="b-disclosure other-ways">
+                  <summary>
+                    <ChevronIcon />
+                    {W.keyWhere}
+                  </summary>
+                  <div className="b-disclosure-body">
+                    <p>{sshKey.place}</p>
+                  </div>
+                </details>
+              </>
+            )}
             {button && (
               <div className="fr-acts">
-                <Button primary onClick={onAgain}>
-                  {W[button]}
-                </Button>
+                {offersCode && (
+                  <SshChoices
+                    target={words.checkSsh}
+                    primaryCode={!!words.byCode}
+                    onCheck={onCheck}
+                    onConnected={onConnected}
+                  />
+                )}
+                {!sshKey && (
+                  <Button primary={!words.byCode} onClick={onAgain}>
+                    {W[button]}
+                  </Button>
+                )}
               </div>
             )}
+            {button && offersCode && <p className="fr-line">{W.codeRequiresApp}</p>}
             {words.others && <OtherWays others={words.others} />}
           </div>
         </div>
@@ -506,8 +568,11 @@ export function RunStopped({
 type View =
   | { at: "list" }
   | { at: "add"; name: string }
-  /** `seen`: it was under way here, so how a run of that name ended is how this one did. */
-  | { at: "run"; name: string; seen?: true };
+  /**
+   * `seen`: it was under way here, so how a run of that name ended is how this one did. `refused`:
+   * the host took no such Add, so none begins, unless one is seen all the same.
+   */
+  | { at: "run"; name: string; seen?: true; refused?: true };
 
 /** A setup left while it ran: Add a computer opens on it again, wherever it is opened from. */
 let left: string | null = null;
@@ -602,16 +667,17 @@ export function WhereBotsLive({
     }
     clear();
     setView({ at: "run", name: given });
-    bridge.invoke({ type: "machineAdd", name: given, by: THIS_WINDOW }).then(
-      (answer) => {
-        if (answer?.state !== "busy") return;
-        turnAway();
-        setShown((now) =>
-          now.at === "run" && now.name === given ? { at: "add", name: given } : now,
-        );
-      },
-      () => {},
-    );
+    const refused = () =>
+      setShown((now) => (now.at === "run" && now.name === given ? { ...now, refused: true } : now));
+    bridge.invoke({ type: "machineAdd", name: given, by: THIS_WINDOW }).then((answer) => {
+      // One that began is `started`, however it ends.
+      if (answer?.state === "stopped") return refused();
+      if (answer?.state !== "busy") return;
+      turnAway();
+      setShown((now) =>
+        now.at === "run" && now.name === given ? { at: "add", name: given } : now,
+      );
+    }, refused);
   };
   const mine = cancelled ? null : its;
   // Kept, but not switched to, its bots not here yet: said here, and the sheet stays until they are.
@@ -627,14 +693,21 @@ export function WhereBotsLive({
     onClose();
   }, [done, onClose]);
   const stop = mine?.status === "stopped" ? stoppedAt(mine) : null;
-  const words =
-    mine?.status !== "stopped"
+  const notBegun = view.at === "run" && view.refused && !view.seen && mine?.status !== "running";
+  const words = notBegun
+    ? unknownStop(view.name)
+    : mine?.status !== "stopped"
       ? null
       : stop
         ? stopWords(mine, stop, here, tailscaleName(mine.name, found ?? []))
         : unknownStop(mine.name);
   // A name ssh can't use, or a Windows machine: said under the field, where another can be typed.
-  const field = view.at === "add" ? { name: view.name, said: null } : null;
+  // One longer than any is said as it is typed: the bridge refuses it, so its Add starts nothing.
+  const tooLong = view.at === "add" && view.name.trim().length > MAX_SSH_NAME_CHARS;
+  const field =
+    view.at === "add"
+      ? { name: view.name, said: tooLong ? { words: W.badName, refused: true } : null }
+      : null;
   const refused =
     view.at === "run" && words?.field
       ? { name: view.name, said: { words: words.title, refused: words.field === "refused" } }
@@ -686,6 +759,11 @@ export function WhereBotsLive({
                   words={words}
                   titleId="machine-run-title"
                   onAgain={() => add(shown.name)}
+                  onCheck={(name) => {
+                    clear();
+                    setView({ at: "add", name });
+                  }}
+                  onConnected={adding ? close : undefined}
                 />
               </>
             ) : (

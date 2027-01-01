@@ -3,6 +3,7 @@ import {
   repairFor,
   sameStamp,
   UPDATE_TRACK_NAMES,
+  updateTryFailed,
   type DesktopUpdateSnapshot,
   type GatewayStamp,
   type UpdateInspectionFailure,
@@ -19,7 +20,6 @@ import {
 } from "react";
 import { selectContents, type CopyResult } from "./clipboard.ts";
 import { CopyFace, useCopied } from "./copied.tsx";
-import { ENGINE_PROGRAM } from "./setup/machine-words.ts";
 import { Confirm } from "./bots/Dialog.tsx";
 import { shallowEqual, useBridge, useClawtrateSelector, useClawtrateState } from "./bridge.tsx";
 import {
@@ -35,7 +35,6 @@ import {
   type EngineResult,
 } from "./engine-update.ts";
 import { EngineScene } from "./EngineScene.tsx";
-import { Code } from "./setup/FirstRun.tsx";
 import {
   downloadBlocked,
   handoffLocked,
@@ -43,15 +42,18 @@ import {
   refusalLine,
   LINUX_INSTALL_STEPS,
   WINDOWS_INSTALL_STEPS,
+  WINDOWS_NO_ROOM_STEPS,
   attemptLine,
   inspectionFailure,
   inspectionFailureDetails,
   inspectionFailureLine,
   cleanupLine,
   misplacedLines,
+  opensItselfLine,
 } from "./update-restart.ts";
 import { CheckIcon, ChevronIcon, CloseIcon, WarnIcon } from "./icons.tsx";
 import { versionLabel } from "./version-label.ts";
+import { shortcutKeys } from "./shortcut-keys.ts";
 import logoUrl from "./assets/logo-mark.png";
 import "./styles/updates.css";
 
@@ -75,6 +77,11 @@ function capabilityLine(s: DesktopUpdateSnapshot) {
     ? capabilities[state.reason as keyof typeof capabilities]
     : null;
 }
+/** The same switch is also a reason to offer Updates while a check is in progress. */
+export function offersBackgroundDownload(s: DesktopUpdateSnapshot | null): boolean {
+  return !!s && !!sourceFor(s) && !downloadBlocked(s.install);
+}
+
 function sourceFor(s: DesktopUpdateSnapshot) {
   if (capabilityLine(s)) return;
   return s.tracks.find((t) => t.track === s.selectedTrack)?.source;
@@ -123,18 +130,29 @@ function registrationFailed({ install }: DesktopUpdateSnapshot) {
 }
 
 /**
- * The row that sends the person to the download page: a Windows copy installed for everyone, a
- * Windows check that couldn't read how it's installed, and a Linux copy with an update offered.
+ * The failed try that still stands beside what shows now; null while it is what shows, and where no
+ * update goes in from here, which has a notice of its own.
  */
-function installYourself(s: DesktopUpdateSnapshot, pending: UpdateTrack | null) {
+function failedBefore(s: DesktopUpdateSnapshot, pending: UpdateTrack | null) {
+  const last = downloadBlocked(s.install) ? null : s.lastFailure;
+  const stands = !pending && s.state.kind !== "nothing-newer" && !updateTryFailed(s.state);
+  return last && stands && last.track === s.selectedTrack ? last : null;
+}
+
+/**
+ * Why the page sends the person to the download page; null where it doesn't. A Linux copy with an
+ * update offered installs the new package itself; the rest run the Windows installer by hand.
+ */
+function installYourself(s: DesktopUpdateSnapshot, pending: UpdateTrack | null, windows: boolean) {
   const { install, state } = s;
+  if (install.kind === "unavailable-in-this-build" && install.reason === "linux-package")
+    return !pending && state.kind === "offered" ? "linux" : null;
   if (install.kind === "unavailable-in-this-build" && install.reason === "windows-all-users")
     return "everyone";
-  if (pending || state.kind !== "offered") return null;
-  if (registrationFailed(s)) return "retry";
-  return install.kind === "unavailable-in-this-build" && install.reason === "linux-package"
-    ? "linux"
-    : null;
+  // Another download may well end the same way, so there is a way on without it.
+  if (windows && !pending && updateTryFailed(state)) return "failed";
+  if (!pending && state.kind === "offered" && registrationFailed(s)) return "retry";
+  return failedBefore(s, pending) ? "failed" : null;
 }
 
 /**
@@ -144,9 +162,11 @@ function installYourself(s: DesktopUpdateSnapshot, pending: UpdateTrack | null) 
 export function shownUpdateAction(
   s: DesktopUpdateSnapshot | null,
   pending: UpdateTrack | null,
+  windows = false,
 ): UpdateAction | null {
   if (!s) return null;
-  if (installYourself(s, pending) && s.state.kind !== "nothing-newer") return "Open download page";
+  if (installYourself(s, pending, windows) && s.state.kind !== "nothing-newer")
+    return "Open download page";
   const move = misplacedLines(s.install)?.button;
   if (move) return move;
   const { action } = updateRow(s, pending);
@@ -247,7 +267,10 @@ function updateRow(
         if (s.install.reason === "artifact-changed")
           return { line: refusalLine(s.install.reason), action: "Check for updates" };
         if (s.install.reason === "inspection-failed")
-          return { line: `Clawtrate ${offered(state.version)} was downloaded.` };
+          return {
+            line: `Clawtrate ${offered(state.version)} was downloaded.`,
+            action: "Check for updates",
+          };
       }
       if (restartCapability(s))
         return {
@@ -328,7 +351,7 @@ function FailureDetails({
       {copied === "manual" && (
         <>
           <p className="b-hint" role="status">
-            Couldn't copy. The details are selected: press Command-C to copy them.
+            Couldn't copy. The details are selected: {shortcutKeys("press Command-C to copy them.")}
           </p>
           <pre ref={record} className="update-failure-record">
             {details}
@@ -451,6 +474,7 @@ export function useEngineResult(open: boolean): EngineResult | null {
     ({ engineUpdate, connection }) => ({
       ...gatewayStamp(connection),
       update: engineUpdate,
+      version: connection.status === "connected" ? connection.serverVersion : null,
       there: updatedElsewhere(connection),
     }),
     shallowEqual,
@@ -466,7 +490,7 @@ export function useEngineResult(open: boolean): EngineResult | null {
       setSeen({ ...gatewayStamp(current), to: update.to, there });
     return { to: update.to, there };
   }
-  if (seen && !sameStamp(seen, current)) {
+  if (seen && (!sameStamp(seen, current) || (current.version && current.version !== seen.to))) {
     setSeen(null);
     return null;
   }
@@ -477,6 +501,7 @@ export function useEngineResult(open: boolean): EngineResult | null {
  * The engine's own update, in the title bar's panel and in Settings › Updates: where it stands and
  * what can be done. `quiet` beside the app's own filled button, as a card has one (rule 9).
  * `offered`: only where `updateOffered`, under a line that says why it has to be updated.
+ * `onHide`: a choice here closes the panel it is in.
  */
 export function EngineUpdate({
   engine,
@@ -484,12 +509,14 @@ export function EngineUpdate({
   offered = false,
   visible = true,
   result = null,
+  onHide,
 }: {
   engine: ReturnType<typeof useDesktopUpdateSnapshot>["engine"];
   quiet?: boolean;
   offered?: boolean;
   visible?: boolean;
   result?: EngineResult | null;
+  onHide?: () => void;
 }) {
   const state = useClawtrateState();
   const bridge = useBridge();
@@ -569,8 +596,10 @@ export function EngineUpdate({
                   if (
                     send === "dismiss" ||
                     (send === "update" && !pointerChoice && workingBots(state))
-                  )
+                  ) {
+                    onHide?.();
                     event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                  }
                   void bridge
                     .invoke(
                       send === "dismiss"
@@ -594,18 +623,6 @@ export function EngineUpdate({
               </button>
             ))}
           </div>
-        )}
-        {card.otherWays && (
-          <details className="b-disclosure">
-            <summary>
-              <ChevronIcon />
-              Other ways
-            </summary>
-            <div className="b-disclosure-body">
-              <small>Run this in Terminal on {card.otherWays}.</small>
-              <Code line={`${ENGINE_PROGRAM} update`} />
-            </div>
-          </details>
         )}
       </div>
     </div>
@@ -642,6 +659,29 @@ export function EngineUpdatedNotice() {
         <CloseIcon />
       </button>
     </div>
+  );
+}
+
+/**
+ * Before a restart that would lose something unsent, from the title bar and from this page.
+ * `version`: as the place that asks names it.
+ */
+export function ConfirmRestart({
+  version,
+  completesOnQuit,
+  ...props
+}: { version: string; completesOnQuit: true | undefined } & Pick<
+  ComponentProps<typeof Confirm>,
+  "fallbackFocus" | "details" | "onCancel" | "onAction"
+>) {
+  const opensItself = opensItselfLine(useBridge().info.setup?.platform);
+  return (
+    <Confirm
+      title="Restart to update?"
+      action="Restart"
+      text={`Clawtrate closes, installs version ${version} and opens again.${completesOnQuit ? " If that doesn't finish, it may install the next time you quit." : ""}${opensItself ? ` ${opensItself}` : ""}`}
+      {...props}
+    />
   );
 }
 
@@ -729,7 +769,7 @@ export function Updates({
   onOpenSending?: (() => void) | null;
   /** This copy's version, said until a reading says it. */
   version?: string | undefined;
-  /** What this device is, in a word: "Mac". Absent where the host doesn't say. */
+  /** What this device is, in a word: "Mac" or "Windows". Absent where the host doesn't say. */
   device?: string | undefined;
 }) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -782,7 +822,7 @@ export function Updates({
   const downloading = !pending && state.kind === "downloading" && state.received < state.expected;
   const notice = preferenceLine(s);
   const capability = restartCapability(s);
-  const installer = installYourself(s, pending);
+  const installer = installYourself(s, pending, device === "Windows");
   const unavailable =
     installer === "retry"
       ? "Clawtrate couldn't check how it's installed on this PC, so it can't download the update yet."
@@ -817,16 +857,37 @@ export function Updates({
   const confirm = capability && !pending && capability.offerId === confirmId;
   if (confirmId && !confirm) setConfirmId(null);
   const locked = handoffLocked(state);
+  // An update that didn't go in is said until the person tries again: the app's own check soon
+  // finds it once more, and an offer alone would look as if nothing had happened. Where the source
+  // offers nothing newer, there is nothing to try again. Any other result is said once, at the start.
+  const failedUpdate =
+    s.lastAttempt?.kind === "old-version-running" &&
+    !s.lastAttempt.triedAgain &&
+    !!source &&
+    state.kind !== "nothing-newer";
   const attempt =
-    s.revision === 0 &&
-    !working &&
     !message &&
     !pending &&
     s.selectedTrack === s.lastAttempt?.track &&
-    (state.kind === "not-checked" ||
-      (state.kind === "failed" && state.reason === "invalid-version"))
-      ? attemptLine(s.lastAttempt, s.runningTrack)
+    (failedUpdate ||
+      (s.revision === 0 &&
+        !working &&
+        (state.kind === "not-checked" ||
+          (state.kind === "failed" && state.reason === "invalid-version"))))
+      ? attemptLine(s.lastAttempt, s.runningTrack, state.kind === "not-checked")
       : null;
+  // It names its own version, unless the attempt before it on its line does: the offer beside it may
+  // be a newer one, which nobody tried yet.
+  const before = failedBefore(s, pending);
+  const failedLine =
+    before &&
+    (attempt && s.lastAttempt?.target === before.version
+      ? ""
+      : `Clawtrate ${versionLabel(before.version, before.track)} wasn't installed. `) +
+      // Its own words say that no update ever installs here, which the offer beside it denies.
+      (before.state.reason === "no-installer-path"
+        ? "Couldn't install it from here."
+        : updateRow({ ...s, state: before.state }, null).line);
   const saving = s.pendingTrack
     ? `Saving ${names[s.pendingTrack]} as the update track…`
     : pending
@@ -841,9 +902,10 @@ export function Updates({
       : null;
   const tracks = source && s.tracks.length === 2;
   // The background-download switch: wherever Download shows, so does it.
-  const backgroundSwitch = !!source && !downloadBlocked(s.install);
+  const backgroundSwitch = offersBackgroundDownload(s);
   const shownAction = action && s.selectedTrack ? action : null;
-  const filled = filledUpdate(shownAction) === "app";
+  // Beside the installer's row, its link is the filled one.
+  const filled = !installer && filledUpdate(shownAction) === "app";
   // Standing facts, one level down in Build details: what this copy is, where it looks, and that
   // a ready download matched the source.
   const runningTrackFact =
@@ -925,7 +987,9 @@ export function Updates({
             {!failureInNotice && failureDetails}
             {cleanupLine(s) && <small className="sp-line">{cleanupLine(s)}</small>}
             {notice && !pending && <small className="sp-line">{notice}</small>}
-            {attempt && <small className="sp-line">{attempt}</small>}
+            {(attempt || failedLine) && (
+              <small className="sp-line">{[attempt, failedLine].filter(Boolean).join(" ")}</small>
+            )}
             {message && <small className="sp-line">{message}</small>}
           </div>
           {shownAction && (
@@ -961,7 +1025,11 @@ export function Updates({
                   : "Install the update yourself"}
               </span>
               <small className="sp-line">
-                {installer === "linux" ? LINUX_INSTALL_STEPS : WINDOWS_INSTALL_STEPS}
+                {installer === "linux"
+                  ? LINUX_INSTALL_STEPS
+                  : "version" in state && state.version === s.lastFailure?.noRoom
+                    ? WINDOWS_NO_ROOM_STEPS
+                    : WINDOWS_INSTALL_STEPS}
               </small>
             </span>
             <a
@@ -1075,8 +1143,9 @@ export function Updates({
                 Install while this Mac is idle
               </span>
               <small className="sp-line" id="idle-install-line">
-                Only when the screen is locked, the Mac has been idle for 10 minutes, and no bot is
-                working or waiting for you.
+                {s.asksPassword
+                  ? "On this Mac an update needs an administrator's password, so it waits until you restart to update."
+                  : "Only when the screen is locked or the screen saver is on, this Mac has been idle for 10 minutes, and no bot on this Mac would be interrupted."}
               </small>
               {state.kind === "verified" && s.installsByItself && onOpenSending && (
                 <small className="sp-line update-waits">
@@ -1119,11 +1188,10 @@ export function Updates({
       </div>
       {installNotice && plainNotice && <p className="updates-plain-note">{installNotice}</p>}
       {confirm && state.kind === "verified" && (
-        <Confirm
+        <ConfirmRestart
           fallbackFocus={result}
-          title="Restart to update?"
-          action="Restart"
-          text={`Clawtrate closes, installs version ${versionLabel(state.version, s.selectedTrack)} and opens again.${capability.completesOnQuit ? " If that doesn't finish, it may install the next time you quit." : ""}`}
+          version={versionLabel(state.version, s.selectedTrack)}
+          completesOnQuit={capability.completesOnQuit}
           details={waitingMessages}
           onCancel={() => setConfirmId(null)}
           onAction={() => {
@@ -1145,7 +1213,14 @@ export function Updates({
         />
       )}
       <span className="visually-hidden" role="status">
-        {[saving ?? announcement, installNotice, !pending && notice, attempt, message]
+        {[
+          saving ?? announcement,
+          installNotice,
+          !pending && notice,
+          !downloading && attempt,
+          !downloading && failedLine,
+          message,
+        ]
           .filter(Boolean)
           .join(" ")}
       </span>

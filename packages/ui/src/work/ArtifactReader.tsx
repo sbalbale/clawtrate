@@ -37,6 +37,7 @@ import type { Root as MarkdownRoot } from "mdast";
 import { Markdown } from "../Markdown.tsx";
 import { Menu, type MenuEntry } from "../Menu.tsx";
 import { screenStamp } from "../stamp.ts";
+import { isMac, shortcutKeys } from "../shortcut-keys.ts";
 import {
   ARTIFACT_WORDS,
   bodyOf,
@@ -141,6 +142,7 @@ export type ArtifactPhase =
       body: ArtifactBody;
       /** The whole text, for a body that shows text (what Copy gives); null otherwise. */
       text: string | null;
+      encoding?: string;
       /** The part of the text the pane draws, and what it leaves out; null with no text. */
       preview: Preview | null;
       /**
@@ -171,6 +173,15 @@ export function firstPhase(file: ChatFile): ArtifactPhase {
   return { status: "loading" };
 }
 
+/**
+ * `firstPhase`, but a host that saves a file by its ids is asked for one too large to show too. It
+ * finds the file then, so Save still works once the file's message is no longer loaded (#6565).
+ */
+const openingPhase = (bridge: ClawtrateBridge, file: ChatFile): ArtifactPhase => {
+  const first = firstPhase(file);
+  return first.status === "too-large" && bridge.saveHanded ? { status: "loading" } : first;
+};
+
 const TEXT_BODIES = new Set<ArtifactBody>(["markdown", "html", "code", "table", "json", "svg"]);
 
 /** Bodies with a preview and, beside it, Source: the text as it came. */
@@ -197,12 +208,15 @@ export function contentPhase(
 ): ArtifactPhase {
   const type = mimeType || file.mimeType;
   let body = bodyOf(file.name, type, data);
-  const text = TEXT_BODIES.has(body) ? textOf(data) : null;
+  const decoded = TEXT_BODIES.has(body)
+    ? textOf(data, body === "table" || body === "code" ? "text" : undefined)
+    : null;
+  const text = decoded?.text ?? null;
   const preview = text === null ? null : previewOf(text);
   // Keep line endings inside quoted fields exact, without parsing past the preview limit.
   const table =
     body === "table" && preview
-      ? tableOf(preview.cut ? preview.text : text!, delimiterOf(file.name, type))
+      ? tableOf(preview.cut ? preview.text : text!, delimiterOf(file.name, type, preview))
       : null;
   // An empty table has nothing to draw: its text shows.
   if (table?.rows.length === 0) body = "code";
@@ -215,6 +229,7 @@ export function contentPhase(
     data,
     body,
     text,
+    ...(decoded?.encoding && { encoding: decoded.encoding }),
     preview,
     // Counted before anything is rendered: past the bound, the renderer never sees the text.
     sourceOnly:
@@ -319,12 +334,17 @@ export async function readArtifact(
   if (file.artifactId === null) return { status: "not-handed-over" };
   try {
     const stamp = await screenStamp(bridge, request.shown);
+    if (!current()) return null;
     const read = await bridge.invoke({
       type: "readChatFile",
       key: request.taskKey,
       artifactId: file.artifactId,
       stamp,
     });
+    // Only the engine's answer that the file isn't there makes it gone (#3880), and it is gone
+    // for the preview that took this one's place too.
+    if (read.status === "failed" && read.gone) markGone(file);
+    if (read.status !== "content" && !current()) return null;
     switch (read.status) {
       case "too-large":
         return { status: "too-large", size: file.sizeBytes };
@@ -333,11 +353,10 @@ export async function readArtifact(
       case "elsewhere":
         return { status: "elsewhere", url: read.url, host: read.host };
       case "failed":
-        // Only the engine's answer that the file isn't there makes it gone (#3880).
-        if (read.gone) markGone(file);
         return { status: "failed", message: read.message, ...(read.gone ? { gone: true } : {}) };
     }
-    const data = await collectBytes(bridge, read.transfer, read.bytes);
+    const data = await collectBytes(bridge, read.transfer, read.bytes, current);
+    if (data === null || !current()) return null;
     if (!(data instanceof Uint8Array)) return { status: "failed", message: data.message };
     const phase = contentPhase(file, read.mimeType || null, data);
     if (phase.status !== "content") return phase;
@@ -348,6 +367,7 @@ export async function readArtifact(
         : phase)
     );
   } catch (error) {
+    if (!current()) return null;
     return { status: "failed", message: error instanceof Error ? error.message : String(error) };
   }
 }
@@ -400,12 +420,12 @@ export function ArtifactReader({
   // While it is open, the docked pane is at its reading width (#1370).
   useReading();
   const { file } = request;
-  const [phase, setPhase] = useState<ArtifactPhase>(() => firstPhase(file));
+  const [phase, setPhase] = useState<ArtifactPhase>(() => openingPhase(bridge, file));
   const generation = useRef(0);
   const requestRef = useRef(request);
   const load = useCallback(() => {
     const request = requestRef.current;
-    if (firstPhase(request.file).status !== "loading") return;
+    if (openingPhase(bridge, request.file).status !== "loading") return;
     generation.current += 1;
     const mine = generation.current;
     setPhase({ status: "loading" });
@@ -499,6 +519,7 @@ export function ArtifactReader({
   // body stays drawn underneath, hidden, and the pane goes back to where it was read on Close.
   const [comparing, setComparing] = useState(false);
   const compareRef = useRef<HTMLDivElement>(null);
+  const visibleBody = comparing ? compareRef : bodyRef;
   const readAt = useRef<number | null>(null);
   const kind = content?.preview && comparisonOf(content);
   const choices = kind && others ? others(kind) : [];
@@ -521,7 +542,7 @@ export function ArtifactReader({
     pdf: content?.body === "pdf",
     view,
     drawn: content,
-    bodyRef: comparing ? compareRef : bodyRef,
+    bodyRef: visibleBody,
     headingRef,
   });
   // The reading view: the conversation's own composer floats over the file and asks about it.
@@ -545,7 +566,7 @@ export function ArtifactReader({
     wide,
     onWide,
     rootRef,
-    bodyRef,
+    bodyRef: visibleBody,
     place,
     file: asked,
     paged: isPdf,
@@ -737,7 +758,7 @@ export function ArtifactReader({
               !editable(event.target)
             ) {
               event.preventDefault();
-              selectPageText(bodyRef.current);
+              selectPageText(visibleBody.current);
               return;
             }
             // The reading view's own keys: the previous and next file.
@@ -950,7 +971,7 @@ export function ArtifactView({
       entries: [{ kind: "item", label: COMPARE_WORDS.action, onSelect: onCompare }],
     });
   if (content || savesByIds) headActions.push(headItems.save(name, onDownload));
-  if (content?.text != null)
+  if (content?.text)
     headActions.push({
       id: "copy",
       width: 36,
@@ -1000,7 +1021,8 @@ export function ArtifactView({
               className="icon-button"
               data-variant="quiet"
               aria-label={backLabel}
-              title={`${backLabel} (⌘[)`}
+              // An exchange's file takes no key of its own back: only a Mac's ⌘[ steps back there.
+              title={alone && !isMac() ? backLabel : `${backLabel} (${shortcutKeys("⌘[")})`}
               onClick={onBack}
             >
               <BackIcon />
@@ -1554,8 +1576,12 @@ export function ArtifactBodyView({
       {ARTIFACT_WORDS.textCut(cut)}
     </p>
   );
+  const encoding = phase.encoding && (
+    <p className="reader-why artifact-cut">{ARTIFACT_WORDS.encoding(phase.encoding)}</p>
+  );
   const source = (
     <>
+      {encoding}
       {note}
       <CodeView text={text ?? ""} wrap={wrap} lines={lines} />
     </>
@@ -1629,6 +1655,7 @@ export function ArtifactBodyView({
     case "table":
       return view === "preview" && phase.table ? (
         <>
+          {encoding}
           {ARTIFACT_WORDS.tableCut(phase.table, phase.preview?.cut ?? null) !== null && (
             <p className="reader-why artifact-cut" data-testid="artifact-cut">
               {ARTIFACT_WORDS.tableCut(phase.table, phase.preview?.cut ?? null)}
@@ -1671,6 +1698,7 @@ export function ArtifactBodyView({
           <OpenablePicture
             url={url!}
             alt={name}
+            name={name}
             onError={onCannotDraw}
             inPane
             {...(picturePlace ? { place: picturePlace } : {})}

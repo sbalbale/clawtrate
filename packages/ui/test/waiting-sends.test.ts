@@ -13,6 +13,7 @@ import { BACK } from "../../engine-client/src/client.ts";
 import { BridgeProvider } from "../src/bridge.tsx";
 import { CAME_BACK } from "../src/Composer.tsx";
 import type { KeptSend } from "../src/kept-sends.ts";
+import { OpenSettings } from "../src/settings-close.ts";
 import { useWaitingSends, WaitingSends } from "../src/WaitingSends.tsx";
 import { act, create, setUpRailWorld, textOf } from "./rail-harness.ts";
 
@@ -57,7 +58,15 @@ const REASON = "The connection was lost.";
 /** One that is back in the chat `t1` of `engine` and waits there. */
 const waits = (engine: string, more: Partial<KeptSend> = {}) => {
   const send = { id: "send-1", at: 1, emptied: true, text: "Water the beds", handTo: null };
-  const all = { ...send, said: WHY, chips: [], tasks: [], files: [], quotes: [], ...more };
+  const all = {
+    ...send,
+    ...(!more.unsure && { said: WHY }),
+    chips: [],
+    tasks: [],
+    files: [],
+    quotes: [],
+    ...more,
+  };
   kept.set(`${SENDING}engine:${engine}|t1|${all.id}`, JSON.stringify(all));
 };
 const file = (id: string, name: string) => {
@@ -69,7 +78,15 @@ const file = (id: string, name: string) => {
 async function rows(
   engine: string,
   take: (command: BridgeCommand) => unknown = () => ({ found: "not-sent" }),
-  { box = true, connected = true, inChat = [] as readonly string[] } = {},
+  {
+    box = true,
+    connected = true,
+    inChat = [] as readonly string[],
+    retryTargets = true,
+    sendsAsRun = false,
+    openSettings = null as ((section?: string) => void) | null,
+    hidden = false,
+  } = {},
 ) {
   const sent: BridgeCommand[] = [];
   const announced: string[] = [];
@@ -79,8 +96,20 @@ async function rows(
     sent.push(command);
     return take(command);
   };
-  const connection = { ...initialState.connection, gatewayId: engine, engine: true };
-  const state = { ...initialState, connection } as unknown as ClawtrateState;
+  const connection = {
+    ...initialState.connection,
+    gatewayId: engine,
+    engine: true,
+    retryTargets,
+    sendsAsRun,
+  };
+  const bindings = [{ botId: "ada", provider: "codex", account: "codex:my-plan" }];
+  const state = {
+    ...initialState,
+    connection,
+    ...(!hidden && { workMachines: [] }),
+    accounts: { ...initialState.accounts, bindings },
+  } as unknown as ClawtrateState;
   const bridge = {
     ...{ getState: () => state, subscribe: () => () => {}, info: { kind: "desktop" } },
     ...{ invoke, send: invoke },
@@ -89,14 +118,26 @@ async function rows(
   const Rows = () =>
     createElement(WaitingSends, {
       waiting: useWaitingSends(keys, (id) => inChat.includes(id)),
-      ...{ taskKey: "t1", keys, box, connected },
+      ...{
+        taskKey: "t1",
+        keys,
+        box,
+        connected,
+        bot: { id: "ada", ...(!hidden && { worksOn: "office" }) },
+      },
       onAnnounce: (words: string) => void announced.push(words),
     });
   let tree!: ReturnType<typeof create>;
   await act(
     async () =>
       void (tree = create(
-        createElement(BridgeProvider, { bridge, children: createElement(Rows) }),
+        createElement(BridgeProvider, {
+          bridge,
+          children: createElement(OpenSettings.Provider, {
+            value: openSettings,
+            children: createElement(Rows),
+          }),
+        }),
       )),
   );
   const settled = () => act(() => new Promise<void>((resolve) => setTimeout(resolve)));
@@ -115,17 +156,68 @@ async function rows(
     has: (words: string) =>
       JSON.stringify((tree as unknown as { toJSON(): unknown }).toJSON()).includes(words),
     offers: () => buttons().map(({ name }) => name),
-    /** Presses the button, as often as `times` says before it is drawn again. */
-    async press(name: string, times = 1) {
-      const { onClick } = named(name)!.props as { onClick(): void };
+    disabled: (name: string) => named(name)!.props.disabled === true,
+    /**
+     * Presses the button, as often as `times` says before it is drawn again. `detail`: which click of
+     * a double one each is.
+     */
+    async press(name: string, times = 1, detail = 1) {
+      const { onClick } = named(name)!.props as { onClick(event: object): void };
       await act(async () => {
-        for (let at = 0; at < times; at += 1) onClick();
+        for (let at = 0; at < times; at += 1) onClick({ detail });
       });
       await settled();
     },
     close: () => act(() => tree.unmount()),
   };
 }
+
+it("#7860: an unsure request has no run to retry and opens Updates on an older engine", async () => {
+  waits("one", { request: true, unsure: true });
+  const openSettings = vi.fn();
+  const old = await rows("one", undefined, { retryTargets: false, sendsAsRun: true, openSettings });
+  const update = "Update the engine to try this again.";
+  expect(old.offers()).not.toContain("Send again. It may arrive twice.");
+  expect(old.offers()).toContain(update);
+  await old.press(update);
+  expect(openSettings).toHaveBeenCalledWith("updates");
+  expect(old.sent).toEqual([]);
+  await old.close();
+  const member = await rows("one", undefined, {
+    retryTargets: false,
+    sendsAsRun: true,
+    hidden: true,
+  });
+  expect(member.has(update)).toBe(false);
+  await member.close();
+});
+
+it("#7395: Send again for an uncertain first request needs the computer and plan shown", async () => {
+  const name = "Send again. It may arrive twice.";
+  waits("one", { request: true, unsure: true });
+  const old = await rows("one", undefined, { retryTargets: false });
+  expect(old.offers()).not.toContain(name);
+  await old.close();
+  const member = await rows("one", undefined, { hidden: true });
+  expect(member.offers()).not.toContain(name);
+  await member.close();
+  const now = await rows("one", () => {
+    throw new Error("The setup changed.");
+  });
+  await now.press(name);
+  expect(now.has("The setup changed.")).toBe(true);
+  expect(now.has("The bot works on the other computer.")).toBe(true);
+  expect(now.has("Try again on")).toBe(false);
+  expect(now.offers()).toContain(name);
+  expect(now.sent).toMatchObject([
+    {
+      type: "sendSetupMessage",
+      again: true,
+      retryOn: { subscription: "my-plan", worksOn: "office" },
+    },
+  ]);
+  await now.close();
+});
 
 it("#5864: a message that waits for its box stands in its chat with its bot, its files and why, also after a restart", async () => {
   const engine = engineId();
@@ -211,6 +303,60 @@ it.each([
   await at.close();
 });
 
+/** One that Cancel left beside the box, as nothing was before it in its chat. */
+const CANCELED: Partial<KeptSend> = {
+  canceled: true,
+  alone: true,
+  tasks: ["t9"],
+  files: [file("a1", "plan.pdf")],
+  said: { title: "Message taken back.", reason: null },
+};
+it("#6500: Send on the row of a canceled message sends it as it was, with its files, once", async () => {
+  const engine = engineId();
+  waits(engine, CANCELED);
+  const answer = Promise.withResolvers<unknown>();
+  const at = await rows(engine, () => answer.promise);
+  expect([at.offers(), at.sent]).toEqual([["Copy", "Send", "Delete"], []]);
+  // The second click of a double click on Cancel may land on it.
+  await at.press("Send", 1, 2);
+  await at.press("Delete", 1, 2);
+  expect([at.offers(), at.sent]).toEqual([["Copy", "Send", "Delete"], []]);
+  await at.press("Send", 2);
+  expect(at.sent).toMatchObject([
+    {
+      ...{ type: "sendMessage", key: "t1", mode: "queue", sendId: "send-1", linkKeys: ["t9"] },
+      ...{ attachmentIds: ["a1"], text: expect.stringMatching(/^Water the beds\n\n\[Beds\]/) },
+    },
+  ]);
+  // On its way it is kept, and has its own row.
+  expect([at.sent.length, at.count(), sendings().length]).toEqual([1, 0, 1]);
+  await act(async () => answer.resolve({ messageId: "m3" }));
+  expect(sendings()).toEqual([]);
+  await at.close();
+});
+
+it("#6500: a canceled message its engine refuses is there with why, and one with no way to go has no Send to press", async () => {
+  const engine = engineId();
+  waits(engine, CANCELED);
+  const away = await rows(engine, undefined, { connected: false });
+  expect(away.disabled("Send")).toBe(true);
+  await away.close();
+  const closed = await rows(engine, undefined, { box: false });
+  expect(closed.offers()).toEqual(["Copy", "Delete"]);
+  await closed.close();
+  const at = await rows(engine, () => Promise.reject(new Error("Not now.")));
+  await at.press("Send");
+  expect([at.has("Couldn't send this message."), at.has("Not now."), at.has("plan.pdf")]).toEqual([
+    true,
+    true,
+    true,
+  ]);
+  // The engine keeps to its answer under that id: from here on it goes by way of the box.
+  expect(at.offers()).toEqual(["Copy", "Delete"]);
+  expect(sendings()).toHaveLength(1);
+  await at.close();
+});
+
 const CHECKING = "Clawtrate is checking whether it arrived.";
 const TIMERS = ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] as const;
 it("#5864: one whose engine is slow to say whether it arrived is shown meanwhile, to be copied", async () => {
@@ -239,7 +385,12 @@ it("#5864: with no connection one that isn't confirmed says only that", async ()
   try {
     const engine = engineId();
     waits(engine, { said: undefined as never });
-    const gone = () => Promise.reject(new Error("Not connected to the engine."));
+    const gone = () =>
+      Promise.reject(
+        new Error(
+          "Clawtrate isn't connected to your bots' computer right now. Try again once it is.",
+        ),
+      );
     const at = await rows(engine, gone, { box: false, connected: false });
     await act(async () => void (await vi.advanceTimersByTimeAsync(300_000)));
     const shown = ["This message isn't confirmed yet.", CHECKING, "It may have arrived."];
@@ -259,7 +410,12 @@ it.each([
   try {
     const engine = engineId();
     waits(engine, { said: undefined as never, edit: "m2" });
-    const gone = () => Promise.reject(new Error("Not connected to the engine."));
+    const gone = () =>
+      Promise.reject(
+        new Error(
+          "Clawtrate isn't connected to your bots' computer right now. Try again once it is.",
+        ),
+      );
     const at = await rows(engine, gone, { box: false, connected: false, inChat });
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
     expect(at.count()).toBe(count);

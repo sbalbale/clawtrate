@@ -39,7 +39,13 @@ import { CloseIcon, RepeatIcon } from "../icons.tsx";
 import { RailNoticeLine, useActionRunner, type RailNotice } from "../RailActions.tsx";
 import { nextRuns, usualZone, zoneOf } from "../routines/draft.ts";
 import { useKeyedRead } from "../routines/read.ts";
-import { scheduleWords, viewerZone, zoneCity } from "../routines/schedule.ts";
+import {
+  awayZone,
+  daysFromToday,
+  scheduleWords,
+  viewerZone,
+  zoneCity,
+} from "../routines/schedule.ts";
 import { notSentNote } from "../routines/refusals.ts";
 import { RECOVERY } from "../routines/recovery-words.ts";
 import { ROUTINE_SAID, teamHold, UNDO } from "../routines/words.ts";
@@ -49,6 +55,7 @@ import { keepShown } from "../reading-line.ts";
 import {
   briefHere,
   CHANGED_SINCE,
+  CHAT_HAS_BRIEF,
   changesFrom,
   choiceOf,
   draftFor,
@@ -60,12 +67,11 @@ import {
   writeNote,
   type Choice,
 } from "./proposals.ts";
-import type { BriefShell } from "./BriefReply.tsx";
+import type { BriefShell } from "./shell.ts";
 import { dayWords } from "./words.ts";
 import { useWholeReadsContext } from "../whole-text.tsx";
 
 export const FollowingContext = createContext<(() => boolean) | null>(null);
-const DAY = 86_400_000;
 /** The days as the card shows them, Monday first; 0 is Sunday. */
 const WEEK: Array<[number, string, string]> = [
   [1, "M", "Monday"],
@@ -87,7 +93,15 @@ type CreateAnswer =
   | { made: Routine; change: string | null; back?: BriefRoutineEdit }
   // `under`: what is said under the line once the card is gone, unless the record shows it on as
   // the press `asked`, on the routine `id` its write addressed when it named one.
-  | { error: string; under?: string; asked?: Choice; id?: string; close?: boolean; retry?: boolean }
+  | {
+      error: string;
+      open?: Pick<Routine, "id" | "botId">;
+      under?: string;
+      asked?: Choice;
+      id?: string;
+      close?: boolean;
+      retry?: boolean;
+    }
   | { listed: true; retry?: boolean };
 
 type Creation = {
@@ -134,11 +148,10 @@ function wallTime(ms: number, tz: string): string {
 }
 
 /** "today", "yesterday", else the weekday's name ("Saturday"), of a past `ms` in `tz`. */
-function pastDayWords(ms: number, now: number, tz: string): string {
-  const key = (at: number) =>
-    new Intl.DateTimeFormat("en-CA", { timeZone: tz, dateStyle: "short" }).format(at);
-  if (key(ms) === key(now)) return "today";
-  if (key(ms) === key(now - DAY)) return "yesterday";
+export function pastDayWords(ms: number, now: number, tz: string): string {
+  const days = daysFromToday(ms, now, tz);
+  if (days === 0) return "today";
+  if (days === -1) return "yesterday";
   return new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "long" }).format(ms);
 }
 
@@ -151,6 +164,10 @@ const LINED_FAILURES: ReadonlySet<RoutineFailure> = new Set(["not-started"]);
 
 export const clockIn = (ms: number, tz: string) =>
   new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(ms);
+
+/** "7:30 AM", and "7:30 AM London time" where the brief's zone isn't the viewer's. */
+export const dueClock = (ms: number, tz: string) =>
+  [clockIn(ms, tz), awayZone(tz)].filter(Boolean).join(" ");
 
 /** "weekdays at 7:30 AM", from the schedule as written. */
 export function cadenceWords(routine: Routine): string {
@@ -253,14 +270,14 @@ async function createBrief(
   const receipt = (commandId: string) =>
     env.invoke({ type: "readRoutineCreate", commandId, stamp }).catch(() => null);
   const occupied = async (existing: Routine, retry = false): Promise<CreateAnswer> => {
-    await refresh();
-    return repeats(existing)
-      ? { listed: true, retry }
-      : {
-          retry,
-          error: "Couldn't turn it on. That chat already has a brief routine.",
-          close: true,
-        };
+    await refresh().catch(() => undefined);
+    if (repeats(existing) && (retry || !input.taskId)) return { listed: true, retry };
+    return {
+      retry,
+      error: "Couldn't turn it on. That chat already has a brief routine.",
+      close: true,
+      open: { id: existing.id, botId: existing.botId },
+    };
   };
 
   // A receipt or replay proves the original create. Only a further press can
@@ -280,7 +297,8 @@ async function createBrief(
     if (!env.connection.routineGuards) {
       if (!same)
         return {
-          error: `${name}'s brief was already on, so your changes weren't saved. Make them in Routines.`,
+          error: `${name}'s brief was already on, so your changes weren't saved.`,
+          open: { id: made.id, botId: made.botId },
           close: true,
         };
       return { made, change: null };
@@ -334,6 +352,10 @@ async function createBrief(
       const existing =
         goesThere(before, input) ??
         before.find((each) => briefHere(each, brief.routineId, env.taskKey));
+      if (existing && repeats(existing)) {
+        await refresh().catch(() => undefined);
+        return { listed: true };
+      }
       if (existing) return occupied(existing);
     }
   }
@@ -361,6 +383,21 @@ async function createBrief(
       ? settle(result.routine)
       : { made: result.routine, change: result.change ?? null };
 
+  if (result.status === "refused" && result.error === CHAT_HAS_BRIEF) {
+    const one = result.existingBrief;
+    if (
+      one?.purpose === "brief" &&
+      one.botId === choice.botId &&
+      input.taskId &&
+      one.sharedSessionKey === input.taskId
+    ) {
+      seen([one]);
+      return occupied(one);
+    }
+    // An older engine or an intervening deletion gives no target. A later
+    // list may already show a different brief in this chat.
+    return { error: "Couldn't turn it on. That chat already has a brief routine.", close: true };
+  }
   const after = await read().catch(() => null);
   const unknown = result.status === "unknown";
   const keep = unknown || (result.status === "not-sent" && commandId === retry);
@@ -1290,7 +1327,28 @@ function RepeatHere({
         if (mine && !answer.close) say(answer.error);
         else {
           if (mine) close();
-          if (answer.under === undefined) tell("danger", answer.error);
+          const target = answer.open;
+          if (target && shell && admin && !away && !env.connection.onlyReads) {
+            const at = stamp();
+            undoing.current = null;
+            runner.tell({
+              tone: "danger",
+              text: answer.error,
+              action: {
+                label: "Open in Routines",
+                onSelect: () => {
+                  const { connection } = bridge.getState();
+                  if (
+                    connection.status === "connected" &&
+                    connection.canManage &&
+                    !connection.onlyReads &&
+                    sameStamp(at, gatewayStamp(connection))
+                  )
+                    shell.openRoutine(target);
+                },
+              },
+            });
+          } else if (answer.under === undefined) tell("danger", answer.error);
           else if (!failedTurnOn(answer.under, { botId, choice: answer.asked, id: answer.id }))
             continue;
           break;
@@ -1524,7 +1582,7 @@ function RepeatHere({
           <p>
             {owner.name} couldn&apos;t write {pastDayWords(due, now, tz)}&apos;s brief
             {missed
-              ? `: ${machineName(env.connection)} ${awayWords(env.connection)} at ${clockIn(due, tz)}.`
+              ? `: ${machineName(env.connection)} ${awayWords(env.connection)} at ${dueClock(due, tz)}.`
               : reason
                 ? `: ${reason}`
                 : "."}

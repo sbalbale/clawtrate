@@ -16,17 +16,18 @@ const STOPPED =
 
 /**
  * Otto's turn stopped by its plan's limit until `reset`, with a weekly limit of `tokens`, null for
- * none. `stopped`: that reset has passed, and the weekly limit stopped its message then.
+ * none. `stopped`: that reset has passed, and the weekly limit stopped its message then. `sends`: how
+ * many messages went into that turn, when more than one.
  */
 async function otto(
   page: Page,
   theme: "dark" | "light",
-  { tokens = 1_500_000 as number | null, stopped = false, manages = true } = {},
+  { tokens = 1_500_000 as number | null, stopped = false, manages = true, sends = 0 } = {},
 ) {
   await openFixture(page, `scene=not-run-no-account&access=admin&${OTTO_DISK}`, theme);
   await expect(page.getByTestId("turn-error")).toBeVisible();
   await page.evaluate(
-    ({ tokens, stopped, manages }) => {
+    ({ tokens, stopped, manages, sends }) => {
       const { clawtrateFixture } = window as unknown as { clawtrateFixture: Fixture };
       const at = Date.parse(stopped ? "2026-11-16T17:20:00-05:00" : "2026-11-16T19:20:00-05:00");
       const week = { tokens: 1_500_000, resetsAt: Date.parse("2026-11-23T00:00:00-05:00") };
@@ -42,7 +43,9 @@ async function otto(
             connection: {
               ...state.connection,
               ...{ engine: true, computer: "this Mac", canManage: manages, sendsAtReset: true },
+              ...(sends && { sendsRunAgain: true, retryTargets: true }),
             },
+            ...(sends && { workMachines: [] }),
             bots: state.bots.map((bot) => ({
               ...bot,
               weekLimit: bot.id === "otto" && tokens ? { tokens, pause: true, held: true } : null,
@@ -71,6 +74,7 @@ async function otto(
                             ...{ resetsAt: at, subscription: "claude" },
                           },
                           ...(stopped && { atReset: { at, state: "not-sent", week } }),
+                          ...(sends && { sendsAgain: sends }),
                         }
                       : run,
                   ),
@@ -80,7 +84,7 @@ async function otto(
           }) as unknown as ClawtrateState,
       );
     },
-    { tokens, stopped, manages },
+    { tokens, stopped, manages, sends },
   );
 }
 
@@ -113,7 +117,9 @@ for (const size of [WIDE, PHONE])
         await expect(card.getByTestId("try-at-reset")).toHaveAccessibleDescription(PAUSED);
         await picture(page, `week-retry-before-${theme}-${size.name}.png`);
         await card.getByTestId("try-at-reset").click();
-        await expect(card.getByTestId("waits-for-reset")).toContainText("Trying again at 7:20 PM");
+        await expect(card.getByTestId("waits-for-reset")).toContainText(
+          "Trying again at 7:20 PM, if this Mac is awake",
+        );
         await expect(outlasts(page)).toHaveText(PAUSED);
         expect(await sent(page)).toHaveLength(1);
         await picture(card, `week-retry-waits-${theme}-${size.name}.png`);
@@ -124,13 +130,29 @@ for (const size of [WIDE, PHONE])
       }) => {
         await otto(page, theme, { stopped: true });
         await expect(refusal(page).locator(".shelf-text")).toHaveText(STOPPED);
-        await expect(page.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: /^Try (again|now)$/ })).toHaveCount(0);
         await picture(page, `week-retry-stopped-${theme}-${size.name}.png`);
         await page.getByRole("button", { name: "Send once anyway" }).click();
         await expect.poll(() => sent(page)).toHaveLength(1);
         expect((await sent(page))[0]).toMatchObject({ pastWeekLimit: true });
       });
     });
+
+for (const size of [WIDE, PHONE])
+  test.describe(`A retry of more than one message at ${size.name}`, () => {
+    test.use(contextFor(size));
+
+    test("#6185: the card says how many messages Try again sends, above its button", async ({
+      page,
+    }) => {
+      await otto(page, "dark", { tokens: null, sends: 3 });
+      const card = page.getByTestId("used-up");
+      await expect(card.getByTestId("sends-all")).toHaveText(
+        "Try again sends all 3 messages from this run.",
+      );
+      await picture(card, `try-again-sends-all-dark-${size.name}.png`);
+    });
+  });
 
 test.describe("A retry and a changed weekly limit at 1440", () => {
   test.use(contextFor(WIDE));
@@ -145,7 +167,7 @@ test.describe("A retry and a changed weekly limit at 1440", () => {
     await expect(page.getByTestId("try-at-reset")).toBeFocused();
   });
 
-  test("#6472: after it was stopped, too little keeps it held, and enough gives Try again back", async ({
+  test("#6472: after it was stopped, too little keeps it held, and enough gives Try now", async ({
     page,
   }) => {
     await otto(page, "dark", { stopped: true });
@@ -156,7 +178,7 @@ test.describe("A retry and a changed weekly limit at 1440", () => {
     await expect(page.getByTestId("not-tried-at-reset")).toHaveText(
       "Not tried again: Otto had reached its weekly limit at 5:20 PM.",
     );
-    await expect(page.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try now", exact: true })).toBeVisible();
   });
 
   test("#6472: a bot with no limit has no word of one, and someone who can't change it is told who can", async ({

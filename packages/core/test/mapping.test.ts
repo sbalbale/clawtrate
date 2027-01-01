@@ -152,6 +152,25 @@ describe("plainPreview", () => {
   it("keeps the words after a rule an engine preview already flattened onto its line", () => {
     expect(plainPreview("--- The deployment is complete.")).toBe("The deployment is complete.");
   });
+
+  it("#9015: a break is a space, and a tag the chat draws is its words", () => {
+    expect(plainPreview("Hours:<br>9 to 5<br/>Press <kbd>K</kbd> for H<sub>2</sub>O")).toBe(
+      "Hours: 9 to 5 Press K for H2O",
+    );
+    expect(plainPreview("10<sup>3</sup> files in <Folder>")).toBe(
+      "10<sup>3</sup> files in <Folder>",
+    );
+  });
+
+  it("#8431: a link the engine cut in the middle is its words, with none of its code", () => {
+    expect(plainPreview("What day is it? [Garden plot](clawtrate://thread/0f2a/8cc5…")).toBe(
+      "What day is it? Garden plot…",
+    );
+    expect(plainPreview("Read [the first](https://example.invalid/a) and [the sec…")).toBe(
+      "Read the first and the sec…",
+    );
+    expect(plainPreview("Use list[0] and then…")).toBe("Use list[0] and then…");
+  });
 });
 
 describe("a task's requested effort", () => {

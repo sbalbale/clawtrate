@@ -2,12 +2,13 @@ import { join } from "node:path";
 import type { ComputerHost, ComputerSession } from "../computer.ts";
 import { startDriver } from "./driver.ts";
 import { macComputer } from "./host.ts";
-import { keyboardOf, outsideClawtrate, type HeldKeyboard } from "./own-window.ts";
+import { askLast, keyboardOf, outsideClawtrate, type HeldKeyboard } from "./own-window.ts";
 import { inputUse } from "./person.ts";
 import { macPipe, screenPreview } from "./preview.ts";
 
 function availability(reply: string) {
   switch (reply) {
+    case "check-timeout":
     case "ready":
     case "accessibility":
     case "recording":
@@ -25,8 +26,6 @@ export function installedComputer(
   helpers: string,
   userStopped: () => void,
   held?: HeldKeyboard,
-  /** Whether the engine knows what it means that a bot waits for the person. */
-  waits: () => boolean = () => true,
 ): ComputerHost {
   const helper = { paired: join(helpers, "ClawtrateConsole") };
   const start = (signal: AbortSignal) =>
@@ -85,7 +84,8 @@ export function installedComputer(
           },
       viewer,
       viewer ? undefined : keyboardOf(held, probe),
-      viewer ? undefined : async (signal) => (waits() ? use(signal) : undefined),
+      viewer ? undefined : use,
+      viewer ? undefined : askLast(probe),
     );
     return {
       perform: host.perform,
@@ -111,7 +111,9 @@ export function installedComputer(
       signal.addEventListener("abort", setup.close, { once: true });
       try {
         const status = availability(await setup.read("s"));
-        return { status: status === "failed" ? "capture-failed" : status };
+        return {
+          status: status === "failed" || status === "check-timeout" ? "capture-failed" : status,
+        };
       } finally {
         signal.removeEventListener("abort", setup.close);
         setup.close();
