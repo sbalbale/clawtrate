@@ -4,8 +4,8 @@
 // A turn is one prompt and the run it starts: what pi writes from the prompt on is the turn's, and
 // the turn ends when pi says the run has settled (`agent_settled`), after which it does nothing more
 // by itself. Before each prompt the turn's model and thinking level are set where pi says other
-// ones, and read back. Words sent into a running turn go as a prompt pi queues into that run
-// (`streamingBehavior: "steer"`), taken when its queue says so. A stop empties that queue, then
+// ones, and read back. Words sent into a running turn go to pi's queue for that run (`steer`), which
+// never begins a run, taken when its queue says so. A stop empties that queue, then
 // aborts the run: the turn ends stopped once the run has settled. pi asks nothing of its own; an
 // extension of the person's that asks is answered that it was dismissed, and the person told.
 
@@ -47,6 +47,9 @@ export const CANCEL_WAIT_MS = 15_000;
 
 /** How long a close waits for pi to end: one still there after `LEAVE_MS` is ended. */
 export const CLOSED_EXIT_MS = LEAVE_MS + 1_000;
+
+/** A turn's failure when pi's last reply stopped at the model's output limit. */
+export const PI_OUTPUT_LIMIT_LINE = `${PI_NAME}'s reply reached the model's output limit and was cut off`;
 
 /** How long a turn waits for pi to answer words sent into the turn before it, before its prompt. */
 export const LATE_WORDS_WAIT_MS = 30_000;
@@ -109,6 +112,8 @@ interface Steer {
   shown: boolean;
   /** Says once that pi has the words. */
   readonly written: () => void;
+  /** Says that pi took them into its run. */
+  readonly taken: (() => void) | undefined;
   readonly resolve: () => void;
   readonly reject: (error: Error) => void;
 }
@@ -191,11 +196,11 @@ export class PiSession implements AgentSession {
   /** That the engine's tool server could not be added was said. */
   #toolsFailed = false;
   /**
-   * A run pi began with words sent into a turn that had just ended, which is aborted: no prompt is
-   * sent until pi says it has nothing running.
+   * pi's emptying of its queue of words that came after a turn's run had settled: no prompt is sent
+   * until it has, so no later run takes them.
    */
-  #stray: Promise<void> | undefined;
-  /** Words sent into a turn that pi has not answered yet: they could still begin a run. */
+  #clearing: Promise<boolean> | undefined;
+  /** Words sent into a turn that pi has not answered yet: they could still land in its queue. */
   readonly #unanswered = new Set<Promise<unknown>>();
   /**
    * The last turn's setting of its model and level, until pi has said what it set: a turn stopped
@@ -242,8 +247,8 @@ export class PiSession implements AgentSession {
   }
 
   /**
-   * The conversation, once pi answers for it: one it was asked to go on with that holds no message
-   * is gone, and pi has begun a new one under the same id.
+   * The conversation, once pi answers for it: one it was asked to go on with is gone, and pi has
+   * begun a new one, unless pi names it by the id asked for and counts messages in it.
    */
   async open(): Promise<void> {
     try {
@@ -253,9 +258,11 @@ export class PiSession implements AgentSession {
       const said = isRecord(state) ? text(state.sessionId) : undefined;
       if (said !== undefined && said !== "") this.#sessionId = said;
       const messages = isRecord(state) ? finiteCount(state.messageCount) : undefined;
-      const { asked } = this.#started;
-      const gone = asked === "gone" || (asked === "resume" && messages === 0);
-      this.#resumed = asked === "resume" && !gone;
+      const { asked, sessionId } = this.#started;
+      // Gone unless pi says it holds the conversation asked for, by its id, with messages in it.
+      this.#resumed =
+        asked === "resume" && said === sessionId && messages !== undefined && messages > 0;
+      const gone = asked === "gone" || (asked === "resume" && !this.#resumed);
       this.#emit({
         type: "session",
         status: "ready",
@@ -319,12 +326,11 @@ export class PiSession implements AgentSession {
         failure: { kind: "model_refused", message: `${PI_NAME} has no faster mode` },
       });
     const prompt = this.#prompt(forConversation(input, this.#resumed));
-    // Words sent into the last turn are answered first, and a run they began too late is over.
+    // Words sent into the last turn are answered first, and those that came too late taken out.
     const idle = await this.#lateWords();
     if (this.#turn !== turn) return;
-    // pi refuses a prompt while that run goes on, so it is ended with pi.
     if (!idle) {
-      const message = `${PI_NAME} didn't stop a run it began by itself`;
+      const message = `${PI_NAME} didn't empty its queue of words that came too late`;
       this.#end(turn, { failure: { kind: "other", message } });
       return void (await this.close());
     }
@@ -369,19 +375,34 @@ export class PiSession implements AgentSession {
 
   /**
    * Resolves once pi has answered the words sent into the last turn, or `LATE_WORDS_WAIT_MS` has
-   * passed, and once any run they began after it ended is over, or `CANCEL_WAIT_MS` has. False
-   * when that run is still going then.
+   * passed, and once pi has emptied its queue of those that came after that turn's run settled, or
+   * `CANCEL_WAIT_MS` has. False when it had not emptied it then, or refused to.
    */
   async #lateWords(): Promise<boolean> {
     if (this.#unanswered.size > 0) {
       const answered = Promise.allSettled([...this.#unanswered]);
       await Promise.race([answered, this.#clock.sleep(LATE_WORDS_WAIT_MS)]);
     }
-    if (this.#stray === undefined) return true;
-    return Promise.race([
-      this.#stray.then(() => true),
-      this.#clock.sleep(CANCEL_WAIT_MS).then(() => false),
-    ]);
+    if (this.#clearing === undefined) return true;
+    return Promise.race([this.#clearing, this.#clock.sleep(CANCEL_WAIT_MS).then(() => false)]);
+  }
+
+  /**
+   * Empties pi's queue of words no run of this session's will take, as no prompt has gone out since
+   * they came: a later run would take them first. The next prompt waits for it.
+   */
+  #clearLeftWords() {
+    if (this.#notReady || this.#turn?.dispatched === true) return;
+    const cleared: Promise<boolean> = this.#rpc.request("clear_queue").then(
+      () => true,
+      () => false,
+    );
+    // Kept once refused, so the next prompt still knows.
+    const waited: Promise<boolean> = cleared.then((done) => {
+      if (done && this.#clearing === waited) this.#clearing = undefined;
+      return done;
+    });
+    this.#clearing = waited;
   }
 
   /**
@@ -475,8 +496,9 @@ export class PiSession implements AgentSession {
   }
 
   /**
-   * Sends the words into the running turn, once its run has started. Resolves once pi's queue says
-   * it took them, or the turn finished with them.
+   * Sends the words to pi's queue for the running turn, once its run has started: pi's own `steer`,
+   * which never begins a run. Resolves once pi's queue says its run took them. Words pi queued once
+   * the run had settled are taken out of its queue again, untaken.
    */
   async steerTurn(input: SteerInput): Promise<void> {
     const turn = this.#turn;
@@ -493,7 +515,14 @@ export class PiSession implements AgentSession {
         told = true;
         input.written?.();
       };
-      const steer: Steer = { queued: false, shown: false, written, resolve, reject };
+      const steer: Steer = {
+        queued: false,
+        shown: false,
+        written,
+        taken: input.taken,
+        resolve,
+        reject,
+      };
       turn.steers.push(steer);
       const drop = () => {
         const at = turn.steers.indexOf(steer);
@@ -501,33 +530,22 @@ export class PiSession implements AgentSession {
         turn.steers.splice(at, 1);
         return true;
       };
-      const fields = {
-        message,
-        ...(images.length > 0 ? { images } : {}),
-        streamingBehavior: "steer",
-      };
+      const fields = { message, ...(images.length > 0 ? { images } : {}) };
       // Taken as it is read: pi's queue can say it took the words in the same read.
       const answered = (answer: PiAnswer) => {
         if (!("data" in answer)) return;
         const { data } = answer;
         const disposition = isRecord(data) ? data.disposition : undefined;
         if (disposition === "queued") {
+          // The run had settled as they came: they wait in pi's queue for whatever runs next.
+          if (this.#turn !== turn) return this.#clearLeftWords();
           steer.queued = true;
           return written();
-        }
-        // The run had settled as they went: they began a run of their own, which is stopped,
-        // whether or not the turn's end came first. It is theirs alone: pi runs one run at a time
-        // and refuses a turn's prompt sent while one runs, so a next turn's sent meanwhile did not
-        // begin one.
-        if (disposition === "started") {
-          this.#strayRun();
-          if (drop()) reject(new UnansweredError(`${PI_NAME}'s run had ended when the words came`));
-          return;
         }
         // Something of pi's own took the words, and nothing reaches the model.
         if (drop()) resolve();
       };
-      const sent = this.#rpc.request<unknown>("prompt", fields, undefined, answered);
+      const sent = this.#rpc.request<unknown>("steer", fields, undefined, answered);
       const heard = sent.catch((error: unknown) => {
         if (!drop()) return;
         if (error instanceof PiEndedError)
@@ -537,18 +555,6 @@ export class PiSession implements AgentSession {
       this.#unanswered.add(heard);
       void heard.finally(() => this.#unanswered.delete(heard));
     });
-  }
-
-  /**
-   * A run nobody asked for, begun with words sent too late: aborted, and no prompt is sent until
-   * pi answers that abort, which it does once it has nothing running.
-   */
-  #strayRun() {
-    const idle = this.#abort();
-    const waited: Promise<void> = idle.finally(() => {
-      if (this.#stray === waited) this.#stray = undefined;
-    });
-    this.#stray = waited;
   }
 
   /**
@@ -678,6 +684,9 @@ export class PiSession implements AgentSession {
       const message = last.errorMessage ?? `${PI_NAME}'s model call failed`;
       return { failure: { kind: "other", message } };
     }
+    // pi went no further after a reply cut off at the model's output limit.
+    if (last?.stopReason === "length")
+      return { failure: { kind: "other", message: PI_OUTPUT_LIMIT_LINE } };
     return { outcome: "finished" };
   }
 
@@ -702,6 +711,7 @@ export class PiSession implements AgentSession {
       if (change >= 0) break;
       change += 1;
       turn.steers.splice(turn.steers.indexOf(steer), 1);
+      steer.taken?.();
       steer.resolve();
     }
   }
@@ -777,14 +787,14 @@ export class PiSession implements AgentSession {
     const closed = turn.events.finish();
     if (finished) for (const event of closed) this.#emit(event);
     for (const event of this.#open.settle(turn.id)) this.#emit(event);
-    // Words pi still holds are taken out, so no later run of its own gets them.
+    // Words pi still holds are taken out, so no later run takes them: its queue said which it took,
+    // and a run can settle with words it never took.
     const held = turn.steers.some((steer) => steer.queued);
-    if (held && !finished && !turn.stopping && !this.#notReady)
-      this.#rpc.request("clear_queue").catch(() => undefined);
+    if (held && !turn.stopping) this.#clearLeftWords();
     for (const steer of turn.steers.splice(0)) {
-      if (!steer.queued)
+      // Only pi's queue says what it took: words it never showed there may have been taken.
+      if (!steer.shown)
         steer.reject(new UnansweredError(`${PI_NAME} never said whether it took the words`));
-      else if (finished) steer.resolve();
       else steer.reject(new Error(`${PI_NAME}'s run ended before it took the words`));
     }
     this.#emit(

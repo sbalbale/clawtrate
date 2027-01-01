@@ -1191,6 +1191,15 @@ describe("a message scheduled in a bot team's chat", () => {
       expect(page.gone.closed).toBe(0);
     });
 
+  it("#7561: the reminder above Create points to this chat without repeating the team", async () => {
+    const page = await schedule();
+    expect(textOf(page.byId("routine-team-chat")[0]!)).toContain("Homes: Pip leads, with June.");
+    const summary = textOf(page.byId("routine-summary")[0]!);
+    expect(summary).toContain("The next answer will be in this team chat.");
+    expect(summary).not.toContain("Weekend plans");
+    expect(summary).not.toContain("June");
+  });
+
   it("#6499: the form names this chat, its team, who leads and who else is in it, and sends nothing until Create", async () => {
     const page = await schedule();
     expect(page.text()).toContain("In this chat: “Weekend plans”");
@@ -1777,6 +1786,28 @@ const teamsPage = async (
 };
 
 describe("Describe a team", () => {
+  it("#7982: examples can replace each other but never a description you edited", async () => {
+    const page = await teamsPage();
+    await page.open();
+    await page.press("Real estate");
+    expect(page.button("Release check")!.props.disabled).toBe(false);
+    await page.press("Release check");
+    expect(page.value(GOAL)).toMatch(/^Check what still needs testing/);
+    const mine = "Check the release and include the fixes from Tuesday.";
+    await page.type(GOAL, mine);
+    for (const example of ["Sales outreach", "Release check", "Real estate"])
+      expect(page.button(example)!.props.disabled).toBe(true);
+    await leaveAll();
+    const back = await teamsPage();
+    await back.open();
+    expect(back.value(GOAL)).toBe(mine);
+    expect(back.button("Real estate")!.props.disabled).toBe(true);
+    await back.type(GOAL, "");
+    expect(back.button("Real estate")!.props.disabled).toBe(false);
+    await back.press("Real estate");
+    expect(back.value(GOAL)).toMatch(/^Find listings/);
+  });
+
   for (const [way, take] of [ESCAPE, CLOSE, CANCEL]) {
     it(`#5912: ${way} on Describe a team asks before a description goes`, async () => {
       const page = await teamsPage();
