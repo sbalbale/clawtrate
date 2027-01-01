@@ -743,6 +743,9 @@ export class SlackRoom extends InstallationRoom {
     }
     if (result === "spent") return this.#usedUp("over", spot, link);
     if (what.kind === "stop") {
+      const line =
+        result === "refused" ? LINES.stopped() : result === "full" ? LINES.stopLost() : undefined;
+      if (line !== undefined) return this.turn(lane, () => this.#say(spot, line, link));
       if (result !== "away" && result !== "silent") return;
       // Nobody is there to end the working line, nor one still on its way to Slack.
       await this.turn(lane, async () => {
