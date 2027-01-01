@@ -35,7 +35,12 @@ import {
   type Computers,
 } from "../../src/host/other-computer.ts";
 import { startHostRuntime } from "../../src/host/runtime.ts";
-import { pairingId, savedViews, type SavedViews } from "../../src/host/saved-view.ts";
+import {
+  pairingId,
+  SAVED_VERSION,
+  savedViews,
+  type SavedViews,
+} from "../../src/host/saved-view.ts";
 import {
   passwordStoreFor,
   safeStorageBox,
@@ -1727,12 +1732,16 @@ function linuxProfile(storage: SafeStorageLike) {
   return { ...profile(), box: safeStorageBox(storage, "linux") };
 }
 
-/** Every file in the profile's folder, by its path there. */
+/** Every file in the profile's folder, by its path there, but the views folder's version mark: that
+ * holds the version number alone, which it checks here. */
 const filesOf = (kept: Profile) => {
   const dir = dirname(kept.computer);
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
+  const mark = join(kept.views, "version");
+  const files = readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name));
+  if (files.includes(mark)) expect(readFileSync(mark, "utf8")).toBe(String(SAVED_VERSION));
+  return files.filter((file) => file !== mark);
 };
 
 describe("#6985: a person's own launch on Linux", () => {
