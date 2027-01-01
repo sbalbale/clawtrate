@@ -40,6 +40,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { KeptMachine } from "../src/host/machines.ts";
 import type { KeptComputer } from "../src/host/other-computer.ts";
+import { SAVED_VERSION } from "../src/host/saved-view.ts";
 
 const DESKTOP = resolve(import.meta.dirname, "..");
 const PREFIX = "clawtrate-keyring-";
@@ -636,7 +637,10 @@ describe.runIf(ON && READY)(
           expect.arrayContaining(["machine", "other-computer"]),
         );
         expect(written.length).toBeGreaterThan(2);
-        for (const file of written)
+        // The views folder's version mark holds the version number alone; every record is sealed.
+        const mark = join(profile.userData, "machine-views", "version");
+        expect(readFileSync(mark, "utf8")).toBe(String(SAVED_VERSION));
+        for (const file of written.filter((file) => file !== mark))
           expect(readFileSync(file).subarray(0, 3).toString()).toBe("v11");
 
         // A new bus and a new run of the keyring, unlocked again over the same files: all of it opens.
