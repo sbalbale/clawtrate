@@ -14,7 +14,7 @@ import type {
   GoogleSignInAsk,
 } from "@clawtrate/core";
 import { SERVICE_NAMES } from "./service-words.ts";
-import { ABILITY_ORDER, ABILITY_WORDS, allowedFor, hasAccess } from "./words.ts";
+import { ABILITY_ORDER, ABILITY_WORDS, allowedFor, hasAccess, sendOf } from "./words.ts";
 
 /** The page where a Google account lists the apps that have access to it. */
 export const GOOGLE_CONNECTIONS = "https://myaccount.google.com/connections";
@@ -103,6 +103,19 @@ export const GROUP_OF: Record<GoogleAbility, GoogleGroup> = {
   draft: "mail",
   "calendar-read": "calendar",
 };
+
+/** A build can offer just one group. With neither, the whole account has its own notice. */
+export const unavailableHere = (offer: GoogleOffer | undefined, group: GoogleGroup) =>
+  offer && offer.groups.length > 0 && !offer.groups.includes(group)
+    ? `${GROUP_NAME[group]} is unavailable here.`
+    : null;
+
+/** The groups the bot holds, even where a change of build has made one unavailable. */
+export function grantedGroups(account: GoogleAccount, botId: string): GoogleGroup[] {
+  const groups = allowedFor(account, botId).map((ability) => GROUP_OF[ability]);
+  if (sendOf(account, botId) === "ask") groups.push("mail");
+  return groups;
+}
 
 /** The groups an account's sign-in holds something of, also while it isn't connected. */
 export const heldGroups = (account: GoogleAccount): GoogleGroup[] =>
@@ -271,7 +284,11 @@ export function signInEnded(
     case "account-mismatch":
       // A new account's address is another row's: signing in the same way can't change that.
       if (ask.kind === "connect")
-        return { text: "This account is already in your list.", again: false, listed: true };
+        return {
+          text: "This address is already in your list. The new account wasn't connected.",
+          again: false,
+          listed: true,
+        };
       return { text: "That isn't the account you chose. Try again.", again: true };
     case "identity-unavailable":
       return { text: "Couldn't confirm this Google account. Try again.", again: true };

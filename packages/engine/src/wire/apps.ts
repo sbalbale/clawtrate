@@ -122,14 +122,14 @@ export interface AppRecord {
 /** One change of `app.write`. Its writer makes the ids, so a write sent again lands once. */
 export type AppOp =
   | { op: "add"; id: string; collection: string; values: AppValues }
-  /** `was`: the values the writer saw in the fields it sets. */
-  | { op: "update"; id: string; set: AppValues; was: AppValues }
-  | { op: "remove"; id: string; revision: number };
+  /** Older pages omit `collection`. `was` holds the values the writer saw in the fields it sets. */
+  | { op: "update"; id: string; collection?: string; set: AppValues; was: AppValues }
+  | { op: "remove"; id: string; revision: number; collection?: string };
 
 /** An app as the shell carries it to a client that follows it with `apps`. */
 export interface AppSummary {
   id: string;
-  /** The bot that made it, or that the page it was saved from is of. */
+  /** The bot that made it or its page. Empty while the bot is gone. */
   botId: string;
   name: string;
   icon: AppIcon;
@@ -214,13 +214,14 @@ export interface AppChange {
   at: number;
   by: AppActor;
   op: AppOp["op"];
+  restored?: true;
   recordId: string;
   collection: string;
   /** The record in a few words, as it was then. */
   title: string;
   /** The other leading values, or each changed field with its previous value. */
   fields: { label: string; type: AppFieldType; value: AppValue; before?: AppValue }[];
-  /** Nothing changed the record since and there is room to restore it if removed. */
+  /** The latest change, if Undo would change the entry and there is room to restore a removal. */
   undoable: boolean;
 }
 
@@ -246,6 +247,7 @@ export interface AppExport extends AppRecordsPage {
 export interface RemovedApp extends AppSummary {
   removedAt: number;
   purgedAt: number;
+  page?: true;
   readOnly?: true;
   recordCount: number;
 }

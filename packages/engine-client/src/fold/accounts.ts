@@ -16,6 +16,7 @@ import {
   CHOICE_REQUIRED,
   offeredBy,
   SUBSCRIPTION_NAME_MAX_CHARS,
+  WHOLE_PLAN,
   type BotAgent,
   type MachineModels,
   type Shell,
@@ -35,6 +36,15 @@ export const defaultModelName = (agent: BotAgent): string => `${AGENT_NAMES[agen
 /** A subscription's account id: `<agent>:<subscription id>`, the shape every account id has. */
 export const accountIdOf = (subscription: Pick<ShellSubscription, "agent" | "id">): string =>
   `${subscription.agent}:${subscription.id}`;
+
+/** When the last of the plan's own full limits resets; undefined with none full, or no time given. */
+function fullUntil({ limits }: ShellSubscription): number | undefined {
+  const resets = (limits?.windows ?? [])
+    .filter(({ id, usedPercent = 0 }) => WHOLE_PLAN.includes(id) && usedPercent >= 100)
+    .map(({ resetsAt = "" }) => Date.parse(resetsAt))
+    .filter(Number.isFinite);
+  return resets.length === 0 ? undefined : Math.max(...resets);
+}
 
 /** A default subscription's title: the plan it is signed in to, as the agent's program names it. */
 const PLAN_TITLES: Readonly<Record<BotAgent, (max: boolean) => string>> = {
@@ -60,7 +70,7 @@ function statusOf(
   agentHeld: GatewayAccount | undefined,
 ) {
   const found = shell.agents?.find((each) => each.agent === agent);
-  if (found === undefined || found.state === "ready") return "ok";
+  if (found === undefined || found.state === "ready" || found.state === "needs-plan") return "ok";
   if (found.state === "looking") return (held ?? agentHeld)?.status ?? null;
   if (found.state === "unchecked") return "unchecked";
   // There, and nothing says whether it is signed in: neither signed out nor missing.
@@ -96,8 +106,11 @@ function accountOf(
   const own = held.accounts.find((each) => each.id === id);
   const found = shell.agents?.find((each) => each.agent === agent);
   // A look under way says nothing of its version: what was known stays.
-  const { programNeeds: needs, programUntried: untried } =
-    (found?.state === "looking" ? own : found) ?? {};
+  const {
+    programNeeds: needs,
+    programUntried: untried,
+    launcherRefused: refused,
+  } = (found?.state === "looking" ? own : found) ?? {};
   // The plan is reported only while ready: a look under way keeps the title it had.
   const max =
     found?.state === "looking" ? own?.title === PLAN_TITLES[agent](true) : found?.plan === "max";
@@ -115,6 +128,7 @@ function accountOf(
     own,
     held.accounts.find((each) => each.provider === agent),
   );
+  const full = fullUntil(subscription);
   return {
     id,
     provider: agent,
@@ -142,6 +156,7 @@ function accountOf(
         ? `Through ${AGENT_NAMES[agent]}${onComputer(computer)}`
         : `Through ${AGENT_NAMES[agent]}.`,
     ...(plan === undefined ? {} : { plan }),
+    ...(subscription.namesNoPaidPlan && { namesNoPaidPlan: true as const }),
     ...(subscription.isDefault ? {} : { nameMax: SUBSCRIPTION_NAME_MAX_CHARS }),
     ...(subscription.startsHere ? { startsHere: true as const } : {}),
     ...(subscription.homeChanged ? { homeChanged: true as const } : {}),
@@ -150,6 +165,7 @@ function accountOf(
     ...(needs === undefined ? {} : { programNeeds: needs }),
     ...(found?.asksNotYet === true && { asksNotYet: true as const }),
     ...(untried === undefined ? {} : { programUntried: untried }),
+    ...(refused === true && { launcherRefused: true as const }),
     ...(subscription.out
       ? {
           out: {
@@ -158,6 +174,7 @@ function accountOf(
           },
         }
       : {}),
+    ...(full === undefined ? {} : { fullUntil: full }),
     ...(!subscription.isDefault && subscription.state !== undefined
       ? {
           ownSignIn: subscription.state,
@@ -197,6 +214,7 @@ const catalogOf = (agent: BotAgent, model: ShellModel): CatalogModel => ({
   levels: model.efforts,
   defaultLevel: model.defaultEffort,
   supportsFast: model.fast,
+  ...(model.price === undefined ? {} : { price: model.price }),
   ...(model.note === undefined ? {} : { note: model.note }),
   ...(model.noGoogle === true && { noGoogle: true as const }),
 });

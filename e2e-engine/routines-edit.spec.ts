@@ -247,6 +247,27 @@ test("F-189 F-354: a routine made in the form is on the engine as written, and w
   expect(made!.nextRunAt!).toBeGreaterThanOrEqual(before + 300_000);
 });
 
+test("#6567: the schedule is visible on opening and stays visible when switching bots", async ({
+  page,
+}) => {
+  const names = ["Thistle", "Sunflower", "Snapdragon"];
+  for (const name of names) await seedBot(url(), name);
+  await openRoutines(page);
+  await view(page).getByTestId("new-routine").click();
+  const form = editor(page);
+  const expectSchedule = async () => {
+    await expect(form.getByLabel("Time zone")).toBeVisible();
+    await expect(form.getByLabel("Repeats")).toBeVisible();
+  };
+  await expectSchedule();
+  for (const name of [...names, ...names]) {
+    await pickFrom(form.getByLabel("Bot"), name);
+    await expectSchedule();
+  }
+  await pickFrom(form.getByLabel("Repeats"), "Every few hours or minutes");
+  await expect(form.getByLabel("Every", { exact: true })).toBeVisible();
+});
+
 test("F-196: a new routine for a bot whose routines run on London time is saved and reopens in London", async ({
   page,
 }) => {
@@ -307,7 +328,7 @@ test("F-189: a create whose answer never came is checked, and saving again never
   await save(page).click();
   const unknown = editor(page).getByTestId("editor-unknown");
   await unknown.getByRole("button", { name: "Check now" }).click();
-  await expect(unknown).toContainText("if the first save arrives too, there will be two");
+  await expect(unknown).toContainText("Saving again won’t make a second routine");
   expect(await named(botId, name)).toEqual([]);
   // The first create arrives after all, and another viewer changes it.
   late.land();
@@ -316,11 +337,9 @@ test("F-189: a create whose answer never came is checked, and saving again never
   await change(first!, { text: "Please wait" });
   await unknown.getByRole("button", { name: "Save again" }).click();
   await expect(editor(page)).toHaveCount(0);
-  // The other viewer's change stands; saving again made a routine of its own.
+  // The same create reached the engine twice. The other viewer's change stands.
   expect((await readBack(first!.id))?.text).toBe("Please wait");
-  const both = await named(botId, name);
-  expect(both).toHaveLength(2);
-  expect(both.map((each) => each.text).sort()).toEqual(["Please wait", "Say hello"]);
+  expect(await named(botId, name)).toHaveLength(1);
 });
 
 test("F-195: a schedule that never runs is refused before it is sent, and keeps what was typed", async ({
@@ -790,7 +809,7 @@ for (const skip of [true, false]) {
     }
     const source = skip ? row(other, made.name) : view(other).getByTestId("run-list");
     await source.getByRole("button", { name: "Open chat" }).click();
-    await other.getByTestId("question-card").getByRole("radio", { name: "North bed" }).click();
+    await other.getByTestId("question-card").getByRole("button", { name: "North bed" }).click();
     await expect.poll(async () => (await runsOf(made.id)).runs.at(-1)?.turn).toBe("done");
     await expect(rows.last()).toContainText("Done");
     await expect(view(page).getByRole("button", { name: "Open chat" })).toHaveCount(0);
@@ -814,7 +833,7 @@ test("F-759 F-760: a routine made from a template, its schedule changed, run now
   await pickFrom(editor(page).getByLabel("Repeats"), "Choose days");
   await editor(page).getByRole("button", { name: "Monday" }).click();
   await expect(editor(page).getByTestId("preview")).toHaveText(
-    /^Next run · (Mon|Wed) \w{3} \d{1,2} at 5:00 PM/u,
+    /^Next run · (Mon|Wed) \w{3} \d{1,2} at 5:00\u202fPM/u,
   );
   await save(page).click();
   await expect(view(page).getByRole("heading", { name })).toBeVisible();
@@ -834,6 +853,29 @@ test("F-759 F-760: a routine made from a template, its schedule changed, run now
   await expect(ran).toContainText("Lupin · Started by hand · Hello from the scripted bot.");
   await ran.click();
   await expect(view(page).getByTestId("run-view")).toContainText("Hello from the scripted bot.");
+});
+
+test("#6762: Morning brief is made and run with nothing connected, and asks for no calendar", async ({
+  page,
+}) => {
+  const botId = await seedBot(url(), "Aniseed");
+  await openRoutines(page);
+  await view(page).getByRole("button", { name: "Use the Morning brief template" }).click();
+  await pickFrom(editor(page).getByLabel("Bot"), "Aniseed");
+  await expect(editor(page).getByTestId("routine-calendar")).toHaveCount(0);
+  await expect(editor(page).getByLabel("Instructions")).not.toHaveValue(/calendar/);
+  const name = "Aniseed morning brief";
+  await editor(page).getByLabel("Name").fill(name);
+  await save(page).click();
+  await expect(view(page).getByRole("heading", { name })).toBeVisible();
+  const [made] = await named(botId, name);
+  expect(made?.schedule).toMatchObject({ kind: "cron", expr: "0 8 * * 1-5" });
+  await view(page).getByRole("button", { name: "Back to routines" }).click();
+  await row(page, name)
+    .getByRole("button", { name: `More for ${name}` })
+    .click();
+  await page.getByRole("menuitem", { name: /^Run now/ }).click();
+  await expect.poll(async () => (await runsOf(made!.id)).runs.at(-1)?.turn).toBe("done");
 });
 
 test("F-352: Delete removes it from the engine, and an unanswered delete checks both a routine still there and one already gone", async ({
@@ -956,13 +998,19 @@ test("F-192: a routine's menu edits, runs, copies and deletes it; its switch pau
   page,
 }) => {
   const botId = await seedBot(url(), "Hyssop");
-  const made = await seedRoutine(url(), { botId, name: "Hyssop menu", schedule: HOURLY });
+  const made = await seedRoutine(url(), {
+    botId,
+    name: "Hyssop menu",
+    text: "Ask me a question",
+    schedule: HOURLY,
+  });
   await openRoutines(page);
   const main = row(page, made.name).locator(".r-row-main");
   await main.click({ button: "right" });
   await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText([
     "Edit routine",
     /^Run now/,
+    /^Skip next run/,
     "Duplicate",
     "Delete routine",
   ]);
@@ -975,6 +1023,8 @@ test("F-192: a routine's menu edits, runs, copies and deletes it; its switch pau
   await page.getByRole("menuitem", { name: /^Run once now/ }).click();
   await expect.poll(async () => (await runsOf(made.id)).runs.length).toBe(1);
   expect((await readBack(made.id))?.enabled).toBe(false);
+  // The first run changes the row and closes a menu opened on its old version.
+  await expect(row(page, made.name)).toContainText("Waiting for you");
   await main.focus();
   await page.keyboard.press("Shift+F10");
   await page.getByRole("menuitem", { name: "Edit routine" }).click();

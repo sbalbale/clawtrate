@@ -6,6 +6,10 @@
 
 import type { BotAgent } from "../wire/frames.ts";
 
+/** Shared with the approval that opens this bot's Rules when the list is full. */
+export const allowedFull = (name: string) =>
+  `${name}'s list of what it does without asking is full.`;
+
 export interface OwnTool {
   readonly tools: readonly string[];
   readonly title: string;
@@ -172,9 +176,9 @@ export const notYetThere = (
 export const notYetLine = (cant: true | "limited", program: string, name?: string): string =>
   (cant === "limited" ? fullNotAllowedLine : asksNotYetLine)(program, name);
 
-/** Whom someone asks who can't change the bot `name` themselves, and for what. */
+/** The choices a Manager or the owner has when the reader can't change this bot. */
 const othersChoose = (name: string, limited: boolean): string =>
-  `Ask a Manager or the owner to choose another agent for ${name}${limited ? "" : `, or to give ${name} full access`}.`;
+  `A Manager or the owner can choose another agent for ${name}${limited ? "" : ` or give ${name} full access`}.`;
 
 /** Either line, whole, with the bot's name in it. */
 const NOT_YET =
@@ -251,12 +255,18 @@ export function botMovedLine(
 }
 
 /**
+ * Whether a bot on `agent` that asks before changes asks before every command, also one that changes
+ * nothing. OpenCode does, and nothing can be allowed for good there.
+ */
+export const asksEveryCommand = (agent: string | undefined): boolean => agent === "opencode";
+
+/**
  * Which commands a bot that asks before changes asks about, by its agent, after "asks before it
- * changes …, or": in its first chat and beside its switch. OpenCode asks before every command, and
- * nothing can be allowed for good there. `isNew`: the bot isn't made yet, so nothing was allowed.
+ * changes …, or": in its first chat, beside its switch and where it is made a team's lead. `isNew`:
+ * the bot isn't made yet, so nothing was allowed.
  */
 export const asksAboutCommands = (agent: string, isNew = false): string => {
-  if (agent === "opencode") return "runs a command";
+  if (asksEveryCommand(agent)) return "runs a command";
   return `runs a command that changes something${isNew ? "" : ", unless that was already allowed"}`;
 };
 

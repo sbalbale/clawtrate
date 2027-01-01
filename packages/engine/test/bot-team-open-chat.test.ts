@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { leadOnly } from "../src/bots/lead-only.ts";
 import { ASKED_IN_CHAT, BOT_TEAM_CHAT_GONE } from "../src/bots/team-chat.ts";
 import type { EngineRecord } from "../src/index.ts";
 import { COMPUTERS_WORDS, notOwnersLine } from "../src/tools/computers.ts";
@@ -116,6 +117,8 @@ function homes({ route = "open", people = true }: { route?: BotTeamRoute; people
     commit("turn.message", { turnId, messageId, text, whole: true });
     if (progress) commit("turn.progress", { turnId, messageIds: [messageId], progress });
   };
+  /** The run's message was given to its bot's program. */
+  const hand = ({ turnId }: At) => commit("turn.hand", { turnId, told: [], replies: [] });
   const ends = ({ turnId }: At, status = "finished", more: Given = {}) =>
     commit("turn.end", { turnId, status, ...more });
   const answers = (run: At, text: string) => {
@@ -161,7 +164,12 @@ function homes({ route = "open", people = true }: { route?: BotTeamRoute; people
   return {
     record: () => record,
     ...{ db, teamId, tried, commit, members, change, chat, plain, turns, messages, begin, says },
-    ...{ joins, writes, ends, answers, asks, hands, lineIn, given, read },
+    ...{ joins, writes, hand, ends, answers, asks, hands, lineIn, given, read },
+    pruneAfterDays(days: number) {
+      at += days * 86_400_000;
+      expect(record.prune(at)).toBeGreaterThan(0);
+      expect(db.prepare("SELECT 1 FROM events LIMIT 1").get()).toBeUndefined();
+    },
     reopen() {
       record.close();
       record = testRecord(path, { newId: randomUUID });
@@ -480,6 +488,136 @@ describe("#4322: whose words a bot asked from an open chat is given", () => {
     expect(rights(e, run)).toMatchObject({ signsIn: true, accounts: [true, false, false] });
   });
 
+  it("#6218: a message stopped before its bot had it is neither given to a bot asked there nor counted, and one its bot had is", () => {
+    for (const began of [false, true]) {
+      const e = homes();
+      const chat = e.chat();
+      e.answers(e.says(chat, "First"), "Yes");
+      const info = { taskId: chat, name: "rent.txt", type: "text/plain", size: 3 };
+      const put = e.commit("file.put", { ...info, hash: "a".repeat(64) }, SAM);
+      const files = [(put.events[0]!.payload.file as { id: string }).id];
+      e.commit("message.send", { taskId: chat, text: "Kept", files }, SAM);
+      const turnId = began ? e.begin("pip", chat).turnId : e.turns(chat).at(-1)!.id;
+      if (began) e.commit("turn.requeue", { turnId });
+      e.commit("turn.stop", { turnId });
+      expect(e.turns(chat).at(-1)).toMatchObject({ status: "stopped", handed: false });
+      expect(e.messages(chat).find(({ text }) => text === "Kept")).toMatchObject({
+        files: [{ name: "rent.txt" }],
+      });
+      const cut = e.says(chat, "Cut short");
+      e.hand(cut);
+      e.commit("turn.stop", { turnId: cut.turnId });
+      e.ends(cut, "stopped");
+      // Handed to another bot, it has no run in this chat.
+      e.hands(chat, "otto", "To Otto");
+      const said = ["First", "Yes", "Cut short", "To Otto"];
+      const handed = e.hands(chat, "june", "Go");
+      expect(e.lineIn(handed.taskId)!.chatGiven).toMatchObject({ messages: 4, left: 0 });
+      const note = e.given(handed);
+      expect(entries(note).map(([, text]) => text)).toEqual(said);
+      expect(note).not.toContain("rent.txt");
+      // Sam's words are among nothing June has.
+      expect(rights(e, handed)).toMatchObject({ signsIn: true, manage: true, others: false });
+      // Sent again, they are.
+      const lead = e.says(chat, "Kept", SAM);
+      e.hand(lead);
+      const asked = e.asks(lead, "otto");
+      expect(entries(e.given(asked)).map(([, text]) => text)).toEqual([...said, "Go", "Kept"]);
+      expect(rights(e, asked)).toMatchObject({ signsIn: false, others: true });
+    }
+  });
+
+  /** A run in the chat that begins on `from`'s message, and is stopped before its bot has that. */
+  const stopsBefore = (e: Homes, chat: string, from: From, asked: () => void = () => {}) => {
+    const { turnId } = e.says(chat, "Begun", from);
+    asked();
+    e.commit("turn.requeue", { turnId });
+    e.commit("turn.stop", { turnId });
+    expect(e.messages(chat).map(({ text }) => text)).toContain("Begun");
+  };
+
+  it("#6218: a message stopped before its bot had it goes to no bot that was asked in between, nor counts for it, also after a restart", () => {
+    for (const restarts of [false, true]) {
+      const e = homes();
+      const chat = e.chat();
+      e.answers(e.says(chat, "First"), "Yes");
+      let run!: At;
+      stopsBefore(e, chat, SAM, () => {
+        run = e.hands(chat, "june", "Go");
+        expect(e.lineIn(run.taskId)!.chatGiven).toMatchObject({ messages: 3 });
+      });
+      if (restarts) e.reopen();
+      expect(entries(e.given(run)).map(([, text]) => text)).toEqual(["First", "Yes"]);
+      expect(rights(e, run)).toMatchObject({ signsIn: true, manage: true, others: false });
+    }
+  });
+
+  it("#6218: what else its writer said there still counts, also when that is left out for its size", () => {
+    const e = homes();
+    const chat = e.chat();
+    e.answers(e.says(chat, "Near the park", SAM), "Yes");
+    const long = "x".repeat(HANDOFF_MESSAGE_CHARS);
+    for (let sent = 0; sent <= HANDOFF_MAX_CHARS; sent += long.length)
+      e.answers(e.says(chat, long), "Yes");
+    let run!: At;
+    stopsBefore(e, chat, SAM, () => (run = e.hands(chat, "june", "Go")));
+    const note = e.given(run);
+    expect(note).toContain("xxx");
+    expect(note).not.toContain("Near the park");
+    expect(note).not.toContain("Begun");
+    expect(rights(e, run)).toMatchObject({ signsIn: false, manage: false, others: true });
+  });
+
+  it("#6218: with nothing else said, the bot is given nothing and is held to who asked it alone", () => {
+    for (const from of [OWNER, SAM]) {
+      const e = homes();
+      const chat = e.chat();
+      let run!: At;
+      stopsBefore(e, chat, KIT, () => (run = e.hands(chat, "june", "Go", from)));
+      expect(e.given(run)).toBeUndefined();
+      const direct = e.says(e.plain("june"), "Go", from, "june");
+      expect(rights(e, run)).toEqual(rights(e, direct));
+    }
+  });
+
+  it("#6218: a Member's message stopped before its bot had it keeps the chat from no bot that makes changes without asking", () => {
+    const e = homes();
+    e.db.exec("UPDATE bots SET permissions = 'full' WHERE id = 'june'");
+    const chat = e.chat();
+    e.answers(e.says(chat, "First"), "Yes");
+    // Asked before the Member wrote, and after.
+    const before = e.hands(chat, "june", "Go");
+    stopsBefore(e, chat, SAM);
+    const after = e.hands(chat, "june", "And now?");
+    for (const run of [before, after]) {
+      const note = e.given(run, false);
+      expect(note).toContain("First");
+      expect(note).not.toContain("sam");
+    }
+    expect(e.messages(chat).filter(({ role }) => role === "system")).toEqual([]);
+    e.answers(e.says(chat, "Budget is 900", SAM), "Yes");
+    expect(e.given(e.hands(chat, "june", "And now?"), false)).toBeUndefined();
+    expect(e.messages(chat).at(-1)!.text).toBe(
+      "June wasn't given what was said here: June makes changes without asking, and sam wrote here.",
+    );
+  });
+
+  it("#6218: a bot's answer stays among what was said, also when the lead's run on it was stopped before it read it", () => {
+    const e = homes();
+    const chat = e.chat();
+    const lead = e.says(chat, "Find a flat");
+    const june = e.asks(lead, "june");
+    e.begin("june", june.taskId);
+    e.answers(june, "Two flats.");
+    e.answers(lead, "June is on it.");
+    const back = e.begin("pip", chat);
+    e.commit("turn.requeue", { turnId: back.turnId });
+    e.commit("turn.stop", { turnId: back.turnId });
+    expect(e.turns(chat).at(-1)).toMatchObject({ status: "stopped", handed: false });
+    const run = e.hands(chat, "otto", "Go");
+    expect(entries(e.given(run)).map(([, text]) => text)).toContain("Two flats.");
+  });
+
   it("#4322: on an engine with no team, a phone's words still never sign an agent in", () => {
     const phone: From = { allowed: "manage", owner: false };
     for (const from of [OWNER, phone]) {
@@ -573,6 +711,7 @@ describe("#4322: what a bot asked from an open chat is given", () => {
     e.commit("queued.cancel", { messageId: waits.receipt.made[0]! });
     e.ends(lead);
     const stopped = e.says(chat, "Another");
+    e.hand(stopped);
     e.writes(stopped, "Half an ans");
     e.ends(stopped, "stopped");
     const run = e.hands(chat, "june", "Go");
@@ -713,6 +852,31 @@ describe("#4322: what a bot asked from an open chat is given", () => {
     expect(entries(e.given(e.hands(chat, "otto", "And you?"))).map(([, text]) => text)).toEqual([
       ...["First", "Yes", "Any flats?", "Two flats.", "Second", "Right", "And houses?"],
     ]);
+  });
+
+  it("#7262: a chat a person links is read by the bot they write to there, and by no other bot of the team", () => {
+    const e = homes();
+    const linked = e.plain("kai");
+    const chat = e.chat();
+    const reaches = (botId: string, taskId: string) =>
+      e.record().view((state) => state.linkReach(botId, taskId, linked));
+    const send = { text: "Read it", links: [linked] };
+    e.commit("message.send", { taskId: chat, ...send }, OWNER);
+    const lead = e.begin("pip", chat);
+    expect(reaches("pip", chat)).toBe("open");
+    // A bot the lead asks is given the person's words, and not the right that came with them.
+    const asked = e.asks(lead, "june", "What does it say?");
+    e.given(asked);
+    expect(reaches("june", asked.taskId)).toBeUndefined();
+    expect(reaches("june", chat)).toBeUndefined();
+    e.ends(lead);
+    // With "@" the message is that bot's: the chat's own copy of it gives the lead nothing.
+    const other = e.chat();
+    e.commit("task.handTo", { taskId: other, botId: "otto", ...send }, OWNER);
+    const to = e.messages(other).findLast(({ handedTo }) => handedTo)!.handedTo!;
+    expect(reaches("otto", to.taskId)).toBe("open");
+    expect(reaches("pip", other)).toBeUndefined();
+    expect(reaches("otto", other)).toBeUndefined();
   });
 
   it("#4322: what a run that never began was to be given goes with the next request", () => {
@@ -925,6 +1089,238 @@ describe("#4322: what a bot asked from an open chat is given", () => {
     });
   });
 
+  it("#7957: checking a saved entry after Undo uses indexed lookups for the entry and its origins", () => {
+    const e = homes({ people: false });
+    const plan = e.db
+      .prepare(`EXPLAIN QUERY PLAN SELECT 1 WHERE ${leadOnly("?2")}`)
+      .all("chat", "entry");
+    const steps = plan.map((row) => String(row.detail)).join("\n");
+    expect(steps).not.toMatch(/SCAN (?:m|run|input|h|source|meta)\b/);
+    expect(steps).toContain("SEARCH meta");
+  });
+
+  it("#7957: pruning a month of events keeps a never-removed chat available to its helpers", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    e.answers(e.says(chat, "Shared first"), "First answer");
+    e.pruneAfterDays(30);
+    e.reopen();
+    const june = e.hands(chat, "june", "Read");
+    expect(entries(e.given(june)).map(([, text]) => text)).toEqual([
+      "Shared first",
+      "First answer",
+    ]);
+  });
+
+  it("#7957: pruning after two days and again at thirty keeps two gaps apart in each chat", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    const other = e.chat();
+    const team = { teamId: e.teamId };
+    e.answers(e.says(chat, "Shared first"), "First answer");
+    e.answers(e.says(other, "Other"), "Other answer");
+    e.commit("botTeam.remove", team);
+    e.answers(e.says(other, "Alone"), "Other private answer");
+    const lead = e.says(chat, "Solo question");
+    e.commit("botTeam.restore", team);
+    e.answers(lead, "After Undo");
+    e.pruneAfterDays(2);
+    e.reopen();
+    expect(entries(e.given(e.hands(other, "june", "Read"))).map(([, text]) => text)).toEqual([
+      "Other",
+      "Other answer",
+    ]);
+    e.answers(e.says(chat, "Between"), "Shared between");
+    e.commit("botTeam.remove", team);
+    e.answers(e.says(chat, "Second private"), "Second private answer");
+    e.commit("botTeam.restore", team);
+    e.answers(e.says(chat, "Shared again"), "Last answer");
+    e.pruneAfterDays(28);
+    e.reopen();
+    const june = e.hands(chat, "june", "Read");
+    expect(entries(e.given(june)).map(([, text]) => text)).toEqual([
+      "Shared first",
+      "First answer",
+      "Between",
+      "Shared between",
+      "Shared again",
+      "Last answer",
+    ]);
+  });
+
+  it("#7957: a restored chat loses its saved private message ids when it is deleted", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    e.commit("botTeam.remove", { teamId: e.teamId });
+    e.answers(e.says(chat, "Solo"), "Private");
+    e.commit("botTeam.restore", { teamId: e.teamId });
+    const id = e.messages(chat).at(-1)!.id;
+    const hidden = () => e.record().view((state) => state.leadOnlyInChat(chat, id));
+    expect(hidden()).toBe(true);
+    e.commit("task.delete", { taskId: chat });
+    expect(hidden()).toBe(false);
+  });
+
+  it("#7957: a helper asked while the team is removed gets its request alone", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    e.answers(e.says(chat, "Shared first"), "First answer");
+    e.commit("botTeam.remove", { teamId: e.teamId });
+    const lead = e.says(chat, "Private");
+    const helper = e.asks(lead, "june", "Check");
+    expect(e.given(helper)).toBeUndefined();
+    expect(e.messages(helper.taskId).map(({ text }) => text)).toEqual(["Check"]);
+    const direct = e.hands(chat, "otto", "Read");
+    expect(e.given(direct)).toBeUndefined();
+    expect(e.messages(direct.taskId).map(({ text }) => text)).toEqual(["Read"]);
+  });
+
+  it("#7957: a private request keeps the reply it starts on the lead after Undo private too", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    const team = { teamId: e.teamId };
+    const lead = e.says(chat, "Shared question");
+    e.commit("botTeam.remove", team);
+    const helper = e.asks(lead, "otto", "Check");
+    e.begin("otto", helper.taskId);
+    e.answers(lead, "Solo");
+    e.commit("botTeam.restore", team);
+    e.answers(helper, "Solo returned");
+    e.answers(e.begin("pip", chat), "Solo follow-up");
+    e.answers(e.says(chat, "Later"), "Shared answer");
+    e.pruneAfterDays(2);
+    e.reopen();
+    const note = e.given(e.hands(chat, "june", "Read"));
+    expect(entries(note).map(([, text]) => text)).toEqual([
+      "Shared question",
+      "Later",
+      "Shared answer",
+    ]);
+  });
+
+  it("#7957: a comment on a quote after Undo is shared without the private passage", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    e.commit("botTeam.remove", { teamId: e.teamId });
+    e.answers(e.says(chat, "Solo"), "Private answer");
+    const messageId = e.messages(chat).at(-1)!.id;
+    e.commit("botTeam.restore", { teamId: e.teamId });
+    e.commit("message.send", {
+      taskId: chat,
+      text: "",
+      quotes: [{ messageId, at: 0, text: "Private answer", comment: "New comment", cut: false }],
+    });
+    e.answers(e.begin("pip", chat), "Heard");
+    const note = e.given(e.hands(chat, "june", "Read"));
+    expect(entries(note).map(([, text]) => text)).toEqual(["New comment", "Heard"]);
+  });
+
+  it("#7957: a streamed answer begun during removal stays private when it finishes after Undo", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    const { turnId } = e.says(chat, "Shared question");
+    e.commit("botTeam.remove", { teamId: e.teamId });
+    const messageId = randomUUID();
+    e.commit("turn.message", { turnId, messageId, text: "Solo", whole: false });
+    e.commit("botTeam.restore", { teamId: e.teamId });
+    e.commit("turn.message", { turnId, messageId, text: "Solo complete", whole: true });
+    e.commit("turn.end", { turnId, status: "finished" });
+    e.pruneAfterDays(2);
+    const note = e.given(e.hands(chat, "june", "Read"));
+    expect(entries(note).map(([, text]) => text)).toEqual(["Shared question"]);
+  });
+
+  it("#7957: Undo keeps what was said without the team out of helpers’ chat history after restart", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    const team = { teamId: e.teamId };
+    e.answers(e.says(chat, "Shared first"), "First answer");
+    e.commit("botTeam.remove", team);
+    const alone = e.says(chat, "Solo question");
+    const helper = e.asks(alone, "otto", "Check", true);
+    e.begin("otto", helper.taskId);
+    e.answers(helper, "Solo result");
+    e.commit("handoff.replied", { taskId: helper.taskId });
+    e.commit("file.send", {
+      taskId: chat,
+      name: "solo.txt",
+      type: "text/plain",
+      size: 1,
+      hash: "a".repeat(64),
+    });
+    e.answers(alone, "Solo answer");
+    e.reopen();
+    e.commit("botTeam.restore", team);
+    e.answers(e.says(chat, "Shared again"), "Last answer");
+    e.pruneAfterDays(2);
+    e.reopen();
+    const june = e.hands(chat, "june", "Look");
+    const expected = ["Shared first", "First answer", "Shared again", "Last answer"];
+    expect(entries(e.given(june)).map(([, text]) => text)).toEqual(expected);
+    expect(e.messages(chat).map(({ text }) => text)).toContain("Solo answer");
+    expect(e.lineIn(june.taskId)?.chatGiven?.messages).toBe(4);
+  });
+
+  it("#7957: a helper gets no quote or late answer from a message sent while the team was gone", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    const team = { teamId: e.teamId };
+    e.commit("botTeam.remove", team);
+    const run = e.says(chat, "Solo question");
+    e.commit("botTeam.restore", team);
+    e.answers(run, "Solo answer");
+    const messageId = e.messages(chat).at(-1)!.id;
+    e.commit("message.send", {
+      taskId: chat,
+      text: "Shared again",
+      quotes: [{ messageId, at: 0, text: "Solo answer", comment: "", cut: false }],
+    });
+    const lead = e.begin("pip", chat);
+    const june = e.asks(lead, "june");
+    const note = e.given(june);
+    expect(note).toContain("Shared again");
+    expect(note).not.toContain("Solo");
+  });
+
+  it("#7957: Undo checks old saved excerpts too, even when every event has the same time", () => {
+    const e = homes({ people: false });
+    const chat = e.chat();
+    const team = { teamId: e.teamId };
+    e.answers(e.says(chat, "Public"), "Shared answer");
+    e.commit("botTeam.remove", team);
+    e.answers(e.says(chat, "Solo"), "Solo answer");
+    const hidden = e.messages(chat).at(-1)!;
+    e.commit("botTeam.restore", team);
+    const helper = e.hands(chat, "june", "Read");
+    // An older engine already listed this answer in the note kept for the helper.
+    e.db
+      .prepare(
+        "UPDATE messages SET line_json = json_insert(line_json, '$.read[#]', json(?)) WHERE id = ?",
+      )
+      .run(JSON.stringify({ id: hidden.id, at: hidden.createdAt }), e.lineIn(helper.taskId)!.id);
+    // Backfill at first open, even with an unmoving clock. Then lose the events and the
+    // chat's team mapping when a second removal expires and another team is removed.
+    e.db.exec(`DELETE FROM meta WHERE key GLOB 'team-lead-only*';
+      UPDATE events SET occurred_at = 1`);
+    e.reopen();
+    e.commit("botTeam.remove", team);
+    e.pruneAfterDays(2);
+    const other = e.commit("botTeam.create", {
+      name: "Other",
+      leadBotId: "pip",
+      route: "open",
+      members: e.members("pip", "june"),
+    });
+    e.commit("botTeam.remove", { teamId: other.receipt.made[0] });
+    expect(
+      e.db.prepare("SELECT 1 FROM bot_team_chats WHERE task_id = ?").get(chat),
+    ).toBeUndefined();
+    e.reopen();
+    const note = e.given(helper);
+    expect(note).toContain("Shared answer");
+    expect(note).not.toContain("Solo");
+  });
+
   it("#4322: a restart between the request and the run changes nothing of what is given or whose it is", () => {
     const e = homes();
     const chat = e.chat();
@@ -1004,6 +1400,40 @@ const states = (e: Homes, chat: string) =>
   askedOf(e, chat).asked.map(({ botId, state }) => [botId, state]);
 
 describe("#4322: botTeam.entries", () => {
+  it("#8069: a file alone stays in the helper's task unless a reply comes back to the lead", () => {
+    for (const waits of [true, false]) {
+      const e = homes();
+      const chat = e.chat();
+      const lead = e.says(chat, "Get the tables.");
+      for (const caption of ["", "\n", " \t\r\n\u00a0\ufeff", "Blue labels"]) {
+        const june = e.asks(lead, "june", "Send a table.", waits);
+        e.begin("june", june.taskId);
+        e.commit("file.send", {
+          taskId: june.taskId,
+          name: "labels.csv",
+          type: "text/csv",
+          size: 12,
+          hash: "a".repeat(64),
+          caption,
+        });
+        e.ends(june);
+        if (caption.trim() && waits) e.commit("handoff.replied", { taskId: june.taskId });
+        expect(e.messages(june.taskId).some(({ file }) => file?.name === "labels.csv")).toBe(true);
+        const entries = entriesOf(e, { taskId: chat }).entries;
+        const request = askedOf(e, chat).asked.find((ask) => ask.taskId === june.taskId);
+        if (!caption.trim()) {
+          expect(entries).toEqual([]);
+          expect(request?.state).toBe("no-reply");
+        } else {
+          expect(entries).toMatchObject([
+            { kind: "answer", taskId: june.taskId, text: caption, files: [{ name: "labels.csv" }] },
+          ]);
+          expect(request?.state).toBe("answered");
+        }
+      }
+    }
+  });
+
   it("#4322: what the bots answered in the chat, each whole, by a call that waited, one that didn't and a person's own", () => {
     for (const route of ["open", "lead"] as const) {
       const e = homes({ route });
@@ -1207,6 +1637,49 @@ describe("#4322: botTeam.asked", () => {
     expect(late.map(({ text }) => text)).toEqual(["Any flats?", "Two."]);
   });
 
+  it("#7113: a file alone finishes a direct request without an answer back or a turn for the lead", () => {
+    const e = homes();
+    const chat = e.chat();
+    const june = e.hands(chat, "june", "Send the table.");
+    e.begin("june", june.taskId);
+    e.commit("file.send", {
+      taskId: june.taskId,
+      name: "flats.csv",
+      type: "text/csv",
+      size: 12,
+      hash: "a".repeat(64),
+      caption: "The flats near the park.",
+    });
+    e.ends(june);
+    expect(e.messages(chat)[0]?.handedTo).toMatchObject({ taskId: june.taskId, end: "no-reply" });
+    expect(states(e, chat)).toEqual([["june", "no-reply"]]);
+    expect(entriesOf(e, { taskId: chat }).entries).toEqual([]);
+    expect(e.turns(chat)).toEqual([]);
+  });
+
+  it("#7894: Stop records the request and a helper that finishes anyway keeps its own result after reopening", () => {
+    const e = homes();
+    const chat = e.chat();
+    const lead = e.says(chat, "Go");
+    const june = e.asks(lead, "june");
+    e.begin("june", june.taskId);
+    e.commit("botTeam.stop", { taskId: chat });
+    const request = () => e.messages(chat).find((line) => line.chatStopped);
+    expect(request()?.text).toBe("Everyone at work in this chat was asked to stop.");
+    expect(askedOf(e, chat).asked[0]?.run).toMatchObject({
+      status: "running",
+      stopRequested: true,
+    });
+    e.ends(lead, "stopped");
+    e.answers(june, "Four houses.");
+    e.reopen();
+    expect(request()?.chatStopped?.runs).toContainEqual({ ...june, was: "working" });
+    expect(askedOf(e, chat).asked[0]).toMatchObject({
+      state: "answered",
+      run: { id: june.turnId, status: "finished" },
+    });
+  });
+
   it("#4322: a Stop leaves one line that says what it found of each bot of that round", () => {
     const e = homes();
     const chat = e.chat();
@@ -1291,5 +1764,210 @@ describe("#4322: botTeam.asked", () => {
     e.asks(e.says(chat, "Go"), "june");
     e.commit("botTeam.stop", { taskId: chat });
     expect(e.messages(chat).map(({ role }) => role)).toEqual(["person"]);
+  });
+});
+
+describe("#8693: Stop of a bot team's chat while a run waits again after its program ended", () => {
+  /**
+   * A chat where June, asked by the lead, and then the lead on the person's next message have begun,
+   * and each one's program ended before it was given anything. `behind` waits after the lead's.
+   */
+  const waiting = (route: BotTeamRoute = "open") => {
+    const e = homes({ route });
+    const chat = e.chat();
+    const first = e.says(chat, "Find a flat");
+    e.hand(first);
+    const june = e.asks(first, "june", "Read the listings");
+    e.begin("june", june.taskId);
+    e.commit("turn.requeue", { turnId: june.turnId, after: Date.UTC(2027, 0, 1) });
+    e.answers(first, "June is on it.");
+    const lead = e.says(chat, "Near the park");
+    e.commit("message.send", { taskId: chat, text: "And the rent?", queue: true });
+    const behind = { ...lead, turnId: e.turns(chat).at(-1)!.id };
+    const again = () =>
+      e.commit("turn.requeue", { turnId: lead.turnId, after: Date.UTC(2027, 0, 1) });
+    again();
+    /** The engine closed with every start taken, and started again. */
+    const restart = () => {
+      e.db.exec("UPDATE effects SET status = 'running' WHERE status = 'pending'");
+      e.reopen();
+    };
+    const stop = (from: From = OWNER) => e.commit("botTeam.stop", { taskId: chat }, from);
+    const words = (taskId: string) =>
+      e.messages(taskId).flatMap(({ role, text }) => (role === "person" ? [text] : []));
+    const lines = () =>
+      e.messages(chat).flatMap(({ role, text }) => (role === "system" ? [text] : []));
+    /** Both ended as stopped, with nothing given, and what they were asked is still there. */
+    const isStopped = () => {
+      const stopped = { status: "stopped", stopRequested: true, stopReason: null, handed: false };
+      const plain = { ...stopped, failureKind: null, failureMessage: null };
+      expect(e.turns(chat).slice(1)).toMatchObject([
+        { id: lead.turnId, ...plain },
+        { id: behind.turnId, status: "queued" },
+      ]);
+      expect(e.turns(june.taskId)).toMatchObject([{ id: june.turnId, ...plain }]);
+      expect(words(chat)).toEqual(["Find a flat", "Near the park", "And the rent?"]);
+      expect(words(june.taskId)).toEqual(["Read the listings"]);
+    };
+    return { e, chat, first, june, lead, behind, again, restart, stop, words, lines, isStopped };
+  };
+
+  it.each([
+    ["at once", []],
+    ["after a restart in between", ["restart"]],
+    ["after two restarts in between", ["restart", "restart"]],
+  ] as const)(
+    "#8693: ends the lead's run and the helper's as stopped, %s, keeps both requests, and neither goes again",
+    (_, before) => {
+      const t = waiting();
+      for (const step of before) t[step]();
+      t.stop();
+      t.isStopped();
+      const { e, chat, first, june } = t;
+      // Where June was asked: stopped, not taken back before it began.
+      expect(e.turns(chat)[0]?.handoffs).toEqual([
+        { taskId: june.taskId, botId: "june", stop: "stopped" },
+      ]);
+      expect(states(e, chat)).toEqual([["june", "stopped"]]);
+      // Nothing begins them again: not their own starts, not another restart.
+      t.restart();
+      for (const { turnId } of [t.lead, june]) e.commit("turn.begin", { turnId });
+      t.isStopped();
+      // June's end starts no run of the lead's, and the message behind goes as ever.
+      expect(e.begin("pip", chat).turnId).toBe(t.behind.turnId);
+      expect(e.turns(chat).map(({ id }) => id)).toEqual(
+        [first, t.lead, t.behind].map(({ turnId }) => turnId),
+      );
+    },
+  );
+
+  it("#8693: says once who stopped it, and what it found of each bot, whoever else presses Stop at that moment", () => {
+    for (const route of ["open", "lead"] as const) {
+      const t = waiting(route);
+      const seen = t.stop(KIT).events.length;
+      expect(seen).toBeGreaterThan(0);
+      expect(t.stop().events).toEqual([]);
+      t.isStopped();
+      const found = "Everyone at work in this chat was asked to stop.";
+      expect(t.lines()).toEqual(["kit stopped this.", ...(route === "open" ? [found] : [])]);
+      const { runs } = t.e.messages(t.chat).find(({ chatStopped }) => chatStopped)?.chatStopped ?? {
+        runs: undefined,
+      };
+      expect(runs).toEqual(
+        route === "open" ? [t.lead, t.june].map((run) => ({ ...run, was: "working" })) : undefined,
+      );
+    }
+  });
+
+  it("#8693: a second Stop finds nothing more once the program of a run that was stopping ended", () => {
+    const t = waiting();
+    t.e.commit("turn.begin", { turnId: t.lead.turnId });
+    t.stop(KIT);
+    t.again();
+    expect(t.stop().events).toEqual([]);
+    t.e.ends(t.lead, "stopped");
+    expect(t.stop().events).toEqual([]);
+    t.isStopped();
+    expect(t.lines()).toHaveLength(2);
+  });
+
+  it("#8693: the chat counts as at work while only such a run waits, until it is stopped", () => {
+    const t = waiting();
+    const atWork = () =>
+      t.e
+        .record()
+        .shell()
+        .tasks.find(({ id }) => id === t.chat)?.teamChat?.atWork;
+    t.e.commit("turn.stop", { turnId: t.june.turnId });
+    expect(atWork()).toBe(true);
+    t.stop();
+    // What the person has waiting is no work a Stop ends.
+    expect(atWork()).toBe(false);
+  });
+
+  it("#8693: a message the person sent that hasn't begun still waits and runs, also when a restart puts its start back", () => {
+    for (const restarts of [0, 1, 2]) {
+      const e = homes();
+      const chat = e.chat();
+      e.commit("message.send", { taskId: chat, text: "Find a flat" });
+      for (let i = 0; i < restarts; i += 1) {
+        e.db.exec("UPDATE effects SET status = 'running' WHERE status = 'pending'");
+        e.reopen();
+      }
+      expect(e.commit("botTeam.stop", { taskId: chat }).events).toEqual([]);
+      const { turnId } = e.begin("pip", chat);
+      expect(e.turns(chat)).toMatchObject([{ id: turnId, status: "running" }]);
+    }
+  });
+
+  it('#8693: a request that never began is still taken back, and one sent with "@" that had begun is told as stopped once', () => {
+    const e = homes();
+    const chat = e.chat();
+    const lead = e.says(chat, "Find a flat");
+    const never = e.asks(lead, "otto");
+    const asked = e.hands(chat, "june", "And the rent?");
+    e.begin("june", asked.taskId);
+    e.commit("turn.requeue", { turnId: asked.turnId });
+    const { events } = e.commit("botTeam.stop", { taskId: chat });
+    expect(e.turns(never.taskId)).toEqual([]);
+    expect(e.turns(asked.taskId)).toMatchObject([{ id: asked.turnId, status: "stopped" }]);
+    const ends = events.filter(
+      ({ kind, payload }) => kind === "handoff.target" && payload.taskId === asked.taskId,
+    );
+    expect(ends).toMatchObject([{ taskId: chat, payload: { targetEnd: "stopped" } }]);
+    expect(e.messages(chat).find(({ handedTo }) => handedTo)?.handedTo?.end).toBe("stopped");
+  });
+
+  it("#8693: a reply whose run waits again is kept for the lead's next run, and no line says who stopped it", () => {
+    const e = homes();
+    const chat = e.chat();
+    const lead = e.says(chat, "Find a flat");
+    const june = e.asks(lead, "june");
+    e.begin("june", june.taskId);
+    e.answers(june, "Two flats.");
+    e.answers(lead, "June is on it.");
+    e.commit("turn.requeue", { turnId: e.begin("pip", chat).turnId });
+    e.commit("botTeam.stop", { taskId: chat }, KIT);
+    expect(e.messages(chat).filter(({ role }) => role === "system")).toEqual([]);
+    const next = e.says(chat, "And?");
+    expect(e.turns(chat).map(({ id }) => id)).toEqual([lead.turnId, next.turnId]);
+    const late = e.record().view((state) => state.lateReplies(next.turnId));
+    expect(late.map(({ text }) => text)).toEqual(["Two flats."]);
+  });
+
+  it("#8693: Stop of the lead's run alone keeps the request of a helper whose run waits again", () => {
+    const e = homes();
+    const chat = e.chat();
+    const lead = e.says(chat, "Find a flat");
+    const [june, otto] = [e.asks(lead, "june", "Read these"), e.asks(lead, "otto", "Book it")];
+    e.begin("june", june.taskId);
+    e.commit("turn.requeue", { turnId: june.turnId });
+    e.commit("turn.stop", { turnId: lead.turnId });
+    expect(e.turns(june.taskId)).toMatchObject([
+      { id: june.turnId, status: "stopped", stopRequested: true, handed: false },
+    ]);
+    expect(e.messages(june.taskId)[0]).toMatchObject({ role: "person", text: "Read these" });
+    // One that never began is taken back, as before.
+    expect(e.turns(otto.taskId)).toEqual([]);
+    expect(e.turns(chat)[0]?.handoffs?.map(({ stop }) => stop)).toEqual(["stopped", "cancelled"]);
+  });
+
+  it("#8693: a helper's retry whose run waits again is taken off as any retry that waits, by either Stop", () => {
+    for (const kind of ["botTeam.stop", "turn.stop"]) {
+      const e = homes();
+      const chat = e.chat();
+      const lead = e.says(chat, "Find a flat");
+      const june = e.asks(lead, "june", "Read these");
+      e.begin("june", june.taskId);
+      e.ends(june, "failed", LIMIT);
+      e.commit("turn.retry.schedule", { turnId: june.turnId });
+      e.commit("turn.retry", { turnId: june.turnId });
+      e.commit("turn.requeue", { turnId: e.begin("june", june.taskId).turnId });
+      e.commit(kind, { taskId: chat, turnId: lead.turnId });
+      expect(e.turns(june.taskId)).toMatchObject([
+        { id: june.turnId, status: "failed", retry: { state: "cancelled", why: "stop" } },
+      ]);
+      expect(e.messages(june.taskId)[0]).toMatchObject({ role: "person", text: "Read these" });
+    }
   });
 });
