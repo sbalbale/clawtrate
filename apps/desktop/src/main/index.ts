@@ -138,6 +138,7 @@ import { givesSwitch, LinkInbox, linkArgument, receiveLink } from "./links.ts";
 import { fromFramedPage } from "./framed.ts";
 import { ServicePages } from "./service-pages.ts";
 import { loadNotices } from "./notices.ts";
+import { loadImportantFree, updateRoom } from "./update-room.ts";
 import {
   electronNotifier,
   followEngine,
@@ -1829,6 +1830,10 @@ async function startInterface(): Promise<void> {
   const asksPassword = () => asksForPassword(join(process.resourcesPath, "..", ".."));
   const misplaced = place === "finder" ? "mac-translocated-finder" : "mac-translocated";
   let onFeedRead: (() => void) | undefined;
+  const important =
+    process.platform === "darwin" && app.isPackaged
+      ? loadImportantFree(process.resourcesPath)
+      : null;
   const updates = await startDesktopUpdates({
     version: app.getVersion(),
     packaged: app.isPackaged,
@@ -1849,7 +1854,11 @@ async function startInterface(): Promise<void> {
       // answers taken just before they were held.
       if (on && thisMac && engine && (startsOnly || holdsAnswers)) return caughtUp([engine.local]);
     },
-    ...(process.platform === "darwin" && { asksPassword }),
+    ...(process.platform === "darwin" && {
+      asksPassword,
+      room: (record: number) =>
+        updateRoom({ record, running: engineProcess?.schema?.(), home: ownHome, important }),
+    }),
     ...(process.platform === "win32" && { hasRoom: windowsHasRoom }),
     ...(place && { misplaced }),
     changed(snapshot) {
