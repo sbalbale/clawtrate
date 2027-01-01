@@ -14,6 +14,29 @@ const reply = (transcript: Transcript | undefined, text: string) =>
   ) ?? [];
 
 describe("chat on the engine", () => {
+  it("#8104: Codex Skip after Stop dismisses the question without sending a new message", async () => {
+    const command = vi.fn();
+    const options = [
+      { id: "1", label: "decline" },
+      { id: "decline", label: "Skip" },
+    ];
+    const request = { id: "q", turnId: "old", kind: "question", status: "open", options };
+    const turns = [{ id: "old", status: "stopped", stopRequested: true }];
+    const viewer = {
+      client: { command, record: () => ({ requests: [request], turns }) },
+      mine: (key: string) => key,
+    } as unknown as Viewer;
+    const press = { type: "answerQuestion", key: "task", questionId: "old:q" } as const;
+    const ids = { turnId: "old", requestId: "q" };
+    for (const choice of [{ option: 1 }, { option: 0 }, "Skip"])
+      await TASK_COMMANDS.answerQuestion({ ...press, answers: { answer: [choice] } }, viewer);
+    expect(command.mock.calls).toEqual([
+      ["request.skip", ids],
+      ["request.answer", { ...ids, answer: { optionId: "1" } }],
+      ["request.answer", { ...ids, answer: { text: "Skip" } }],
+    ]);
+  });
+
   it("#6447: a private answer goes only to an open question of a run that still waits", async () => {
     const command = vi.fn((_kind: string, _payload: object, _id: string) => {});
     const request = {
@@ -49,6 +72,29 @@ describe("chat on the engine", () => {
           answer: { text: "stand-in-words" },
         },
       ],
+    ]);
+  });
+
+  it("#6447: an answer for the waiting run alone says so to the engine, and any other goes as before", async () => {
+    const command = vi.fn((_kind: string, _payload: object) => {});
+    const request = { id: "q", turnId: "run", kind: "question", status: "open", options: [] };
+    const turns = [{ id: "run", status: "stopped", stopRequested: false }];
+    const viewer = {
+      client: { command, record: () => ({ requests: [request], turns }) },
+      mine: (key: string) => key,
+    } as unknown as Viewer;
+    const given = {
+      type: "answerQuestion" as const,
+      key: "task",
+      questionId: "run:q",
+      answers: { answer: ["Blue"] },
+    };
+    await TASK_COMMANDS.answerQuestion({ ...given, liveOnly: true }, viewer);
+    await TASK_COMMANDS.answerQuestion(given, viewer);
+    const payload = { turnId: "run", requestId: "q", answer: { text: "Blue" } };
+    expect(command.mock.calls).toEqual([
+      ["request.answer", { ...payload, liveOnly: true }],
+      ["request.answer", payload],
     ]);
   });
 
@@ -277,6 +323,7 @@ describe("chat on the engine", () => {
     // The card has one question: a second answer, or another question's, is refused, not dropped.
     for (const answers of [
       { answer: [{ option: 0 }, "South"] },
+      { answer: [{ option: 0 }, { option: 0 }] },
       { answer: ["North"], other: ["x"] },
     ]) {
       const given = { type: "answerQuestion", key, questionId: question.id, answers } as const;

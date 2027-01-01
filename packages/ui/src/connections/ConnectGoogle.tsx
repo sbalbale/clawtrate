@@ -41,6 +41,7 @@ import {
   goesTo,
   goesWithout,
   GROUP_NAME,
+  GROUP_OF,
   groupLine,
   heldGroups,
   leftOut,
@@ -58,7 +59,8 @@ import { SendAskOffered } from "./SendRow.tsx";
 import { SERVICE_NAMES, SERVICE_WORDS } from "./service-words.ts";
 import type { ServiceApp } from "./ServiceLinks.tsx";
 import { ServiceMark } from "./service-marks.tsx";
-import { ACCESS_WORDS, T3_WORDS } from "./words.ts";
+import { GetT3Code } from "./T3Code.tsx";
+import { ABILITY_ORDER, ABILITY_WORDS, ACCESS_WORDS, T3_WORDS } from "./words.ts";
 
 /** How long a finished sign-in waits for its account to be listed as the engine now has it. */
 const LISTED_MS = 5000;
@@ -71,7 +73,8 @@ const MOVED_AGAIN_MS = 200;
 
 /** What a sign-in card is for: a new account, one account again, or one permission added to it. */
 export type SignInFor =
-  | { kind: "connect" }
+  /** `asked`: what it was opened for, chosen from the start. */
+  | { kind: "connect"; asked?: readonly GoogleGroup[] }
   /** `asked`: what a new connection asked for, when it turned out to be this listed account. */
   | { kind: "reconnect"; accountId: string; asked?: readonly GoogleGroup[] }
   | { kind: "add"; accountId: string; group: GoogleGroup };
@@ -142,7 +145,9 @@ export function AddAppDialog({
       title={T3_WORDS.name}
       line={T3_WORDS.install(t3MissingOn)}
       testId="t3-code-missing"
-    />
+    >
+      <GetT3Code onGet={onClose} />
+    </SettingsRow>
   );
   return (
     <Sheet title={CONNECT_WORDS.addAnApp} testId="connections-add" onClose={onClose}>
@@ -266,7 +271,7 @@ export function SignInDialog({
   const account =
     of.kind === "connect" ? undefined : accounts.find((each) => each.id === of.accountId);
   const [step, setStep] = useState<Step>({ step: "choose" });
-  // Nothing is chosen for a new account. Signing in again starts from what the account holds and what
+  // Nothing is chosen for a new account but what it was opened for. Signing in again starts from what the account holds and what
   // was just asked for. The only one there is as the card opens is nothing to choose.
   const holds = (group: GoogleGroup) =>
     account !== undefined && heldGroups(account).includes(group);
@@ -278,7 +283,7 @@ export function SignInDialog({
         chosen: offer.groups.filter(
           (group) =>
             offer.groups.length === 1 ||
-            (of.kind === "reconnect" && (holds(group) || of.asked?.includes(group))),
+            (of.kind !== "add" && (holds(group) || of.asked?.includes(group))),
         ),
         left: [],
       },
@@ -636,10 +641,16 @@ function saidOf(
   if (kind === "already-connected") return alreadyConnected(account.address);
   if (ask.kind !== "add") return connectedLine(account, ask.groups);
   const name = was ? addingName(was, ask.group) : GROUP_NAME[ask.group];
-  // Only what the list gained was added: the answer alone doesn't say.
-  return account.offered.some((ability) => !was?.offered.includes(ability))
-    ? CONNECT_WORDS.added(name)
-    : CONNECT_WORDS.notAdded(name);
+  // Google can give just one of the two Gmail permissions.
+  const requested = ABILITY_ORDER.filter(
+    (ability) => GROUP_OF[ability] === ask.group && !was?.offered.includes(ability),
+  );
+  const added = requested.find((ability) => account.offered.includes(ability));
+  if (!added) return CONNECT_WORDS.notAdded(name);
+  const missing = requested.find((ability) => !account.offered.includes(ability));
+  return missing
+    ? `Only ${ABILITY_WORDS[added].name} was added. ${ABILITY_WORDS[missing].name} still needs permission.`
+    : CONNECT_WORDS.added(name);
 }
 
 /** One group: its own mark, its name and what Google is asked for; chosen, or the only one. */

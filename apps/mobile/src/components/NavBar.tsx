@@ -18,7 +18,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 
 export type NavBarScreenValue = {
   setOptions: (options: NativeStackNavigationOptions) => void;
@@ -37,6 +37,7 @@ type NavBarAction = {
   onPress: () => void;
   disabled?: boolean;
   destructive?: boolean;
+  hidden?: boolean;
   /** What VoiceOver reads instead of the label. */
   spoken?: string;
   badge?: NativeStackHeaderItemButton["badge"];
@@ -82,7 +83,7 @@ export function NavBar({
   const press = (id: string) => () =>
     [...latest.current.leading, ...latest.current.items]
       .flatMap((item) => ("menu" in item ? item.menu : [item]))
-      .find((action) => action.id === id)
+      .find((action) => action.id === id && !action.hidden)
       ?.onPress();
   // Presses are left out: only what the bar shows redraws it.
   const words = JSON.stringify([leading, items]);
@@ -103,6 +104,7 @@ export function NavBar({
                   icon: icon(action.symbol),
                   disabled: !!action.disabled,
                   destructive: !!action.destructive,
+                  ...(action.hidden && { hidden: true }),
                   onPress: press(action.id),
                 })),
               },
@@ -161,8 +163,14 @@ function viewStore() {
   };
 }
 
+/** On each side of the title: the margin, a round button and the gap beside it. */
+const BESIDE_TITLE = 72;
+
 function TitleView({ store }: { store: ReturnType<typeof viewStore> }) {
-  return useSyncExternalStore(store.subscribe, store.get);
+  const view = useSyncExternalStore(store.subscribe, store.get);
+  // The bar doesn't narrow a view that is too wide: it would run under the buttons.
+  const maxWidth = useWindowDimensions().width - 2 * BESIDE_TITLE;
+  return <View style={{ maxWidth }}>{view}</View>;
 }
 
 // An empty view in the title's place: the bar shows no title, and the screen keeps its name.

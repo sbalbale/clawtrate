@@ -25,6 +25,7 @@ import {
   accountNeeds,
   accountState,
   allowedFor,
+  answerLost,
   attemptName,
   attemptWords,
   changeFailed,
@@ -107,6 +108,46 @@ describe("Connections words", () => {
     );
     expect(rows).toContain(line);
     expect(rows.includes("without asking each time")).toBe(!readsAsk);
+  });
+
+  it("#7379: Calendar alone counts only the bots that can use Calendar on the account", () => {
+    const list = renderToStaticMarkup(
+      createElement(ConnectionsList, {
+        accounts: [desk],
+        bots: [
+          { id: "pip", name: "Pip" },
+          { id: "otto", name: "Otto" },
+        ] as Bot[],
+        offer: { groups: ["calendar"], disconnect: true },
+        onOpen: () => {},
+      }),
+    );
+    expect(list).toContain("Pip has access");
+    expect(list).not.toContain("Otto");
+  });
+
+  it("#7379: an unavailable group cannot be turned on, while its saved switches can go off", () => {
+    const rows = (group: "calendar" | "mail", id: string) =>
+      renderToStaticMarkup(
+        createElement(AbilityRows, {
+          account: desk,
+          bot: { id, name: "Bot" } as Bot,
+          busy: false,
+          send: null,
+          offer: { groups: [group], disconnect: true },
+          onToggle: () => {},
+        }),
+      );
+    const calendar = rows("calendar", "pip");
+    expect(calendar).toContain("Gmail is unavailable here.");
+    expect(calendar).not.toContain(ABILITY_WORDS.read.line);
+    expect(calendar).toContain(ABILITY_WORDS["calendar-read"].line);
+    expect(calendar).toMatch(/data-testid="access-draft"[^>]*disabled/);
+    expect(calendar).not.toMatch(/data-testid="access-read"[^>]*disabled/);
+    const mail = rows("mail", "otto");
+    expect(mail).toContain("Calendar is unavailable here.");
+    expect(mail).toMatch(/data-testid="access-calendar-read"[^>]*disabled/);
+    expect(mail).not.toMatch(/data-testid="access-read"[^>]*disabled/);
   });
 
   it("#4249: where no Google account can be connected, the list says so of the bots' computer, and names nothing to install", () => {
@@ -230,7 +271,13 @@ describe("Connections words", () => {
     expect(changeFailed(lost)).toBe(line);
     // The browser's host passes only the words, and the desktop app puts Electron's before them.
     for (const before of ["", "Error invoking remote method 'x': OutcomeUnknownError: "])
-      expect(changeFailed(new Error(`${before}The engine didn't confirm it.`))).toBe(line);
+      expect(
+        changeFailed(
+          new Error(
+            `${before}Your bots' computer didn't confirm this. Check whether it changed before you try again.`,
+          ),
+        ),
+      ).toBe(line);
     // The browser lost its own host first: the change may still have gone.
     expect(changeFailed(new HostReplyLost())).toBe(line);
     const refused = "The bot or account has changed.";
@@ -255,6 +302,13 @@ describe("Connections words", () => {
     // The same from an engine before it had words for that.
     expect(over("EngineRefusal", "failed")).toBe(ACCESS_WORDS.unknown);
     expect(changeFailed(new Error("failed"))).toBe(ACCESS_WORDS.unknown);
+  });
+
+  it("#7303: a change the engine can't tell the outcome of counts as one with no answer, a refusal doesn't", () => {
+    for (const before of ["", "Error invoking remote method 'x': EngineRefusal: "]) {
+      expect(answerLost(new Error(before + FAULT_UNKNOWN))).toBe(true);
+      expect(answerLost(new Error(`${before}Nothing was changed.`))).toBe(false);
+    }
   });
 
   it("says an attempt was allowed or refused, Ask among the refused", () => {

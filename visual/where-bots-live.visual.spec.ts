@@ -427,7 +427,7 @@ for (const size of SIZES) {
         "GitHub Copilot",
       ]);
       await expect(agentRow("opencode")).toContainText(
-        "Free models, no account needed, or your own provider. Not on this Mac.",
+        "Use OpenCode without an account or with your own provider. Not on this Mac.",
       );
       await expect(agentRow("kiro")).toContainText("Needs a Kiro account, free or paid.");
       await expect(agentRow("copilot")).toContainText(
@@ -663,7 +663,9 @@ for (const theme of ["dark", "light"] as const) {
         await picture(page, name("other-key-ways"));
       });
 
-      test("5: a sign-in the machine refused", async ({ page }) => {
+      test("#7174: after a refused sign-in, check the name or use a code without retrying", async ({
+        page,
+      }) => {
         await open(page, FOUND, theme);
         const shown = await added(page);
         await machineRun(
@@ -671,9 +673,32 @@ for (const theme of ["dark", "light"] as const) {
           run("homelab", "connected", "stopped", { reach: { state: "sign-in-failed" } }),
         );
         await expect(
-          shown.getByRole("heading", { name: "Couldn't sign in to homelab over SSH." }),
+          shown.getByRole("heading", { name: "homelab refused the sign-in." }),
         ).toBeVisible();
+        await expect(
+          shown.getByText("Clawtrate has to be running on that computer already."),
+        ).toBeVisible();
+        const command = shown.locator(".command code");
+        await expect(command).toBeHidden();
         await picture(page, name("sign-in-failed"));
+        await shown.getByText("Other ways").click();
+        await expect(command).toHaveText("ssh homelab");
+        await expect(command).toBeVisible();
+        const before = await calls(page);
+        await shown.getByRole("button", { name: "Connect with a code" }).click();
+        await expect(page.getByTestId("other-computer").getByRole("textbox")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await shown.getByRole("button", { name: "Check name and user" }).click();
+        const field = page.getByTestId("add-machine").getByRole("textbox");
+        await expect(field).toHaveValue("homelab");
+        await field.fill("sam@homelab");
+        expect(await calls(page)).toEqual(before);
+        await page.getByTestId("add-machine").getByRole("button", { name: "Add" }).click();
+        await expect.poll(() => calls(page)).toHaveLength(before.length + 1);
+        expect((await calls(page)).at(-1)).toMatchObject({
+          type: "machineAdd",
+          name: "sam@homelab",
+        });
       });
 
       test("6: ready on a Linux machine whose bots would stop at sign-out", async ({ page }) => {
@@ -716,19 +741,132 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
         shown.getByRole("heading", { name: "Clawtrate couldn't find OpenSSH on this PC." }),
       ).toBeVisible();
       await expect(shown.getByRole("button", { name: "Try again" })).toBeVisible();
+      await expect(shown.getByRole("button", { name: "Connect with a code" })).toBeVisible();
       await picture(page, `where-bots-live-no-ssh-windows-dark-${size.name}.png`);
+      await shown.getByRole("button", { name: "Connect with a code" }).click();
+      await expect(page.getByTestId("other-computer").getByRole("textbox")).toBeVisible();
     });
 
-    test("#5657: 5: a key that needs its passphrase says how to put it in Windows' SSH agent", async ({
+    test("#7501: 5: a locked key on a PC offers a code first, with the commands only behind Other ways", async ({
       page,
     }) => {
       const shown = await stoppedOnPc(page, { state: "sign-in-failed", why: "passphrase" });
       await expect(
-        shown.getByRole("heading", { name: "Your SSH key for homelab needs its passphrase." }),
+        shown.getByRole("heading", { name: "Your SSH key for homelab is locked" }),
       ).toBeVisible();
-      await expect(shown.getByText("Get-Service ssh-agent")).toBeVisible();
-      await expect(shown.getByRole("button", { name: "Try again" })).toBeVisible();
+      await expect(
+        shown.getByText("Clawtrate has to be running on that computer already."),
+      ).toBeVisible();
+      await expect(shown.locator(".fr-acts").getByRole("button")).toHaveText([
+        "Connect with a code",
+        "Check again",
+      ]);
+      await expect(shown.getByText("Get-Service ssh-agent")).toBeHidden();
       await picture(page, `where-bots-live-passphrase-windows-dark-${size.name}.png`);
+      await shown.getByText("Other ways").click();
+      await expect(shown.getByText("Get-Service ssh-agent")).toBeVisible();
+    });
+
+    test("#8738: Add shows the public key to copy, explains where it goes and checks once", async ({
+      page,
+    }) => {
+      await open(page);
+      const shown = await added(page, "studio");
+      const identity = {
+        line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        file: "studio.pub",
+      };
+      const reach = { state: "sign-in-failed", why: "keys-only", user: "maria", identity };
+      await machineRun(page, run("studio", "connected", "stopped", { reach }));
+      const copy = shown.getByRole("button", { name: "Copy this Mac's key" });
+      await expect(copy).toBeVisible();
+      await expect(shown.getByText("Public key file: studio.pub")).toBeVisible();
+      await expect(shown).not.toContainText(identity.line);
+      await expect(shown.getByText("Other ways")).toHaveCount(0);
+      await picture(page, `where-bots-live-ssh-key-dark-${size.name}.png`);
+      const before = await calls(page);
+      await shown.getByText("Where does it go?").click();
+      await expect(
+        shown.getByText(
+          "On its own line in the file .ssh/authorized_keys in maria's home folder on studio.",
+        ),
+      ).toBeVisible();
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (line: string) => {
+              (window as unknown as { copied: string }).copied = line;
+            },
+          },
+        });
+      });
+      await copy.click();
+      // Its words are hidden while the check shows.
+      await expect(shown.locator(".fr-acts [data-copied]")).toBeVisible();
+      expect(await page.evaluate(() => (window as unknown as { copied: string }).copied)).toBe(
+        identity.line,
+      );
+      expect(await calls(page)).toEqual(before);
+      await shown.getByRole("button", { name: "Check again" }).click();
+      await expect.poll(() => calls(page)).toHaveLength(before.length + 1);
+      expect((await calls(page)).at(-1)).toMatchObject({ type: "machineAdd", name: "studio" });
+      await machineRun(page, run("studio", "installing", "running", { reach: REACHED }));
+      await expect(shown.getByText("Installing Clawtrate on studio…")).toBeVisible();
+    });
+
+    test("#8738: a PC names its own key and keeps the SSH name editable", async ({ page }) => {
+      const identity = {
+        line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+      };
+      const shown = await stoppedOnPc(page, {
+        state: "sign-in-failed",
+        why: "keys-only",
+        user: "maria",
+        identity,
+      });
+      await expect(shown.getByRole("button", { name: "Copy this PC's key" })).toBeVisible();
+      await expect(
+        shown.getByRole("heading", { name: "homelab doesn't know this PC yet" }),
+      ).toBeVisible();
+      await shown.getByRole("button", { name: "Check name and user" }).click();
+      await expect(page.getByTestId("add-machine").getByRole("textbox")).toHaveValue("homelab");
+    });
+
+    test("#8738: without a key, a setup code opens without another SSH attempt", async ({
+      page,
+    }) => {
+      await open(page);
+      const shown = await added(page, "studio");
+      const reach = { state: "sign-in-failed", why: "keys-only", identity: "none" };
+      await machineRun(page, run("studio", "connected", "stopped", { reach }));
+      await expect(shown.getByRole("button", { name: /Copy/ })).toHaveCount(0);
+      await expect(
+        shown.getByRole("heading", { name: "This Mac has no SSH key for studio yet." }),
+      ).toBeVisible();
+      await picture(page, `where-bots-live-no-ssh-key-dark-${size.name}.png`);
+      const before = await calls(page);
+      await shown.getByRole("button", { name: "Connect with a code" }).click();
+      await expect(page.getByTestId("other-computer").getByRole("textbox")).toBeVisible();
+      expect(await calls(page)).toEqual(before);
+    });
+
+    test("#7863: 5: a locked key on a Mac offers a code first and no command", async ({ page }) => {
+      await open(page);
+      const shown = await added(page);
+      const reach = { state: "sign-in-failed", why: "passphrase" };
+      await machineRun(page, run("homelab", "connected", "stopped", { reach }));
+      await expect(
+        shown.getByRole("heading", { name: "Your SSH key for homelab is locked" }),
+      ).toBeVisible();
+      await expect(
+        shown.getByText("Clawtrate has to be running on that computer already."),
+      ).toBeVisible();
+      await expect(shown.locator("code")).toHaveCount(0);
+      await expect(shown.getByText("Other ways")).toHaveCount(0);
+      await picture(page, `where-bots-live-passphrase-dark-${size.name}.png`);
+      await shown.getByRole("button", { name: "Connect with a code" }).click();
+      await expect(page.getByTestId("other-computer").getByRole("textbox")).toBeVisible();
     });
   });
 }
@@ -770,6 +908,10 @@ test.describe("Where your bots live: each other stopped state, dark, at 1440", (
       await machineRun(page, run("homelab", "connect", "stopped", results));
       await expect(shown.getByText(words)).toBeVisible();
       await picture(page, `where-bots-live-${scene}-dark-1440.png`);
+      if (scene === "key-not-kept" || scene === "look-failed") {
+        await shown.getByRole("button", { name: "Connect with a code" }).click();
+        await expect(page.getByTestId("other-computer").getByRole("textbox")).toBeVisible();
+      }
     });
 
   test("5: a Tailscale name says to check Tailscale", async ({ page }) => {

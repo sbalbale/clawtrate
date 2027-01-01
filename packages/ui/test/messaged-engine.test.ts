@@ -18,7 +18,7 @@ import {
   type MessagedKey,
   type ReceivedState,
 } from "../src/cards/model.ts";
-import { HANDED_WORDS } from "../src/cards/HandedCard.tsx";
+import { HANDED_WORDS } from "../src/cards/handed-words.ts";
 import { stepRawState } from "../src/cards/raw-reads.ts";
 
 const task: Task = {
@@ -333,11 +333,26 @@ describe("what became of a message to another bot (#3844)", () => {
       ]);
   });
 
-  it("#3844: a bot that isn't allowed to message another says so to the person, and where to allow it; every other reason stays as it is", () => {
+  it("#6331: when the recipient's run finished with nothing said, the card says so in the words of a person's own message", () => {
+    const finished = {
+      text: ASKED,
+      line: ["Messaged", "Finished"],
+      note: HANDED_WORDS.noReply("Marlow"),
+    };
+    expect(finished.note).toBe("Marlow's run finished without a reply.");
+    const none = { ...STARTED, targetEnd: "no-reply" };
+    expect(read([{ status: "completed", ...none }])).toEqual(finished);
+    // Also once the call gave up on the reply, or ended with its run: none is to come any more.
+    const gaveUp = { status: "failed", ...none, detail: "Timed out." };
+    expect(read([gaveUp])).toEqual(finished);
+    expect(selectMessageCards(told([gaveUp]), {}).botMessages[0]!.error).toBeNull();
+    expect(read([{ status: "running", ...STARTED }, none], "stopped")).toEqual(finished);
+  });
+
+  it("#3844: a bot that isn't allowed to message another says so to the person; every other reason stays as it is", () => {
     const note = (detail: string) =>
       read([{ status: "failed", askedBot: "Marlow", engineRefused: true, detail }]).note;
-    const allow =
-      "Ada can't message Marlow. To allow it, open Marlow's settings, Messages from other bots.";
+    const allow = "Marlow didn't allow messages from Ada.";
     expect(note("You can't message Marlow.")).toBe(allow);
     // Marlow had another name then.
     expect(note("You can't message Dr. Otto.")).toBe(allow);

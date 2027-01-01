@@ -2,13 +2,17 @@
 // engine gives every app, so a sentence reads true on any device.
 import { expect, it } from "vitest";
 import { COMPUTER_RULES } from "../src/tools/computer.ts";
-import { computerWords } from "../src/tools/computer-words.ts";
+import { computerWords, usedByBot } from "../src/tools/computer-words.ts";
 
 /** Each sentence on a computer called studio, and the same with no name known. */
 const SENTENCES: Record<keyof ReturnType<typeof computerWords>, [string, string]> = {
   locked: ["studio is locked.", "The bot's computer is locked."],
   display: ["studio has no available display.", "The bot's computer has no available display."],
   inUse: ["studio is already in use.", "The bot's computer is already in use."],
+  "check-timeout": [
+    "This Mac didn't answer in time. Try again.",
+    "This Mac didn't answer in time. Try again.",
+  ],
   failed: [
     "studio couldn't carry out that action.",
     "The bot's computer couldn't carry out that action.",
@@ -57,6 +61,26 @@ const SENTENCES: Record<keyof ReturnType<typeof computerWords>, [string, string]
     "Screen capture needs confirmation on studio.",
     "Screen capture needs confirmation on the bot's computer.",
   ],
+  elsewhere: [
+    "This was sent, but Clawtrate couldn't tell where it landed on studio. The window may have moved, closed or been covered. Take a fresh screenshot, and don't repeat the action before you have looked.",
+    "This was sent, but Clawtrate couldn't tell where it landed on the bot's computer. The window may have moved, closed or been covered. Take a fresh screenshot, and don't repeat the action before you have looked.",
+  ],
+  behind: [
+    "The app there isn't the one in front on studio, so this wasn't sent. Bring it to the front with cmd+tab or cmd+space, then take a fresh screenshot.",
+    "The app there isn't the one in front on the bot's computer, so this wasn't sent. Bring it to the front with cmd+tab or cmd+space, then take a fresh screenshot.",
+  ],
+  behindRest: [
+    "The app there isn't the one in front on studio, so the rest wasn't sent. Bring it to the front with cmd+tab or cmd+space, then take a fresh screenshot before typing only the rest.",
+    "The app there isn't the one in front on the bot's computer, so the rest wasn't sent. Bring it to the front with cmd+tab or cmd+space, then take a fresh screenshot before typing only the rest.",
+  ],
+  slow: [
+    "System Settings didn't answer in time, so nothing was sent. Wait a moment, take a fresh screenshot and try again.",
+    "System Settings didn't answer in time, so nothing was sent. Wait a moment, take a fresh screenshot and try again.",
+  ],
+  slowRest: [
+    "System Settings didn't answer in time, so the rest wasn't sent. Wait a moment, take a fresh screenshot and try again.",
+    "System Settings didn't answer in time, so the rest wasn't sent. Wait a moment, take a fresh screenshot and try again.",
+  ],
   dialog: [
     "A person needs to answer the dialog on studio.",
     "A person needs to answer the dialog on the bot's computer.",
@@ -78,8 +102,8 @@ const SENTENCES: Record<keyof ReturnType<typeof computerWords>, [string, string]
     "You're using the bot's computer. Tell me when I can go on.",
   ],
   viewOnly: [
-    "You can only look at studio. To click or type, ask the person to choose View and control for you in Settings, under Computer use. Don't try another way.",
-    "You can only look at the bot's computer. To click or type, ask the person to choose View and control for you in Settings, under Computer use. Don't try another way.",
+    "You can only look at studio. Clicking and typing need the person's permission. Don't try another way.",
+    "You can only look at the bot's computer. Clicking and typing need the person's permission. Don't try another way.",
   ],
   // Of a bot that works on another computer: with no name, never "the bot's computer".
   otherBot: ["This bot can't use studio.", "This bot can't use that Mac."],
@@ -95,6 +119,12 @@ it.each([
   expect(computerWords(host)).toEqual(
     Object.fromEntries(Object.entries(SENTENCES).map(([kind, said]) => [kind, said[which]])),
   );
+});
+
+it("#7300: which bot has the computer is said with what to do about it, each name as one line", () => {
+  expect(usedByBot("Bo", true, "studio")).toBe("Bo is using studio. Answer or stop Bo first.");
+  expect(usedByBot("Bo", false, "studio")).toBe("Bo is using studio. Stop Bo first.");
+  expect(usedByBot("Bo\n", false, " ")).toBe("Bo is using the bot's computer. Stop Bo first.");
 });
 
 it("#4747: the bot is told to pass on that Clawtrate isn't installed, and never to install it", () => {
