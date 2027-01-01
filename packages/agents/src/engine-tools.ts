@@ -169,6 +169,8 @@ export const OWN_TOOLS: ReadonlySet<string> = new Set([
   "read_usage",
   // Asks the update feed whether a newer Clawtrate is out; it changes nothing.
   "check_for_update",
+  // Says whether Clawtrate connects an app, and changes nothing.
+  "connect_app",
   // List a T3 Code project's threads and read one, on the bot's computer; they change nothing.
   "list_t3_threads",
   "read_t3_thread",
@@ -434,6 +436,8 @@ export function engineToolPrompt(
       return "Read what was used and what is left";
     case "list_devices":
       return "List your paired devices";
+    case "connect_app":
+      return "Look up whether Clawtrate can connect an app";
     case "check_for_update":
       return "Look for an update of Clawtrate";
     case "connect_computer_again":
