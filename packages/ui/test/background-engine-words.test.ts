@@ -253,8 +253,8 @@ describe("what shows of this Mac's background engine", () => {
     const held = { state: "held", version: "1.5.0", app: "on" } as const;
     const can = { ...held, launcher: true, back: "1.4.0" } as const;
     const title = "Your bots on this Mac couldn't finish updating";
-    const failing = "The new version didn't start. Your data is as it was before the update.";
-    const noCopy = "Your data couldn't be backed up first, so nothing was changed.";
+    const failing = "The new version didn't start. Your data was put back.";
+    const noCopy = "Your data couldn't be backed up first, so the update wasn't installed.";
     const restart = "Restart this Mac, then press Try again.";
     const room = "To try the update again, make room on this Mac, then restart it.";
     const row = (engine: BackgroundEngine) => {
@@ -286,6 +286,21 @@ describe("what shows of this Mac's background engine", () => {
     expect(row(held)).toEqual({ line: restart, main: look });
   });
 
+  it("#5672: a held engine says which file is in the way, that the data is safe and that it tries again, with no way back", () => {
+    const blocked = { state: "held", version: "1.5.0", why: "blocked", app: "on" } as const;
+    const reason = "Another program is using /made/up/engine-start.json.";
+    const main = { send: "look", label: "Try again" };
+    expect(at({ ...blocked, reason, retries: true })).toMatchObject({
+      line: `${reason} Your data is safe. The update tries again by itself every five minutes. If this keeps happening, restart this Mac.`,
+      main,
+    });
+    // With no service that starts it again, and no file named.
+    expect(at(blocked)).toMatchObject({
+      line: "A file the update needs is in use by another program, or can't be changed. Your data is safe. Once that is fixed, start your bots again the way they were set up, then press Try again.",
+      main,
+    });
+  });
+
   it("#4124: going back says that it runs, and why it didn't go through, with no command", () => {
     const held = {
       state: "held",
@@ -312,7 +327,7 @@ describe("what shows of this Mac's background engine", () => {
       })!;
       expect(row).toMatchObject({
         title,
-        line: "The new version didn't start. Your data is as it was before the update.",
+        line: "The new version didn't start. Your data was put back.",
         main: { send: "back", to: "1.4.0", label: "Try again" },
       });
       return row.failed;
@@ -757,15 +772,9 @@ describe("what the app can't do yet on this Mac's background bots", () => {
     const wifi = (wifi: WifiProblem) => letInFailedWords("wifi", { kind: "not-let-in", wifi });
     const tailscale = (tailscale: TailscaleProblem) =>
       letInFailedWords("tailscale", { kind: "not-let-in", tailscale });
-    expect(tailscale("not-running")).toBe(
-      "Tailscale isn't running on this Mac. Open it, then press Try again.",
-    );
-    expect(tailscale("not-signed-in")).toBe(
-      "Tailscale on this Mac isn't signed in. Sign in, then press Try again.",
-    );
-    expect(tailscale("no-https")).toBe(
-      "HTTPS certificates are off for your Tailscale network. Turn them on in Tailscale's admin console, then press Try again.",
-    );
+    expect(tailscale("not-running")).toBe("Tailscale isn't running on this Mac.");
+    expect(tailscale("not-signed-in")).toBe("Tailscale on this Mac isn't signed in.");
+    expect(tailscale("no-https")).toBe("HTTPS certificates are off for your Tailscale network.");
     expect(tailscale("slow")).toBe("Tailscale took too long to answer. Press Try again.");
     expect(wifi({ kind: "port-taken", port: 4791 })).toBe(
       "Another program on this Mac is in the way (port 4791). Quit it, or restart this Mac, then press Try again.",

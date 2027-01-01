@@ -231,6 +231,8 @@ export type Illustration =
 
 /** One question asked of an agent's program outside any bot or task: `askOnce`'s input. */
 export interface AskOnceInput {
+  /** One text-only skill sample. Refuse if the program cannot be held to it. */
+  readonly skillSample?: true;
   /** Local diagnostics for an illustration only. Fixed check and field names, never program text. */
   readonly onIllustrationIssue?: (line: string) => void;
   /** Ordered base64 PNG previews checked by the engine, without file names. */
@@ -404,7 +406,11 @@ export interface ProgramSeen {
 }
 
 export type AgentLook =
-  | { readonly found: false }
+  /**
+   * `launcherRefused`: on Windows, a `.cmd` of the program's name is on the PATH, and it is none
+   * Clawtrate starts (`notingLauncher`).
+   */
+  | { readonly found: false; readonly launcherRefused?: true }
   /**
    * The program is there but could not be looked at: it did not start, ended badly or answered
    * nothing usable. It says nothing of the sign-in.
@@ -416,16 +422,18 @@ export type AgentLook =
    * program's own list, as it gave it, only when it gave one. `signedOutBecause`, only when signed
    * out: `unreachable` when this session cannot reach where the program keeps its sign-in.
    * `signedIn` is left out when nothing the program gave says whether it is signed in.
-   * `onlyFree`, only then: it has no sign-in, and every model it can run is one of its own free ones.
+   * `onlyFree` means it offers only its own models without a sign-in. `AgentModel.free` gives the price.
    * `needs` is what a newer version of the program is needed for: any bot (`runs`), or one that
    * asks before changes (`asks`), and `tooOld` is then the version it said; `version` when it
    * should have said one and didn't. `untried` is the first number of a version too new to have been
-   * tried here: no bot runs on it, and nothing else of the program was looked at.
+   * tried here: no bot runs on it, and nothing else of the program was looked at. `program` is the
+   * file that was started, with `needs` on Windows, where an adapter gives it: for the engine alone.
    */
   | {
       readonly found: true;
       readonly needs?: ProgramNeeds;
       readonly tooOld?: string;
+      readonly program?: string;
       readonly untried?: number;
       readonly signedIn?: boolean;
       readonly signedOutBecause?: "unreachable";
@@ -508,6 +516,11 @@ export interface SteerInput {
   readonly links?: readonly TurnLink[];
   /** Called once the program has the words, which it may take only later. */
   readonly written?: () => void;
+  /**
+   * Called as the program says it took the words, before any it says after that. Never by a program
+   * that doesn't say so, nor from another computer.
+   */
+  readonly taken?: () => void;
 }
 
 export interface TurnInput {
@@ -609,6 +622,11 @@ export interface SessionEvent {
   readonly startupPhase?: string;
   /** The conversation asked to resume no longer exists, so a new one was started in its place. */
   readonly conversationGone?: true;
+  /**
+   * With the agent's session id: the program put a summary in place of the conversation's messages,
+   * and goes on from the instructions this session was opened with.
+   */
+  readonly compacted?: true;
   /**
    * The program was ended on purpose, as its state could no longer be known (a setting it did not
    * answer). With `starting`, the same conversation is being opened again on a new process; with
@@ -719,6 +737,8 @@ export interface WorkItemEvent {
 export interface RequestOption {
   readonly id: string;
   readonly label: string;
+  /** What the program says of a question's choice, for the person to choose by. */
+  readonly description?: string;
 }
 
 /** `dismissed`: the turn ended before the request was answered. */
@@ -812,6 +832,8 @@ export interface RequestEvent {
   readonly secret?: true;
   /** A question the program says takes one of its options alone, never words of the person's own. */
   readonly optionsOnly?: true;
+  /** A question the program says takes several of its options: answered with their labels as one text. */
+  readonly several?: true;
   /**
    * An approval its turn's end closed, so what it asked for never ran. None on one the program
    * took back itself: it may have settled that another way.
@@ -896,6 +918,8 @@ export type TurnFailure =
       readonly kind: "usage_limit";
       readonly resetsAt?: string;
       readonly free?: true;
+      /** The weekly window Claude Code explicitly rejected, when it named one model. */
+      readonly choice?: "seven_day_opus" | "seven_day_sonnet";
       readonly message?: string;
     }
   /** `not_found`: the agent's program is not on this computer. */
@@ -1033,6 +1057,27 @@ export interface LoadingEvent {
   readonly loading: boolean;
 }
 
+/**
+ * The model didn't answer, and the program asks it again by itself: which attempt this is, and of
+ * how many. `reason` is one of these words and never the program's own; none when it is another.
+ */
+export interface TryingAgain {
+  readonly attempt: number;
+  readonly of: number;
+  readonly reason?: "rate_limit" | "busy" | "connection";
+}
+
+/**
+ * The turn's own model is asked again (`trying`), or answers again (null). Null comes before the
+ * first of what it answered, and only for that: what a helper says or a call gives back meanwhile
+ * ends nothing. The turn's end ends it with no null.
+ */
+export interface TryingAgainEvent {
+  readonly type: "trying_again";
+  readonly turnId: string;
+  readonly trying: TryingAgain | null;
+}
+
 /** What a bot can do without of its folder, in the order it is said. */
 export const FOLDER_PARTS = ["helpers", "commands", "tools", "plugins"] as const;
 export type FolderPart = (typeof FOLDER_PARTS)[number];
@@ -1092,6 +1137,7 @@ export type AgentEvent =
   | TurnEndedEvent
   | UsageEvent
   | LoadingEvent
+  | TryingAgainEvent
   | LimitsEvent
   | CommandsEvent
   | ToolsEvent

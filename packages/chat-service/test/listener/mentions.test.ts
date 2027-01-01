@@ -82,6 +82,42 @@ const everybodysDayIsUsedUp = async () => {
 };
 
 describe("A mention in a server", () => {
+  it("#5897: a bare mention gets one hint in the channel without opening a thread or starting a run", async () => {
+    const engine = await server.engine();
+    await server.link(engine, "channel");
+    await server.ready(server.listen());
+    const message = server.message({ content: `  <@!${ME}>  ` });
+    server.gateway.happen("MESSAGE_CREATE", message);
+    await soon(() => expect(server.gateway.texts(CHANNEL)).toEqual([LINES.askQuestion()]));
+    expect(server.gateway.asked.some(({ call }) => call.endsWith("/threads"))).toBe(false);
+    expect(engine.deliveries).toEqual([]);
+  });
+
+  it("#5897: a mention with just a file still reaches the bot in a thread", async () => {
+    const engine = await server.engine();
+    await server.link(engine, "channel");
+    await server.ready(server.listen());
+    const id = "710000000000000001";
+    const message = server.message({
+      content: `<@${ME}>`,
+      attachments: [
+        {
+          id,
+          filename: "notes.txt",
+          size: 1,
+          url: "https://cdn.discordapp.com/attachments/1/2/notes.txt",
+        },
+      ],
+    });
+    server.gateway.happen("MESSAGE_CREATE", message);
+    expect(await engine.seen("event")).toMatchObject({
+      kind: "message",
+      threadId: message.id,
+      text: "",
+      files: [{ id }],
+    });
+  });
+
   it("#4187: opens a thread, says it works, and only its person sees the answer before Post", async () => {
     const at = await ready();
     const { delivery, engine, thread } = at;
@@ -569,6 +605,12 @@ describe("A mention in a server", () => {
     server.gateway.happen("MESSAGE_CREATE", server.message(eve));
     const line = LINES.serverNotLinked(`<@${EVE}>`);
     await soon(() => expect(server.gateway.texts(CHANNEL)).toEqual([line]));
+    expect(server.gateway.asked.at(-1)!.body.components).toEqual([
+      {
+        type: 1,
+        components: [{ type: 2, style: 5, label: "Open Clawtrate", url: `${ORIGIN}/open/discord` }],
+      },
+    ]);
     server.gateway.happen("MESSAGE_CREATE", server.message(eve));
     server.gateway.happen("MESSAGE_CREATE", server.message({ channel_id: OTHER_CHANNEL }));
     await soon(() =>
