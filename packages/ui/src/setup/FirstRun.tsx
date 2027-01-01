@@ -363,6 +363,7 @@ export const DOWNLOADS: Readonly<Record<EngineAgentKind, string>> = {
   kiro: "https://kiro.dev/cli/",
   copilot: "https://github.com/github/copilot-cli/releases/latest",
   pi: "https://pi.dev/download",
+  antigravity: "https://antigravity.google/docs/getting-started/?tab=cli",
 };
 
 /** One fresh look on return, only while the same computer's row still needs it. */

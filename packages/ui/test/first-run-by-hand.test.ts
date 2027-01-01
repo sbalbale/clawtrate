@@ -542,6 +542,35 @@ describe("pi, not there or signed out", () => {
   });
 });
 
+describe("Antigravity, not there", () => {
+  it("#6989: Get Antigravity leads to the steps for its command-line program on its maker's page", () => {
+    const html = renderToStaticMarkup(
+      createElement(BridgeProvider, {
+        bridge,
+        children: createElement(FirstRun, {
+          agents: [
+            {
+              ...row("antigravity", "not-found"),
+              canInstall: false,
+              canSignIn: false,
+              installCommand: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            },
+          ],
+          accounts: [],
+          computer: "this Mac",
+          machine: null,
+          first: false,
+          opened: "antigravity",
+          onStart: () => {},
+          onClose: () => {},
+        }),
+      }),
+    );
+    expect(html.slice(html.indexOf('data-agent="antigravity"'))).toContain("Get Antigravity");
+    expect(DOWNLOADS.antigravity).toBe("https://antigravity.google/docs/getting-started/?tab=cli");
+  });
+});
+
 describe("the order of What your bots run on", () => {
   it("lists installed ones first, then the rest, each group in its fixed order", () => {
     const at = (html: string) =>
