@@ -58,6 +58,8 @@ export type EngineRuntimeOptions = {
         ownerSecret: string;
         /** The id it said it has: a welcome from any other engine is refused. */
         engineId: string;
+        /** The engine it was copied from, for one that came from another Mac. */
+        copiedFrom?: string;
         /** The client's socket to it closed: the client dials nothing more by itself. */
         dropped(): void;
         /** A window's Try again: the host brings the client back, starting the engine if it is down. */
@@ -74,6 +76,8 @@ export type EngineHostRuntime = {
    */
   joined?: { readonly engineId: string | null; device(): string | null; computer(): string };
   google?: ReturnType<typeof googleHost>;
+  /** For an engine that was copied from another Mac with the app: the id of the first one. */
+  copiedFrom?: string;
   client: HostClient & Pick<EngineClient, "handlingEvent">;
   info: HostInfo;
   policy: BridgePolicy;
@@ -102,8 +106,11 @@ export type EngineHostRuntime = {
    * socket that went first leaves it waiting, with what it holds, as a drop does.
    */
   reattach(engine: { port: number; ownerSecret: string; engineId: string }): Promise<void>;
-  /** The engine is down: the client lets go and dials nothing until `reattach`. */
-  detach(): void;
+  /**
+   * The engine is down: the client lets go and dials nothing until `reattach`. `diskFull`: for want
+   * of room (`ConnectionState.diskFull`).
+   */
+  detach(diskFull?: boolean): void;
   /** Stops the client, and closes the engine when it runs in this process. */
   stop(): Promise<void>;
 };

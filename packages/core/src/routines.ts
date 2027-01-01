@@ -62,6 +62,16 @@ export const ROUTINE_SKIPS = [
   "plan-out",
 ] as const;
 export type RoutineSkip = (typeof ROUTINE_SKIPS)[number];
+/** Why nothing ran a routine when it was due, where the engine knows: `closed`, Clawtrate was. */
+export const MISSED_WHYS = ["asleep", "closed"] as const;
+export type MissedWhy = (typeof MISSED_WHYS)[number];
+/**
+ * What a run on the engine that hasn't begun waits for: `work`, its chat's earlier work to end;
+ * `answer` and `approval`, what that work asks the person for; `place`, one of the chats that work
+ * at once; `start`, only to be started.
+ */
+export const RUN_WAITS = ["work", "answer", "approval", "place", "start"] as const;
+export type RunWait = (typeof RUN_WAITS)[number];
 /**
  * Why an engine's last run of a routine failed (`lastStatus: "error"`): `not-started`, the engine
  * could not start it (its bot wasn't ready, its agent can't run here), its reason the engine's own
@@ -83,6 +93,41 @@ export const ROUTINE_FAILURES = [
   "other",
 ] as const;
 export type RoutineFailure = (typeof ROUTINE_FAILURES)[number];
+
+/** Files one routine keeps, at most (the engine's `MAX_MESSAGE_FILES`). */
+export const MAX_ROUTINE_FILES = 10;
+
+/** A file an engine's routine keeps and gives to each of its runs, by the id of those exact bytes. */
+export type RoutineFile = {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  /** Its bytes are gone: the routine doesn't run until it is chosen again or removed. */
+  lost?: true;
+  /** The file it was copied from, as the save named it. */
+  from?: string;
+};
+
+/** A file of a chat a routine could be given. */
+export type RoutineChatFile = Omit<RoutineFile, "lost" | "from"> & {
+  /** When it came into the chat. */
+  at: number;
+  by: "person" | "bot";
+};
+
+/**
+ * The files of a chat an instruction names: `uses`, each the only one of its name, and `choose`, the
+ * files of one name that differ, which only the person can tell apart. `more` counts what is past the
+ * most the engine lists: names, and older files of one name. `held`: those of these files and the ones
+ * asked about that the bot can't run with on what it runs on now, and `why`, in the engine's words.
+ */
+export type RoutineFilesNamed = {
+  uses: RoutineChatFile[];
+  choose: { name: string; files: RoutineChatFile[]; more?: number }[];
+  more?: number;
+  held?: { why: string; files: string[] };
+};
 
 export type RoutineSchedule = {
   kind: "cron" | "every" | "at" | "other";
@@ -109,7 +154,7 @@ export const isRoutineRunGuard = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 
 /** Only an explicit review can return a guard. It never belongs to a listed routine. */
-export type RoutineDetail = Routine & { runGuard?: string };
+export type RoutineDetail = RoutineWhole & { runGuard?: string };
 
 export type Routine = {
   /** Last change recorded by the engine, for Undo. */
@@ -134,8 +179,13 @@ export type Routine = {
   delivery: "none" | "announce" | "webhook" | "other";
   deliveryChannel: string | null;
   nextRunAt: number | null;
+  skipAt?: number;
+  skipAction?: "skip" | "undo";
   lastRunAt: number | null;
-  /** When the last run ended: its start plus its duration, when the gateway gives both. */
+  /**
+   * When the last run ended: its start plus its duration, when the gateway gives both. On the
+   * engine, when the turn it started ended; absent where the engine doesn't say.
+   */
   lastEndedAt?: number | null;
   lastStatus: "ok" | "error" | "skipped" | null;
   /** On the engine, when its last run was skipped: why. Absent elsewhere and on a gateway. */
@@ -160,8 +210,21 @@ export type Routine = {
   lastTurn?: "running" | "done" | "no-brief" | "stopped";
   /** On the engine, while that turn hasn't begun: the other computer it was sent for. */
   waitsFor?: string;
-  /** The task of the turn waiting for an answer, even across later skipped runs. */
+  /** On the engine, while that turn hasn't begun: what it waits for, and its chat's title. */
+  waitsOn?: RunWait;
+  waitsIn?: string;
+  /** With them, when it was due, for one the schedule started; and that turn's id. */
+  waitsDue?: number;
+  waitsTurn?: string;
+  /**
+   * On the engine, how many starts and ends the turns of its runs still have ahead; none when no run
+   * is under way. Another number means one of them began or ended, not only its last.
+   */
+  runsToCome?: number;
+  /** The chat waiting for an answer, including a helper's, even across later skipped runs. */
   waitingSessionKey?: string;
+  /** The chat belongs to a helper. Never open it as the routine's own bot. */
+  waitingOnHelper?: true;
   /** On the engine: its own bot made it, with its tool. */
   madeBy?: "bot";
   /**
@@ -174,6 +237,8 @@ export type Routine = {
   unconfirmedTeam?: true;
   /** On the engine: brought over from OpenClaw or Hermes, which the app may name. */
   importedFrom?: "openclaw" | "hermes";
+  /** On the engine: it came with its bot from another computer. */
+  movedHere?: true;
   /**
    * On an engine that keeps briefs: `brief`, a routine whose runs write the person a brief in its
    * bot's chat. Absent on every other routine, as are `reads` and `deliver`.
@@ -183,6 +248,17 @@ export type Routine = {
   reads?: BriefRead[];
   /** A brief's: where it goes. */
   deliver?: BriefDelivery;
+  /**
+   * On an engine that keeps them: the ids of the files each run is given, and how many of those are
+   * gone; absent for none. Their names are read for one routine at a time (`RoutineWhole`).
+   */
+  fileIds?: string[];
+  lostFiles?: number;
+  /**
+   * The files themselves: in one routine's read, and in the state only of an app that doesn't read
+   * them as a routine opens, such as the iPhone's, which then has no `fileIds`.
+   */
+  files?: RoutineFile[];
   /**
    * On an engine several people share, its words are another person's: they can't be changed here,
    * nor the routine run now.
@@ -197,6 +273,28 @@ export type Routine = {
   gated: boolean;
   updatedAt: number | null;
 };
+
+/** A routine as one read gives it, with the files it keeps. */
+export type RoutineWhole = Routine;
+
+/** The routine with these files, in order, and what the state holds of them. */
+export function withRoutineFiles(
+  routine: RoutineWhole,
+  files: RoutineFile[] | undefined,
+): RoutineWhole {
+  const { files: _files, fileIds: _ids, lostFiles: _lost, ...bare } = routine;
+  if (files === undefined || files.length === 0) return bare;
+  const lost = files.filter((file) => file.lost).length;
+  return {
+    ...{ ...bare, files, fileIds: files.map((file) => file.id) },
+    ...(lost > 0 && { lostFiles: lost }),
+  };
+}
+
+/** The routine as the Mac's state holds it: its files left out, their ids kept. */
+export function withoutRoutineFiles({ files: _, ...routine }: RoutineWhole): Routine {
+  return routine;
+}
 
 export type RoutinesState = {
   status: "idle" | "loading" | "loaded" | "error";
@@ -235,6 +333,8 @@ export const initialRoutinesState: RoutinesState = {
 };
 
 export type RoutineRun = {
+  /** The local subscription the engine says could not sign in. */
+  signIn?: string;
   jobId: string;
   runId: string | null;
   runAt: number;
@@ -243,6 +343,8 @@ export type RoutineRun = {
   status: "ok" | "error" | "skipped" | "other";
   /** On the engine, for a skipped run: why. */
   skip?: RoutineSkip;
+  /** On the engine, for a missed run (`skip`): why, where it knows. */
+  missed?: MissedWhy;
   /** On the engine: its computer disconnected first, so how it went isn't known; `error` says so. */
   cutOff?: true;
   completion: "succeeded" | "failed" | "unknown" | null;
@@ -264,8 +366,15 @@ export type RoutineRun = {
    */
   turn?: "running" | "done" | "no-brief" | "stopped";
   waiting?: true;
+  /** The helper's chat when it holds the decision. The run's own conversation stays in sessionKey. */
+  waitingSessionKey?: string;
   /** On the engine, while that turn hasn't begun: the other computer it was sent for. */
   waitsFor?: string;
+  /** On the engine, while that turn hasn't begun: what it waits for, and its chat's title. */
+  waitsOn?: RunWait;
+  waitsIn?: string;
+  /** With them, when it was due, for one the schedule started. */
+  waitsDue?: number;
   /** On the engine, that turn's id, which its run in the task goes by. */
   turnId?: string;
 };
@@ -601,6 +710,13 @@ export type RoutineFields = {
   schedule: RoutineSchedule;
   target: Routine["target"];
   delivery: Routine["delivery"];
+  /**
+   * The files it keeps, in order; absent for none. In an edit, absent leaves the ones it has, as from
+   * an editor that doesn't show them.
+   */
+  files?: RoutineFile[];
+  /** With no `files`: the ids of those it has, where they weren't read. Never the same as none. */
+  fileIds?: string[];
 };
 
 export type NewRoutine = RoutineFields & { botId: string };
@@ -653,20 +769,20 @@ export type RoutineWrite =
    * The change this write made, as its Undo must name it, or null if it changed nothing.
    * Absent on a gateway or an engine without the corresponding guard.
    */
-  | { status: "saved"; routine: Routine; change?: string | null }
+  | { status: "saved"; routine: RoutineWhole; change?: string | null }
   /**
    * Nothing was sent: this connection has no admin access, no connection, no
    * confirmed gateway identity yet, or the viewer that asked has gone away.
    */
   | { status: "not-sent"; reason: "admin" | "offline" | "gateway" | "changed" }
-  | { status: "refused"; error: string }
+  | { status: "refused"; error: string; existingBrief?: Routine }
   /** Sent, with no answer that settles it: it may or may not have landed. */
   | { status: "unknown"; error: string }
   /**
    * It was changed elsewhere since the editor opened: nothing was written, or, where `current` is
    * newer than this write, it changed again after it.
    */
-  | { status: "conflict"; current: Routine }
+  | { status: "conflict"; current: RoutineWhole }
   | { status: "deleted" };
 
 /** What a read shows of a save whose answer never came. Reads only. */
@@ -674,11 +790,11 @@ export type RoutineSaveCheck =
   /** No routine from this draft, or the edited routine is gone. */
   | { status: "missing" }
   /** It reads as the save would leave it: maybe this save, maybe the same change made elsewhere. */
-  | { status: "matches"; routine: Routine }
+  | { status: "matches"; routine: RoutineWhole }
   /** It reads as it did before the save, which may not have been applied yet. */
   | { status: "unchanged" }
   /** Neither: something else changed it. */
-  | { status: "changed"; routine: Routine };
+  | { status: "changed"; routine: RoutineWhole };
 
 /** A save in doubt as it was sent: a create's fields, or an edit as `update` was given it. */
 export type SentRoutine =
@@ -691,12 +807,12 @@ export type SentRoutine =
  * for display, so an instruction the save wrote is compared in full, and one
  * it left alone as both sides show it.
  */
-export function savedAs(routine: Routine, text: string, sent: SentRoutine): RoutineSaveCheck {
+export function savedAs(routine: RoutineWhole, text: string, sent: SentRoutine): RoutineSaveCheck {
   let wrote = "input" in sent ? sent.input : sent.expected;
   let wholeText = true;
   if (!("input" in sent)) {
     // As `update` writes it: the target is never changed, only fields edited from the original.
-    const fields = { ...sent.edit, target: sent.original.target };
+    const fields = { ...withFilesOf(sent.original, sent.edit), target: sent.original.target };
     const written = changedFields(sent.original, fields);
     wrote = { ...wrote, ...Object.fromEntries(written.map((key) => [key, fields[key]])) };
     wholeText = written.includes("text");
@@ -800,21 +916,57 @@ export function sameSchedule(a: RoutineSchedule, b: RoutineSchedule): boolean {
 }
 
 /** Its fields, with the version they were read at (`change`), which no field comparison reads. */
-export function fieldsOf(routine: Routine): RoutineFields & Pick<Routine, "change"> {
+export function fieldsOf(routine: RoutineWhole): RoutineFields & Pick<Routine, "change"> {
   return {
     name: routine.name,
     text: routine.text,
     schedule: routine.schedule,
     target: routine.target,
     delivery: routine.delivery,
+    ...filesIn(routine),
     ...(routine.change === undefined ? {} : { change: routine.change }),
   };
 }
 
+type Files = Pick<RoutineFields, "files" | "fileIds">;
+
+/** What is known of its files: the files, else their ids; nothing for none. */
+export const filesIn = ({ files, fileIds }: Files): Files =>
+  files !== undefined ? { files } : fileIds?.length ? { fileIds } : {};
+
+/** Whether it has files that weren't read. */
+export const filesUnread = ({ files, fileIds }: Files): boolean =>
+  files === undefined && (fileIds?.length ?? 0) > 0;
+
+/** An edit with the files of what it was made from, when it says nothing of them. */
+export function withFilesOf(original: RoutineFields, edit: RoutineFields): RoutineFields {
+  if (edit.files !== undefined) return edit;
+  const { fileIds: _, ...said } = edit;
+  return { ...said, ...filesIn(original) };
+}
+
+type FileId = Pick<RoutineFile, "id" | "from">;
+
+/** The same files in the same order: a saved one is also the file it was copied from, never a namesake. */
+export const sameRoutineFiles = (a: readonly FileId[] = [], b: readonly FileId[] = []): boolean =>
+  a.length === b.length &&
+  a.every((file, at) => {
+    const other = b[at]!;
+    return file.id === other.id || file.from === other.id || file.id === other.from;
+  });
+
+/** Its files by their ids, which name exact bytes, whether they were read or not. */
+export const fileIdsIn = ({ files, fileIds = [] }: Files): readonly FileId[] =>
+  files ?? fileIds.map((id) => ({ id }));
+
 /** The fields of `b` that differ from `a`. */
 export function changedFields(a: RoutineFields, b: RoutineFields): Array<keyof RoutineFields> {
-  return (["name", "text", "schedule", "target", "delivery"] as const).filter((key) =>
-    key === "schedule" ? !sameSchedule(a.schedule, b.schedule) : a[key] !== b[key],
+  return (["name", "text", "schedule", "target", "delivery", "files"] as const).filter((key) =>
+    key === "schedule"
+      ? !sameSchedule(a.schedule, b.schedule)
+      : key === "files"
+        ? !sameRoutineFiles(fileIdsIn(a), fileIdsIn(b))
+        : a[key] !== b[key],
   );
 }
 

@@ -249,6 +249,53 @@ async function freeModelsOffered(page: Page, owner: boolean) {
   );
 }
 
+/** Codex ready on this Mac, Claude Code not there, and OpenCode as `openCode` says. */
+async function openCodeIs(page: Page, openCode: "not-found" | "ready") {
+  await page.evaluate(
+    (openCode) =>
+      (
+        window as unknown as {
+          clawtrateFixture: { setState(change: (state: ClawtrateState) => ClawtrateState): void };
+        }
+      ).clawtrateFixture.setState((state) => ({
+        ...state,
+        connection: { ...state.connection, scopes: ["read", "operate", "manage", "owner"] },
+        accounts: {
+          ...state.accounts,
+          accounts: [
+            ...state.accounts.accounts.filter((each) => each.provider !== "opencode"),
+            {
+              ...state.accounts.accounts[0]!,
+              id: "opencode:opencode",
+              provider: "opencode",
+              title: "OpenCode",
+              detail: "Through OpenCode.",
+              status: openCode === "ready" ? ("ok" as const) : ("not-found" as const),
+            },
+          ],
+          models: [
+            ...state.accounts.models.filter((each) => each.provider !== "opencode"),
+            { ...state.accounts.models[0]!, provider: "opencode", name: "OpenCode picks" },
+          ],
+        },
+        engineAgents: (["claude", "codex", "opencode"] as const).map((agent) => ({
+          agent,
+          state: { claude: "not-found" as const, codex: "ready" as const, opencode: openCode }[
+            agent
+          ],
+          canInstall: true,
+          canSignIn: agent !== "opencode",
+          installCommand: null,
+          installing: false,
+          installUnfinished: false,
+          signingIn: false,
+          lastSignIn: null,
+        })),
+      })),
+    openCode,
+  );
+}
+
 /**
  * OpenCode there and signed in, but too old for any bot (`runs`) or for one that asks (`asks`), or
  * of a version no bot runs on yet.
@@ -696,12 +743,68 @@ for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone
       await choices.getByRole("button", { name: "Set up OpenCode" }).click();
       const firstRun = page.getByTestId("first-run");
       await expect(newBot(page)).toHaveCount(0);
-      await expect(firstRun.getByRole("button", { name: "Enable free models" })).toBeVisible();
+      await expect(firstRun.getByRole("button", { name: "Enable these models" })).toBeVisible();
       await expect(firstRun).toContainText(
-        "To use one for this bot, choose OpenCode when you return to Runs on.",
+        "These models will be available to all bots on this Mac.",
       );
       await firstRun.getByRole("button", { name: "Done" }).click();
       await expect(newBot(page).getByRole("heading", { name: "Runs on", level: 2 })).toBeVisible();
+    });
+
+    test("#7491: Set up opens Claude Code directly and Escape keeps the whole New bot draft", async ({
+      page,
+    }) => {
+      const choices = await accountStep(page);
+      await openCodeIs(page, "ready");
+      const request = newBot(page).getByRole("textbox", { name: "First request" });
+      await request.fill("Plan a walk.");
+      await choices.getByRole("button", { name: "Set up Claude Code" }).click();
+      const setup = page.getByTestId("first-run");
+      await expect(setup.getByRole("heading", { name: "Set up Claude Code" })).toBeVisible();
+      await expect(setup.locator("[data-agent]")).toHaveCount(1);
+      await expect(setup.getByRole("button", { name: "Install Claude Code" })).toBeVisible();
+      await expect(setup.getByRole("button", { name: /Set up/ })).toHaveCount(0);
+      await expect(setup).toContainText("Needs a paid Claude plan");
+      await page.keyboard.press("Escape");
+      await expect(request).toHaveValue("Plan a walk.");
+      await expect(choices.getByRole("radio", { name: CODEX })).toBeChecked();
+      await newBot(page).getByRole("button", { name: "Back to the picture" }).click();
+      await expect(newBot(page).getByRole("textbox", { name: "Name" })).toHaveValue("Viral");
+      await expect(newBot(page).getByRole("textbox", { name: "What is it for?" })).toHaveValue(
+        "Keeps my notes in order.",
+      );
+      expect((await commands(page)).filter((c) => c.type === "installAgent")).toEqual([]);
+    });
+
+    test("#6980: Set up beside an agent that isn't on this Mac opens its row, in view, and Done comes back to what was typed", async ({
+      page,
+    }) => {
+      const choices = await accountStep(page);
+      await openCodeIs(page, "not-found");
+      const request = newBot(page).getByRole("textbox", { name: "First request" });
+      await request.fill("Plan a walk.");
+      const openCode = choices.locator('[data-value="opencode:opencode"]');
+      await expect(openCode).toBeDisabled();
+      await expect(openCode).toContainText("Not on this Mac");
+      const setUp = choices.getByRole("button", { name: "Set up OpenCode" });
+      await setUp.click();
+      await expect(newBot(page)).toHaveCount(0);
+      const firstRun = page.getByTestId("first-run");
+      const row = firstRun.locator('[data-agent="opencode"]');
+      await expect(row.getByRole("button", { name: "Install OpenCode" })).toBeVisible();
+      await picture(firstRun, `new-bot-engine-set-up-missing-dark-${size.name}.png`);
+      await firstRun.getByRole("button", { name: "Done" }).click();
+      await expect(choices.getByRole("radio", { name: CODEX })).toBeChecked();
+      // In a low window the rows above it don't keep it out of sight.
+      await page.setViewportSize({ width: size.width, height: 420 });
+      await setUp.click();
+      await expect(row.getByRole("button", { name: "Install OpenCode" })).toBeInViewport();
+      await openCodeIs(page, "ready");
+      await firstRun.getByRole("button", { name: "Done" }).click();
+      await expect(request).toHaveValue("Plan a walk.");
+      await expect(setUp).toHaveCount(0);
+      await expect(openCode).toBeChecked();
+      await expect(newBot(page).getByTestId("create")).toBeEnabled();
     });
 
     test("a person who isn't an Owner reads on Runs on that OpenCode is an Owner's to set up, with nothing to press", async ({
@@ -1308,7 +1411,11 @@ test("#3734: a lost Create, after a reconnect to the same engine, goes again wit
       if (command.type !== "createBot") return invoke(command);
       fixture.creates.push(command);
       if (fixture.creates.length === 1)
-        return Promise.reject(new Error("The engine didn't confirm it."));
+        return Promise.reject(
+          new Error(
+            "Your bots' computer didn't confirm this. Check whether it changed before you try again.",
+          ),
+        );
       return new Promise(() => {});
     }) as ClawtrateBridge["invoke"];
     bridge.setState((state) => ({
@@ -1405,7 +1512,11 @@ test("#3931: a lost Create waits while the window is on another machine: New bot
       fixture.creates.push(command);
       // The first Create's answer is lost; the next waits.
       if (fixture.creates.length === 1)
-        return Promise.reject(new Error("The engine didn't confirm it."));
+        return Promise.reject(
+          new Error(
+            "Your bots' computer didn't confirm this. Check whether it changed before you try again.",
+          ),
+        );
       return new Promise(() => {});
     }) as ClawtrateBridge["invoke"];
   });
@@ -1452,3 +1563,169 @@ test("#3931: a lost Create waits while the window is on another machine: New bot
   expect(again).toEqual({ ...pressed!, stamp: again!.stamp });
   expect(again!.stamp.gatewayId).toBe("studio-engine");
 });
+
+async function offerProject(page: Page) {
+  await page.evaluate(() => {
+    const bridge = (window as unknown as HomesFixture).clawtrateFixture;
+    const invoke = bridge.invoke.bind(bridge);
+    bridge.chooseFolder = async () => "/Projects/Garden";
+    bridge.invoke = ((command: BridgeCommand) =>
+      command.type === "previewBotFolder"
+        ? Promise.resolve({
+            path: command.path,
+            name: "Garden",
+            job: "Grow herbs.",
+            instructions:
+              "Check the forecast before watering.\n\nThe project is in /Projects/Garden.\nIts skills: Sowing, Plan when to plant.",
+            sources: ["AGENTS.md", "README.md", "skills/sowing/SKILL.md"],
+            left: ["CLAUDE.md is a link, so it was left out."],
+          })
+        : invoke(command)) as ClawtrateBridge["invoke"];
+    bridge.setState((state) => ({
+      ...state,
+      projectFolders: true,
+      connection: { ...state.connection, scopes: [...state.connection.scopes, "owner"] },
+    }));
+  });
+}
+
+test("#8115: edited project words survive a reconnect and closing New bot until the engine withdraws access", async ({
+  page,
+}) => {
+  await openFixture(page, `scene=main&${OTTO_DISK}&access=admin`);
+  await onEngine(page);
+  await offerProject(page);
+  await page.keyboard.press("ControlOrMeta+n");
+  const dialog = newBot(page);
+  await dialog.getByRole("button", { name: "From a folder" }).click();
+  const instructions = dialog.getByRole("textbox", { name: "Instructions" });
+  await instructions.fill("Only water the herbs.");
+  const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+  await name.fill("Mint");
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    "Only water the herbs.",
+  );
+  await reconnect(page, "dropped");
+  await expect(instructions).toBeDisabled();
+  await expect(instructions).toHaveValue("Only water the herbs.");
+  await reconnect(page, "greeted");
+  await reconnect(page, "read");
+  await expect(instructions).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+n");
+  await expect(name).toHaveValue("Mint");
+  await expect(instructions).toHaveValue("Only water the herbs.");
+  await page.evaluate(() =>
+    (window as unknown as HomesFixture).clawtrateFixture.setState(
+      ({ projectFolders: _off, ...state }) => state,
+    ),
+  );
+  await expect(instructions).toHaveCount(0);
+  await offerProject(page);
+  await expect(dialog.getByRole("button", { name: "From a folder" })).toBeVisible();
+  await expect(name).toHaveValue("");
+});
+
+test("#8115: the first bot keeps its edited project through Set up an agent and a dropped connection", async ({
+  page,
+}) => {
+  await openFixture(page, "scene=first-bot&access=admin&accounts=none");
+  await onEngine(page);
+  await noneReady(page);
+  const welcome = page.getByTestId("first-run");
+  const skip = welcome.getByRole("button", { name: "Skip for now" });
+  await skip.click();
+  await expect(welcome).toHaveCount(0);
+  await offerProject(page);
+  await page.keyboard.press("ControlOrMeta+n");
+  const dialog = newBot(page);
+  await dialog.getByRole("button", { name: "From a folder" }).click();
+  const instructions = dialog.getByRole("textbox", { name: "Instructions" });
+  await instructions.fill("Water at dawn.");
+  await dialog.getByRole("button", { name: SET_UP_AGENTS }).click();
+  await expect(dialog).toHaveCount(0);
+  await skip.click();
+  await expect(instructions).toHaveValue("Water at dawn.");
+  await reconnect(page, "dropped");
+  await expect(instructions).toBeDisabled();
+  await expect(dialog.locator('[data-testid="create"]:enabled')).toHaveCount(0);
+  await reconnect(page, "greeted");
+  await reconnect(page, "read");
+  await page.evaluate(() =>
+    (window as unknown as HomesFixture).clawtrateFixture.setState((state) => {
+      const { gatewayId, target, connectedAt } = state.connection;
+      return {
+        ...state,
+        accounts: { ...state.accounts, readOn: { gatewayId, target, connectedAt } },
+      };
+    }),
+  );
+  await expect(instructions).toBeEnabled();
+  await expect(instructions).toHaveValue("Water at dawn.");
+});
+
+test("#8115: changing the bot's computer discards the previous computer's project", async ({
+  page,
+}) => {
+  await chooseMachine(page);
+  await page.keyboard.press("Escape");
+  const dialog = newBot(page);
+  await dialog.getByRole("button", { name: "Back to the picture" }).click();
+  await offerProject(page);
+  await dialog.getByRole("button", { name: "From a folder" }).click();
+  await dialog.getByRole("textbox", { name: /Folder path on/ }).fill("/Projects/Garden");
+  await dialog.getByRole("button", { name: "Read folder" }).click();
+  const instructions = dialog.getByRole("textbox", { name: "Instructions" });
+  await instructions.fill("Water at dawn.");
+  await dialog.getByRole("button", { name: "Next" }).click();
+  await machine(page).press("ArrowDown");
+  await dialog.getByRole("menuitemradio", { name: /Laptop.*Offline/ }).click();
+  await expect(dialog.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Wren");
+  await expect(instructions).toHaveCount(0);
+});
+
+for (const size of SIZES.filter(({ name }) => name === "1440" || name === "phone")) {
+  for (const theme of ["dark", "light"] as const) {
+    test.describe(`A project in New bot at ${size.name} in ${theme}`, () => {
+      test.use(contextFor(size, theme));
+      test("#8115: the Mac folder picker leaves a typed job and shows editable instructions and omitted files", async ({
+        page,
+      }) => {
+        await openFixture(page, `scene=main&${OTTO_DISK}&access=admin`, theme);
+        await onEngine(page);
+        await page.keyboard.press("ControlOrMeta+n");
+        const dialog = newBot(page);
+        const choose = dialog.getByRole("button", { name: "From a folder" });
+        await expect(dialog).toBeVisible();
+        await expect(choose).toHaveCount(0);
+        await offerProject(page);
+        const job = dialog.getByRole("textbox", { name: "What is it for?" });
+        await job.fill("Plan my vegetable garden.");
+        await choose.focus();
+        await page.keyboard.press("Enter");
+        const text = dialog.getByRole("textbox", { name: "Instructions" });
+        await expect(text).toBeFocused();
+        await expect(job).toHaveValue("Plan my vegetable garden.");
+        await expect(dialog.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
+          "Garden",
+        );
+        const read = dialog.getByRole("button", { name: "What was read" });
+        const skipped = dialog.getByText("CLAUDE.md is a link, so it was left out.");
+        await expect(skipped).toBeHidden();
+        await expect(read).toHaveAttribute("aria-expanded", "false");
+        await picture(page, `new-bot-project-${theme}-${size.name}.png`);
+        await read.press("Enter");
+        await expect(read).toHaveAttribute("aria-expanded", "true");
+        await expect(
+          dialog.getByText("Read AGENTS.md, README.md, skills/sowing/SKILL.md"),
+        ).toBeVisible();
+        await expect(skipped).toBeVisible();
+        await dialog.getByRole("button", { name: "Clear", exact: true }).click();
+        await expect(choose).toBeFocused();
+        await expect(job).toHaveValue("Plan my vegetable garden.");
+        await expect(text).toHaveCount(0);
+      });
+    });
+  }
+}

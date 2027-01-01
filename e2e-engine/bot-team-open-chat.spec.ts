@@ -173,7 +173,7 @@ test('#4322: a message to a bot by "@" goes to it alone, with what was said in t
   await expect(said(page, "Pip")).toHaveCount(1);
 });
 
-test('#6678: Through the lead, "@" marks a bot outside the team, and one chosen gets that message alone', async ({
+test('#6678 #6679: Through the lead, "@" marks a bot outside the team, and one chosen is named by the box and Send and gets that message alone', async ({
   page,
 }) => {
   await talk(page, "Outside", "lead");
@@ -181,6 +181,11 @@ test('#6678: Through the lead, "@" marks a bot outside the team, and one chosen 
   await expect(page.getByTestId("transcript")).toContainText("The rest is fine.");
   await expect(page.getByTestId("stop")).toHaveCount(0);
   const before = own.turns.length;
+  const goesTo = async (name: string) => {
+    await expect(box(page)).toHaveAccessibleName(`Message ${name}`);
+    await expect(page.getByTestId("send")).toHaveAccessibleName(`Send to ${name}`);
+  };
+  await goesTo("Pip");
   await box(page).focus();
   await page.keyboard.type("@");
   const row = (name: string) => page.getByTestId("composer-menu").locator(`[data-name="${name}"]`);
@@ -191,9 +196,12 @@ test('#6678: Through the lead, "@" marks a bot outside the team, and one chosen 
   await expect(row("Wren")).toContainText("Not in this team");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("hand-to")).toContainText("Wren isn't in this team.");
+  await goesTo("Wren");
   await page.keyboard.type("How many rooms?");
+  await goesTo("Wren");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("transcript")).toContainText("It has three rooms.");
+  await goesTo("Pip");
   expect(own.turns).toHaveLength(before + 1);
   expect(own.turns.at(-1)).toContain("How many rooms?");
   expect(own.contexts.at(-1) ?? "").not.toContain("The rest is fine.");
@@ -253,7 +261,7 @@ test("#4322: Stop all ends the lead and both helpers, and the card says how it f
   const card = page.getByTestId("team-stopped");
   await expect(card.getByRole("listitem")).toHaveText([
     /^PipStopped after /,
-    /^JuneStopped while it waited for you\. Its request is closed$/,
+    /^JuneStopped while waiting$/,
     /^OttoStopped after /,
   ]);
   await expect(page.locator("[data-decision]")).toHaveCount(0);
@@ -299,4 +307,102 @@ test("#4322: a team that changes to a Team chat keeps its old chat as it was, wh
       [false, "open"],
     ]),
   );
+});
+
+test("#8111: a paused helper waits through reload while another answers, then resumes the same request", async ({
+  page,
+}) => {
+  await talk(page, "Visit plans");
+  const settings = async () => {
+    await page.getByTestId("team-heading").click();
+    await page.getByTestId("who-can-see").getByRole("button", { name: "Bot teams" }).click();
+    return page.getByTestId("team-roles");
+  };
+  const more = (await settings()).getByRole("button", { name: "More for Otto" });
+  await more.press("Enter");
+  const menu = page.getByRole("menu", { name: "More for Otto" });
+  const pause = menu.getByRole("menuitem", { name: "Pause", exact: true });
+  await expect(pause).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(pause).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+  await more.press("Space");
+  await expect(pause).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
+  const resume = page.getByRole("button", { name: "Resume Otto in this team" });
+  await expect(resume).toBeFocused();
+  await page.getByTestId("open-team-chat").click();
+  await expect(page.getByTestId("team-receives")).toContainText("Otto is paused");
+  const before = own.turns.length;
+  await box(page).focus();
+  await page.keyboard.type("How many rooms? @ot");
+  await expect(page.getByTestId("composer-menu-row").first()).toContainText("Only Otto answers");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("send")).toHaveAccessibleName("Send to Otto");
+  await expect(page.getByTestId("hand-to")).toContainText(
+    "Otto is paused. This message will wait.",
+  );
+  await page.keyboard.press("Enter");
+  await expect(band(page)).toContainText("Otto is paused");
+  await page.reload();
+  await expect(page.getByTestId("team-receives")).toContainText("Otto is paused");
+  await box(page).focus();
+  await page.keyboard.type("How many rooms? @ju");
+  await expect(page.getByTestId("composer-menu-row").first()).toContainText("Only June answers");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("send")).toHaveAccessibleName("Send to June");
+  await page.keyboard.press("Enter");
+  await expect(said(page, "June")).toContainText("It has three rooms.");
+  expect(own.turns).toHaveLength(before + 1);
+  await settings();
+  await resume.press("Enter");
+  await expect(more).toBeFocused();
+  await page.getByTestId("open-team-chat").click();
+  await expect(page.getByTestId("team-receives")).toHaveCount(0);
+  await expect(said(page, "Otto")).toContainText("It has three rooms.");
+  expect(own.turns).toHaveLength(before + 2);
+});
+
+test("#8111: through the lead a paused @ card stands still and the helper's own queue explains the wait", async ({
+  page,
+}) => {
+  const { teamId } = await talk(page, "Through the lead", "lead");
+  await viewer.call({
+    type: "pauseBotTeamHelper",
+    teamId,
+    botId: bots.June!,
+    revision: 1,
+    paused: true,
+    stamp: stampOf(viewer),
+  });
+  await expect(page.getByTestId("team-receives")).toContainText("June is paused");
+  await box(page).focus();
+  await page.keyboard.type("@ju");
+  await expect(page.getByTestId("composer-menu").locator('[data-name="June"]')).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("send")).toHaveAccessibleName("Send to June");
+  await page.keyboard.type("How many rooms?");
+  await page.keyboard.press("Enter");
+  const card = page.getByTestId("handed-card");
+  await expect(card).toBeVisible();
+  await expect(card.locator("summary")).toContainText("Paused");
+  await expect(card).not.toHaveAttribute("data-live", "");
+  await card.locator("summary").click();
+  await card.getByRole("button", { name: "Open in June" }).click();
+  await expect(box(page)).toHaveAccessibleName("Message June");
+  await write(page, "Ask about the garden too.");
+  const queue = page.getByTestId("shelf-row").filter({ hasText: "Ask about the garden too." });
+  await expect(queue).toContainText("June is paused on this team. Sends after Resume.");
+  await expect(queue.getByRole("button", { name: "Tell it now" })).toHaveCount(0);
+  await viewer.call({
+    type: "pauseBotTeamHelper",
+    teamId,
+    botId: bots.June!,
+    revision: 2,
+    paused: false,
+    stamp: stampOf(viewer),
+  });
+  await expect(queue).toHaveCount(0);
 });

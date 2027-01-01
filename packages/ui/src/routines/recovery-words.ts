@@ -15,6 +15,11 @@ export function teamPlace(state: ClawtrateState, task: Task): string | null {
   return `the team chat “${task.title}”${name} with ${members}`;
 }
 
+/** Whether the only scheduled time passed while the team was unavailable. */
+export function timePassed({ kind, at }: Routine["schedule"], now: number): boolean {
+  return kind === "at" && at !== null && Date.parse(at) <= now;
+}
+
 export const RECOVERY = {
   /** What a routine whose team needs a look says first, and the page's button for keeping it. */
   check: "Check the team before this runs again.",
@@ -31,6 +36,8 @@ export const RECOVERY = {
   once: "Run once now leaves it paused.",
   /** A one-time routine whose time went by as it was held. */
   passed: "Its one time has passed, so it can't be resumed.",
+  /** No answer came; the reason follows it. */
+  unread: "Couldn't check the original team chat.",
   someone: "Someone who can change this routine can resume it.",
   still: "Nothing changed. It's still paused.",
   resume: "Resume schedule",

@@ -78,7 +78,6 @@ import {
   p8Text,
   LOCKS_FOLDER,
   prepare as preparing,
-  PUSH_SENDER_URL,
   releaseStateFolder,
   publish,
   takeReleaseLock,
@@ -139,6 +138,7 @@ import {
   checkBetaFiles,
   makeLatestMac,
   releaseFolder,
+  PUSH_SENDER_URL,
 } from "../packaging/beta-files.ts";
 import { makeFeed } from "../packaging/feed.ts";
 import type { ReleaseRow } from "../packaging/site-feed.ts";
@@ -1230,6 +1230,17 @@ describe("preparing a beta from start to finish, with stand-ins for every tool",
       expect(text).toMatch(/Clawtrate\.app: its own engine is not built with https:\/\/\S+\.$/);
       expect(existsSync(join(place.staging, VERSION))).toBe(false);
     }
+  });
+
+  it("stages nothing from an app that has apps when CLAWTRATE_APPS=off asked for none", async () => {
+    vi.stubEnv("CLAWTRATE_APPS", "off");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const { runner, seen } = tools(builds(place.appDir));
+    const text = await stopped(() => prepare(runner, NOW, place));
+    expect(text).toMatch(/its own engine was built with apps on, and CLAWTRATE_APPS asks for them/);
+    // The build was given the setting: only what it made is wrong.
+    expect(seen.env).toMatchObject({ CLAWTRATE_APPS: "off" });
+    expect(existsSync(join(place.staging, VERSION))).toBe(false);
   });
 
   it("#3814: stages nothing from a universal app whose x86_64 slice carries no sign-in settings", async () => {

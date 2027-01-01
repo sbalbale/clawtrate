@@ -2,17 +2,20 @@
 // day, a page at a time. A run shows how it went and, once its bot replied, the opening of that
 // reply; it opens on its routine's page. The first page is read again as routines run.
 
+import { SignInButton } from "../setup/SignInButton.tsx";
 import {
   withOlderRuns,
   type Bot,
+  type ClawtrateState,
   type RoutineHistory,
   type RoutineHistoryRun,
   type RoutineRun,
 } from "@clawtrate/core";
 import { useState } from "react";
 import { Avatar } from "../Avatar.tsx";
+import { awayLine } from "../background-engine.ts";
 import { awayWait } from "../bots/works-on-words.ts";
-import { useBridge, useClawtrateState } from "../bridge.tsx";
+import { shallowEqual, useBridge, useClawtrateSelector } from "../bridge.tsx";
 import { ChevronIcon, ClockIcon } from "../icons.tsx";
 import { useKeyedRead } from "./read.ts";
 import { runTime } from "./runHistory.ts";
@@ -29,21 +32,34 @@ const clock = (ms: number) =>
 /** Where a run is named: that a person's Run now started it, or tried to. */
 export const STARTED_BY_HAND = "Started by hand";
 
+const awayOf = ({ connection }: ClawtrateState) => ({
+  asleep: awayLine(connection, "asleep"),
+  closed: awayLine(connection, "closed"),
+  unknown: awayLine(connection),
+});
+/**
+ * Why nothing ran on the computer in use, by what is known of it. Its words alone: the connection can
+ * be a new object each time a bot writes, and nothing is drawn again for that.
+ */
+export const useAway = () => useClawtrateSelector(awayOf, shallowEqual);
+
 /** How a run went, in a few words, and the tone it takes; once it went well, `reply` if given. */
 export function outcomeOf(
   run: RoutineRun,
   wait: string | undefined,
   reply: string | null = null,
+  /** Why nothing ran, for a missed one (`awayLine`). */
+  away?: string,
 ): { text: string; tone?: "warn" | "danger" } {
   if (run.waiting) return { text: "Waiting for you", tone: "warn" };
   if (run.status !== "ok") {
-    const { text, mark } = runOutcome(run, true);
+    const { text, mark } = runOutcome(run, true, wait, away);
     return { text, ...(mark === "failed" ? { tone: "danger" as const } : {}) };
   }
   if (run.turn === "running") return { text: wait ?? ENGINE_RUN.running };
   // Its reply may say otherwise, so what was recorded comes first.
-  if (run.turn === "no-brief")
-    return { text: [ENGINE_RUN["no-brief"], reply].filter(Boolean).join(" · ") };
+  if (run.turn === "no-brief" || run.turn === "stopped")
+    return { text: [ENGINE_RUN[run.turn], reply].filter(Boolean).join(" · ") };
   return { text: reply ?? ENGINE_RUN[run.turn ?? "started"] };
 }
 
@@ -68,7 +84,8 @@ export function History({
   onOpen: (run: RoutineHistoryRun) => void;
 }) {
   const bridge = useBridge();
-  const { workMachines } = useClawtrateState();
+  const workMachines = useClawtrateSelector((state) => state.workMachines);
+  const away = useAway();
   const readKey = `${gateway}:${target}:${bot ?? ""}:${revision}`;
   const [first, retry] = useKeyedRead(readKey, () =>
     bridge.invoke({ type: "readRoutineHistory", botId: bot, offset: 0 }),
@@ -131,7 +148,9 @@ export function History({
   const groups = new Map<string, RoutineHistoryRun[]>();
   for (const run of shown.runs) {
     const heading = dayHeading(run.runAt, now);
-    groups.set(heading, [...(groups.get(heading) ?? []), run as RoutineHistoryRun]);
+    const day = groups.get(heading);
+    if (day) day.push(run as RoutineHistoryRun);
+    else groups.set(heading, [run as RoutineHistoryRun]);
   }
   return (
     <div className="r-history" data-testid="history">
@@ -145,7 +164,7 @@ export function History({
               const owner = ownerOf(run.botId);
               const wait = awayWait(workMachines, run);
               // A run's reply, as its bot began it; else how its turn ended.
-              const outcome = outcomeOf(run, wait, run.summary);
+              const outcome = outcomeOf(run, wait, run.summary, away[run.missed ?? "unknown"]);
               // Pages follow the time recorded. A miss may have been due on an earlier day.
               const earlier =
                 run.skip === "missed" &&
@@ -181,7 +200,10 @@ export function History({
                         )}
                         {run.name}
                       </span>
-                      <span className="r-row-line">
+                      <span
+                        className="r-row-line"
+                        data-waits={(run.turn === "running" && wait !== undefined) || undefined}
+                      >
                         {owner.name} · {run.manual && `${STARTED_BY_HAND} · `}
                         <span data-tone={outcome.tone}>{outcome.text}</span>
                       </span>
@@ -189,6 +211,7 @@ export function History({
                     <time dateTime={new Date(at).toISOString()}>{time}</time>
                     <ChevronIcon className="icon r-chevron" />
                   </button>
+                  {run.signIn && <SignInButton subscription={run.signIn} />}
                 </li>
               );
             })}

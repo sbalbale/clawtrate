@@ -17,6 +17,7 @@ import {
   THEMES,
   type Theme,
 } from "./fixture.ts";
+import { STILL_MS } from "../packages/ui/src/cards/still.ts";
 import { TASK, type Fixture } from "./link-chips-helpers.ts";
 
 const WIDE = SIZES.find((size) => size.name === "1440")!;
@@ -785,6 +786,46 @@ test.describe("a call stays quiet", () => {
     await expect.poll(badge).toBe(before! + 1);
   });
 
+  test("#7243: replies heard behind Settings stay off the badge once the call has ended there", async ({
+    page,
+  }) => {
+    await open(page, "&calls=history&callspeech=on&notify=on&engine=on");
+    await callOn(page);
+    const badge = () => page.evaluate(() => (window as unknown as Host).clawtrateFixture.badge!);
+    const before = await badge();
+    await page.keyboard.press("ControlOrMeta+,");
+    await run(page, 100);
+    await expect(page.getByTestId("settings")).toBeVisible();
+    const replied = (later: number) =>
+      page.evaluate(
+        ({ key, later }) =>
+          (window as unknown as Host).clawtrateFixture.setState((state) => ({
+            ...state,
+            tasksByBot: {
+              ...state.tasksByBot,
+              otto: state.tasksByBot.otto!.map((task) =>
+                task.key === key ? { ...task, updatedAt: Date.now() + later, unread: true } : task,
+              ),
+            },
+          })),
+        { key: TASK, later },
+      );
+    await replied(1);
+    await run(page, 100);
+    expect(await badge()).toBe(before);
+    await endInRecord(page, "disconnected");
+    await run(page, 100);
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as Host).clawtrateNotifications?.callingTask),
+      )
+      .toBeNull();
+    expect(await badge()).toBe(before);
+    // What comes after the call is news.
+    await replied(1_000);
+    await expect.poll(badge).toBe(before + 1);
+  });
+
   test("#3535: a message typed during the call stays an ordinary message, and its reply isn't read aloud", async ({
     page,
   }) => {
@@ -1503,7 +1544,11 @@ for (const theme of THEMES)
         await expect(state(page)).toContainText("Waiting for you");
         await expect(hears(page)).toHaveText("Not listening · answer on the card");
         expect(await listener(page)).toMatchObject({ microphoneOn: false });
-        await expect(page.getByTestId("question-card")).toBeVisible();
+        const question = page.getByTestId("question-card");
+        await expect(question).toBeVisible();
+        // The call clock is paused. Show the question once its choices are available.
+        await run(page, STILL_MS);
+        await expect(question.getByRole("group").getByRole("button").first()).toBeEnabled();
         await shoot(page, "asking");
       });
 
