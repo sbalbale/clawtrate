@@ -3,6 +3,9 @@
 import type { MadeBy, Person, PersonRole } from "@clawtrate/core";
 import { clockTime } from "../format.ts";
 
+/** Settings opened at this row opens Invite itself. */
+export const INVITE_ROW = "invite-someone";
+
 export const PEOPLE_NAME = "People";
 
 /** The most of a joined device's name its notice shows. */
@@ -125,7 +128,6 @@ export const PEOPLE_WORDS = {
   waiting: (name: string) => `Waiting for ${name}`,
   waitingOwn: "Waiting for your device",
   copy: "Copy code",
-  copied: "Copied",
   cancelCode: "Cancel code",
   cancelFailed: "Couldn't cancel this code. It may still work. Press Cancel code again.",
   expired: "This code has expired.",

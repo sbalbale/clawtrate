@@ -273,7 +273,7 @@ export function noticeLineText(line: NoticeLine, bot: string): string {
     case "tool-server-failed":
       return `The tool server "${line.name}" didn't start.`;
     case "google-access":
-      return `${bot} can't use a Google account yet.`;
+      return `${bot} needs access to Google for this.`;
     case "tools-shadowed":
       return toolsShadowedText(bot, AGENT_NAMES[line.agent]);
     case "folder-tools-off":
@@ -1912,6 +1912,12 @@ const removed = (turn: Turn): NewEvent => ({
   payload: { turnId: turn.id, messageId: turn.messageId },
 });
 
+/** On the task a person's message was handed from, when `turn` is its first run and is removed. */
+export function neverBegan(state: StateView, turn: Turn): NewEvent[] {
+  const handoff = state.handoffTo(turn.id);
+  return handoff?.tool === "person" ? targetEnded(state, handoff, "stopped") : [];
+}
+
 /**
  * Whether a message the person sends, `spoken` when it is said on a call, or the `queued` one they
  * send on, may join the running turn. Once either has something said on a call, all of it must be
@@ -2172,7 +2178,7 @@ const PERSON: Record<string, Decider> = {
   "queued.cancel"(state, command) {
     const turn = state.turnOfMessage(text(command, "messageId") ?? "");
     if (turn?.status !== "queued") return { refused: NOT_WAITING };
-    return { events: [removed(turn)], effects: [] };
+    return { events: [removed(turn), ...neverBegan(state, turn)], effects: [] };
   },
 
   /**
@@ -2220,7 +2226,7 @@ const PERSON: Record<string, Decider> = {
       taskId: turn.taskId,
       payload: { messageId: message.id },
     };
-    return { events: [returned, removed(turn)], effects: [] };
+    return { events: [returned, removed(turn), ...neverBegan(state, turn)], effects: [] };
   },
 
   /**

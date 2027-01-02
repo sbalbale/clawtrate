@@ -24,6 +24,7 @@ import { ONLY_THEIRS } from "../src/chat/work.ts";
 import type { GoogleUse } from "../src/connections/accounts.ts";
 import { localPerson } from "../src/connections/record.ts";
 import { computerTool } from "../src/tools/computer.ts";
+import { connectApp } from "../src/tools/connect-app.ts";
 import { createFileStore, taskFileReader } from "../src/tools/files.ts";
 import { googleTools } from "../src/tools/google.ts";
 import { listTasks } from "../src/tools/list-tasks.ts";
@@ -63,7 +64,16 @@ import {
   recordPath,
   testRecord,
 } from "./helpers.ts";
-import { connect, manualClock, markOwn, owner, serve, type Frame, type Peer } from "./socket.ts";
+import {
+  connect,
+  manualClock,
+  markOwn,
+  owner,
+  serve,
+  until,
+  type Frame,
+  type Peer,
+} from "./socket.ts";
 
 const OWNERS: From = { allowed: "owner", owner: true };
 const PHONES: From = { allowed: "manage", owner: false };
@@ -232,13 +242,6 @@ function engine() {
 }
 
 let ids = 0;
-
-async function until(peer: Peer, match: (frame: Frame) => boolean): Promise<Frame> {
-  for (;;) {
-    const frame = await peer.next();
-    if (match(frame)) return frame;
-  }
-}
 
 async function request(peer: Peer, t: "command" | "call" | "read", kind: string, payload: Frame) {
   const id = `ask-${++ids}`;
@@ -2641,6 +2644,7 @@ describe("#3617: what each role may ask for", () => {
       "bot.picture",
       "bot.remove",
       "bot.restore",
+      "bots.removed",
       "bot.purge",
       "checkin.create",
       "checkin.team.create",
@@ -2893,6 +2897,7 @@ describe("#3617: what each role may ask for", () => {
         "set_run_time_limit",
         "copy_bot",
         "delete_bot",
+        "put_back_bot",
         "rename_device",
         "remove_device",
         "turn_sharing_off",
@@ -2911,6 +2916,7 @@ describe("#3617: what each role may ask for", () => {
         "sign_in_agent",
         "send_to_t3_thread",
         "start_t3_thread",
+        "set_t3_code",
       ],
       // The original owner's alone too, and changes nothing.
       ownersReads: [
@@ -2939,6 +2945,8 @@ describe("#3617: what each role may ask for", () => {
       ],
       // Theirs who connected the account.
       connected: ["read_calendar", "read_gmail", "save_gmail_draft", "send_gmail"],
+      // Refused in a turn with a Member's words, and changes nothing.
+      managersReads: ["read_usage"],
       // Refused in a turn with a Member's words: a bot's settings and routines, then its memory.
       managers: [
         "rename_bot",
@@ -2981,7 +2989,11 @@ describe("#3617: what each role may ask for", () => {
         "refresh_models",
         "list_bot_teams",
         "propose_bot_team",
+        "connect_google",
         "computer",
+        "connect_app",
+        // Opens nothing for a Member, and says who can.
+        "invite_someone",
       ],
     };
     const google = googleTools({ groups: ["calendar", "mail"] } as unknown as GoogleUse);
@@ -2989,6 +3001,7 @@ describe("#3617: what each role may ask for", () => {
       ...T3_CODE_TOOLS,
       ...google,
       computerTool(null).tool,
+      connectApp({ google: [], chat: [] }),
       setMacAccess,
       setMacLevel,
     ];

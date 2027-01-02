@@ -345,7 +345,7 @@ export function taskOf(task: ShellTask, bot: ShellBot | undefined): Task {
     ...(task.pinned ? { pinned: true } : {}),
     ...(task.isMain ? { isMain: true } : {}),
     ...(waitingFor ? { waitingFor: task.waitingFor as "approval" | "question" } : {}),
-    ...(asking === undefined ? {} : { asking }),
+    ...(asking === undefined ? {} : { asking, waitingSince: asking.createdAt }),
     ...openRequestsOf(task),
     ...(task.status === "waiting" &&
       task.liveHiddenQuestion === true && { liveHiddenQuestion: true }),
@@ -368,7 +368,7 @@ export function taskOf(task: ShellTask, bot: ShellBot | undefined): Task {
         ...(task.lastRun.asks === true && { asks: true as const }),
       },
     }),
-    ...(task.running && { running: task.running }),
+    ...(task.running && { running: task.running, runStartedAt: task.running.startedAt }),
     ...(task.waitsFor !== undefined && { waitsFor: task.waitsFor }),
     ...(task.sendsApart === true && { sendsApart: true as const }),
     ...(task.waitingApart && { waitingApart: task.waitingApart }),
@@ -427,7 +427,7 @@ function keep<T extends object>(held: readonly T[] | undefined, next: T[], id: (
 
 /**
  * What the first-run page reads of an agent's program: not its models, and its sign-in's line only
- * where the engine starts no sign-in for it, for the person to run.
+ * where the engine starts no sign-in for it, or the one it started waits long, for the person to run.
  */
 const agentOf = (agent: ShellAgent): EngineAgent => ({
   agent: agent.agent,
@@ -440,7 +440,8 @@ const agentOf = (agent: ShellAgent): EngineAgent => ({
   ...(agent.freeModels === undefined ? {} : { freeModels: agent.freeModels }),
   ...(agent.signInAccounts === undefined ? {} : { signInAccounts: agent.signInAccounts }),
   installCommand: agent.installCommand,
-  ...(!agent.canSignIn && agent.signInCommand !== null && { signInCommand: agent.signInCommand }),
+  ...((!agent.canSignIn || agent.signInSlow === true) &&
+    agent.signInCommand !== null && { signInCommand: agent.signInCommand }),
   installing: agent.installing,
   ...(agent.installStep === undefined ? {} : { installStep: agent.installStep }),
   ...(agent.installSize === undefined ? {} : { installSize: agent.installSize }),
@@ -448,6 +449,7 @@ const agentOf = (agent: ShellAgent): EngineAgent => ({
   installUnfinished: agent.installUnfinished,
   ...(agent.signedOutBecause === undefined ? {} : { signedOutBecause: agent.signedOutBecause }),
   ...(agent.launcherRefused === true && { launcherRefused: true }),
+  ...(agent.doesntStart === true && { doesntStart: true }),
   ...(agent.version === undefined ? {} : { version: agent.version }),
   ...(agent.programNeeds === undefined ? {} : { programNeeds: agent.programNeeds }),
   ...(agent.programUntried === undefined ? {} : { programUntried: agent.programUntried }),
@@ -462,6 +464,7 @@ const agentOf = (agent: ShellAgent): EngineAgent => ({
   ...(agent.updateFrom === undefined ? {} : { updateFrom: agent.updateFrom }),
   ...(agent.sameCopy === true && { sameCopy: true }),
   signingIn: agent.signingIn,
+  ...(agent.signInSlow === true && { signInSlow: true }),
   lastSignIn: agent.lastSignIn,
   // Absent from an engine that gives no mark: the page then keeps to what it saw running.
   ...(agent.lastSignInId === undefined ? {} : { lastSignInId: agent.lastSignInId }),

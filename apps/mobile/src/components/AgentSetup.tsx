@@ -10,6 +10,7 @@ import {
   FIRST_RUN_WORDS as W,
   installs,
   isOff,
+  isBroken,
   leadsWithCommand,
   NOT_THE_APP,
   onWindows,
@@ -40,6 +41,8 @@ export function Code({
   const [typed, setTyped] = useState("");
   const { agent } = row;
   const name = AGENT_FACTS[agent].name;
+  // Until this phone is connected again, a press would do nothing and say nothing.
+  const ready = setup.current();
   const open = () => {
     if (setup.current()) void Linking.openURL(held.url).catch(() => {});
   };
@@ -50,9 +53,9 @@ export function Code({
         <Txt selectable size={S["text-lg"]} style={{ fontFamily: FONTS.mono }}>
           {held.code}
         </Txt>
-        <Button label={W.openThePage} onPress={open} />
+        <Button label={W.openThePage} disabled={!ready} onPress={open} />
         {row.signsInBy !== undefined && (
-          <Button label={W.cancel} onPress={() => setup.cancel(held.key)} />
+          <Button label={W.cancel} disabled={!ready} onPress={() => setup.cancel(held.key)} />
         )}
         <Txt color="text-muted">{W.waitingForEntry}</Txt>
       </>
@@ -88,11 +91,16 @@ export function Code({
       <Button
         testID="setup-send"
         label={W.signIn}
-        disabled={!typed.trim()}
+        disabled={!typed.trim() || !ready}
         style={{ minHeight: TOUCH.taskRow }}
         onPress={submit}
       />
-      <Button label={W.openSignInPage} style={{ minHeight: TOUCH.taskRow }} onPress={open} />
+      <Button
+        label={W.openSignInPage}
+        disabled={!ready}
+        style={{ minHeight: TOUCH.taskRow }}
+        onPress={open}
+      />
     </>
   );
 }
@@ -137,7 +145,29 @@ export function AgentSetup({ state, setup }: { state: ClawtrateState; setup: Set
       ) : (
         <AgentUpdate state={state} row={row} busy={busy} />
       );
-    if (row.state === "unchecked") return <Txt color="text-muted">{W.unchecked(name)}</Txt>;
+    if (row.state === "unchecked" && !isBroken(row))
+      return <Txt color="text-muted">{W.unchecked(name)}</Txt>;
+    if (isBroken(row))
+      return (
+        <>
+          <Txt color="text-muted" size={S["text-sm"]}>
+            {W.doesntStart(name)}
+          </Txt>
+          {row.installCommand && (
+            <>
+              <Txt color="text-muted" size={S["text-sm"]}>
+                {W.installAgain(row)}
+              </Txt>
+              <AgentCommand command={row.installCommand} testID={`setup-copy-${agent}`} />
+            </>
+          )}
+          {setup.missedNow && row.sameCopy && (
+            <Txt color="text-muted" size={S["text-sm"]}>
+              {W.oldCopyFirst}
+            </Txt>
+          )}
+        </>
+      );
     if (row.freeModels === "offered") {
       const free = state.accounts.accounts.find(
         (each) => each.provider === agent && offersFreeModels(each),
@@ -165,12 +195,16 @@ export function AgentSetup({ state, setup }: { state: ClawtrateState; setup: Set
     const failure = held?.step === "said" ? held.words : null;
     const label = missing ? W.install(name) : W.signIn;
     const leads = leadsWithCommand(row);
+    const shell = onWindows(row.installCommand) ? "PowerShell" : "Terminal";
     const byHand =
       (leads && NOT_THE_APP[agent]) ||
       (command
         ? usesNpm(command)
           ? `${W.needsNode} ${W.nodeSite} ${W.afterNode(maker)}`
-          : W.runCommand(maker, onWindows(row.installCommand) ? "PowerShell" : "Terminal")
+          : // pi's command opens pi's own screen, where /login signs in.
+            agent === "pi" && !missing
+            ? W.piSignIn(shell)
+            : W.runCommand(maker, shell)
         : missing
           ? `Install ${name} on ${computer}, then press Check again.`
           : W.signInThere(name));
