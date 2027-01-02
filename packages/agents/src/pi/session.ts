@@ -51,8 +51,14 @@ export const CLOSED_EXIT_MS = LEAVE_MS + 1_000;
 /** A turn's failure when pi's last reply stopped at the model's output limit. */
 export const PI_OUTPUT_LIMIT_LINE = `${PI_NAME}'s reply reached the model's output limit and was cut off`;
 
-/** How long a turn waits for pi to answer words sent into the turn before it, before its prompt. */
+/**
+ * How long pi has to answer words sent into a turn once that turn has ended, and how long the next
+ * turn waits for that answer before its prompt.
+ */
 export const LATE_WORDS_WAIT_MS = 30_000;
+
+/** Why words sent into a turn failed once pi said its queue held them after that turn's run. */
+const RUN_ENDED_LINE = `${PI_NAME}'s run ended before it took the words`;
 
 /**
  * A picture larger than this goes by its path like any other file: a model takes a picture of at
@@ -104,12 +110,16 @@ export interface PiStarted {
   readonly signedOut?: (provider: string) => Promise<boolean | undefined>;
 }
 
-/** Words sent into a running turn, until pi takes them or the turn ends. */
+/** Words sent into a running turn, until pi takes them, or says it won't once the turn has ended. */
 interface Steer {
+  /** The words as pi's queue shows them. */
+  readonly message: string;
   /** pi holds them: it answered that it queued them, or its queue showed them. */
   queued: boolean;
   /** pi's queue showed them. */
   shown: boolean;
+  /** pi answered them. */
+  answered: boolean;
   /** Says once that pi has the words. */
   readonly written: () => void;
   /** Says that pi took them into its run. */
@@ -327,11 +337,10 @@ export class PiSession implements AgentSession {
       });
     const prompt = this.#prompt(forConversation(input, this.#resumed));
     // Words sent into the last turn are answered first, and those that came too late taken out.
-    const idle = await this.#lateWords();
+    const unsettled = await this.#lateWords();
     if (this.#turn !== turn) return;
-    if (!idle) {
-      const message = `${PI_NAME} didn't empty its queue of words that came too late`;
-      this.#end(turn, { failure: { kind: "other", message } });
+    if (unsettled !== undefined) {
+      this.#end(turn, { failure: { kind: "other", message: unsettled } });
       return void (await this.close());
     }
     // What a stopped turn sent to be set is read back first, so the model pi says is its own.
@@ -374,17 +383,24 @@ export class PiSession implements AgentSession {
   }
 
   /**
-   * Resolves once pi has answered the words sent into the last turn, or `LATE_WORDS_WAIT_MS` has
-   * passed, and once pi has emptied its queue of those that came after that turn's run settled, or
-   * `CANCEL_WAIT_MS` has. False when it had not emptied it then, or refused to.
+   * Resolves once pi has answered the words sent into the last turn, and has emptied its queue of
+   * those that came after that turn's run settled. Says why not when pi didn't answer them within
+   * `LATE_WORDS_WAIT_MS`, as they could still join the next run, or didn't empty its queue within
+   * `CANCEL_WAIT_MS`, or refused to.
    */
-  async #lateWords(): Promise<boolean> {
+  async #lateWords(): Promise<string | undefined> {
     if (this.#unanswered.size > 0) {
-      const answered = Promise.allSettled([...this.#unanswered]);
-      await Promise.race([answered, this.#clock.sleep(LATE_WORDS_WAIT_MS)]);
+      const answered = Promise.allSettled([...this.#unanswered]).then(() => true);
+      const waited = this.#clock.sleep(LATE_WORDS_WAIT_MS).then(() => false);
+      if (!(await Promise.race([answered, waited])))
+        return `${PI_NAME} didn't answer words sent into the last turn`;
     }
-    if (this.#clearing === undefined) return true;
-    return Promise.race([this.#clearing, this.#clock.sleep(CANCEL_WAIT_MS).then(() => false)]);
+    if (this.#clearing === undefined) return undefined;
+    const cleared = await Promise.race([
+      this.#clearing,
+      this.#clock.sleep(CANCEL_WAIT_MS).then(() => false),
+    ]);
+    return cleared ? undefined : `${PI_NAME} didn't empty its queue of words that came too late`;
   }
 
   /**
@@ -468,7 +484,7 @@ export class PiSession implements AgentSession {
     }
     turn.begin(true);
     // A stop that came while pi was getting ready found no run to abort: this one is.
-    if (turn.stopping) void this.#abort();
+    if (turn.stopping) void this.#abort(turn);
   }
 
   /** pi refused the prompt before any run: for want of a sign-in, by its own check, or other. */
@@ -515,42 +531,53 @@ export class PiSession implements AgentSession {
         told = true;
         input.written?.();
       };
+      // Settles once, and leaves the turn's open words then.
+      let done = false;
+      const settle = (how: () => void) => {
+        if (done) return;
+        done = true;
+        const at = turn.steers.indexOf(steer);
+        if (at !== -1) turn.steers.splice(at, 1);
+        how();
+      };
       const steer: Steer = {
+        message,
         queued: false,
         shown: false,
+        answered: false,
         written,
         taken: input.taken,
-        resolve,
-        reject,
+        resolve: () => settle(resolve),
+        reject: (error) => settle(() => reject(error)),
       };
       turn.steers.push(steer);
-      const drop = () => {
-        const at = turn.steers.indexOf(steer);
-        if (at === -1) return false;
-        turn.steers.splice(at, 1);
-        return true;
-      };
       const fields = { message, ...(images.length > 0 ? { images } : {}) };
       // Taken as it is read: pi's queue can say it took the words in the same read.
       const answered = (answer: PiAnswer) => {
         if (!("data" in answer)) return;
+        steer.answered = true;
         const { data } = answer;
         const disposition = isRecord(data) ? data.disposition : undefined;
         if (disposition === "queued") {
-          // The run had settled as they came: they wait in pi's queue for whatever runs next.
-          if (this.#turn !== turn) return this.#clearLeftWords();
+          // The run had settled as they came: they wait in pi's queue for whatever runs next, and
+          // are taken out of it untaken.
+          if (this.#turn !== turn) {
+            this.#clearLeftWords();
+            return steer.reject(new Error(RUN_ENDED_LINE));
+          }
           steer.queued = true;
           return written();
         }
         // Something of pi's own took the words, and nothing reaches the model.
-        if (drop()) resolve();
+        steer.resolve();
       };
       const sent = this.#rpc.request<unknown>("steer", fields, undefined, answered);
       const heard = sent.catch((error: unknown) => {
-        if (!drop()) return;
         if (error instanceof PiEndedError)
-          return reject(new UnansweredError(`${PI_NAME} ended before it said it took the words`));
-        reject(this.#error(error));
+          return steer.reject(
+            new UnansweredError(`${PI_NAME} ended before it said it took the words`),
+          );
+        steer.reject(this.#error(error));
       });
       this.#unanswered.add(heard);
       void heard.finally(() => this.#unanswered.delete(heard));
@@ -559,10 +586,14 @@ export class PiSession implements AgentSession {
 
   /**
    * Empties pi's queue, then aborts its run. Settles once pi answers the abort, which it does once
-   * it has nothing running, or once it can't.
+   * it has nothing running, or once it can't. pi's answer to the emptying lists the words it took
+   * out: words its queue showed that are not among them, its run took.
    */
-  #abort(): Promise<void> {
-    this.#rpc.request("clear_queue").catch(() => undefined);
+  #abort(turn: Turn): Promise<void> {
+    const cleared = (answer: PiAnswer) => {
+      if ("data" in answer && this.#turn === turn) this.#takenBeforeClear(turn, answer.data);
+    };
+    this.#rpc.request("clear_queue", {}, undefined, cleared).catch(() => undefined);
     return this.#rpc.request("abort", {}, undefined).then(
       () => undefined,
       () => undefined,
@@ -577,7 +608,7 @@ export class PiSession implements AgentSession {
     if (!turn.dispatched) return this.#end(turn, { outcome: "stopped" });
     if (!turn.stopping) {
       turn.stopping = true;
-      void this.#abort();
+      void this.#abort(turn);
       void this.#clock.sleep(CANCEL_WAIT_MS).then(() => {
         if (this.#turn === turn) this.#close({ outcome: "stopped" });
       });
@@ -717,6 +748,24 @@ export class PiSession implements AgentSession {
   }
 
   /**
+   * The words pi's queue showed before a stop that were no longer in it as the stop emptied it,
+   * which pi's answer lists: its run took them, first come first.
+   */
+  #takenBeforeClear(turn: Turn, data: unknown) {
+    if (!isRecord(data) || !Array.isArray(data.steering)) return;
+    const left = data.steering.filter((words): words is string => typeof words === "string");
+    for (const steer of turn.steers.filter((steer) => steer.shown)) {
+      const at = left.indexOf(steer.message);
+      if (at !== -1) {
+        left.splice(at, 1);
+        continue;
+      }
+      steer.taken?.();
+      steer.resolve();
+    }
+  }
+
+  /**
    * An extension's request. One that waits for an answer is answered as dismissed, as nobody can
    * answer it here, and the person is told; one that waits for none needs nothing.
    */
@@ -788,15 +837,23 @@ export class PiSession implements AgentSession {
     if (finished) for (const event of closed) this.#emit(event);
     for (const event of this.#open.settle(turn.id)) this.#emit(event);
     // Words pi still holds are taken out, so no later run takes them: its queue said which it took,
-    // and a run can settle with words it never took.
-    const held = turn.steers.some((steer) => steer.queued);
-    if (held && !turn.stopping) this.#clearLeftWords();
-    for (const steer of turn.steers.splice(0)) {
-      // Only pi's queue says what it took: words it never showed there may have been taken.
-      if (!steer.shown)
+    // and a run can settle with words it never took. A stop's own emptying can come before words
+    // sent just ahead of it land in the queue, so they are taken out again once the run settles.
+    if (turn.steers.some((steer) => steer.queued)) this.#clearLeftWords();
+    for (const steer of [...turn.steers]) {
+      if (steer.shown) steer.reject(new Error(RUN_ENDED_LINE));
+      // Only pi's queue says what it took: words it answered but never showed there may have been.
+      else if (steer.answered)
         steer.reject(new UnansweredError(`${PI_NAME} never said whether it took the words`));
-      else steer.reject(new Error(`${PI_NAME}'s run ended before it took the words`));
+      else {
+        // Not answered yet: pi's answer says whether they wait in its queue, untaken, unless it
+        // ends or gives none in time.
+        void this.#clock.sleep(LATE_WORDS_WAIT_MS).then(() => {
+          steer.reject(new UnansweredError(`${PI_NAME} never said whether it took the words`));
+        });
+      }
     }
+    turn.steers.splice(0);
     this.#emit(
       "failure" in ending
         ? { type: "turn_ended", turnId: turn.id, outcome: "failed", failure: ending.failure }

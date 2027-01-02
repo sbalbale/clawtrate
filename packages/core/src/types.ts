@@ -9,6 +9,7 @@ import type {
   TeamChat,
   TeamStopped,
 } from "./bot-teams.ts";
+import type { UpdateRoom } from "./desktop-updates.ts";
 import type { ShownWidget } from "./widgets.ts";
 import type { AppSummary } from "./apps.ts";
 import type { ReplyQuote } from "./quotes.ts";
@@ -220,6 +221,8 @@ export type ConnectionState = {
   botEdits?: boolean;
   /** A bot imported from a file can receive its files by creation receipt. */
   importFileTarget?: boolean;
+  /** A file given to a bot keeps its name in any language. False on an engine from before. */
+  givenNames?: boolean;
   /**
    * What bots can be made to ask about before each use (its welcome's `askFirst`): its own `tools`,
    * by name, and on each agent program its own (`own`), connected ones (`connected`), running
@@ -230,6 +233,8 @@ export type ConnectionState = {
   apps?: boolean;
   /** Deleting a bot keeps its saved apps on this engine. */
   appsStay?: boolean;
+  /** A deleted bot whose folder was kept can be put back in Settings on this engine. */
+  putsBack?: boolean;
   widgets?: boolean;
   /** Saved pages compare edits with the values they started from. */
   pageEdits?: boolean;
@@ -996,6 +1001,11 @@ export type Task = {
    * own, as what the task runs on was changed since that began, or it holds someone else's words.
    */
   sendsApart?: true;
+  /**
+   * On the engine, while a run of it goes on: the waiting messages that run can't be told, by their
+   * ids, as it holds someone else's words.
+   */
+  waitingApart?: string[];
   /**
    * On the engine, the machine its run in progress is on (`WorkMachine.id`), whatever its bot moved
    * to since; null for the engine's own computer. Absent with no run in progress, and from an engine
@@ -1787,7 +1797,7 @@ export type EngineAgent = {
   installing: boolean;
   /** What an install does now, while the engine knows it. */
   installStep?: InstallStep;
-  /** The size of its download, in the installer's own words, when it gives one. */
+  /** The size of its download, in the installer's own words, or how much of it is there (`45%`). */
   installSize?: string;
   /** It has gone on for half a minute. */
   installSlow?: true;
@@ -1800,6 +1810,11 @@ export type EngineAgent = {
    * it. Absent from an engine from before it.
    */
   launcherRefused?: true;
+  /**
+   * With `unchecked`: it is there and doesn't start, and `installCommand` installs that copy again.
+   * Absent from an engine from before it.
+   */
+  doesntStart?: true;
   /**
    * With `unknown`: not signed in, and all it can run are its own models, which the person has
    * `chosen` to use here or not yet (`offered`).
@@ -1828,11 +1843,13 @@ export type EngineAgent = {
   updateTo?: string;
   /** The same, where any later one will do too. */
   updateFrom?: string;
-  /** On Windows, too old: the last look found the same copy as the one before, not updated since. */
+  /** Too old, or not starting: the last look found the same copy as the one before, not changed since. */
   sameCopy?: true;
   /** The first number of the program's version, when that is a later one no bot runs on yet. */
   programUntried?: number;
   signingIn: boolean;
+  /** That sign-in has waited a while on its own page here, which may not have opened. */
+  signInSlow?: true;
   /** How the last sign-in the engine started ended. */
   lastSignIn: "finished" | "not-finished" | "code-refused" | "expired" | "failed" | null;
   /**
@@ -1943,6 +1960,8 @@ export type EngineUpdateState =
       detail?: EngineUpdateDetail;
       /** With `no-room`: how many bytes more have to be free, where the engine said it. */
       missing?: number;
+      /** With `no-room`: how many have to be free and how many are, where the engine said both. */
+      room?: UpdateRoom;
       ssh?: EngineUpdateSsh;
     };
 
@@ -2150,15 +2169,17 @@ export type AgentAskEnd =
   | { refused: string; kind?: AskEndKind | "connection-lost" };
 
 /**
- * How `signInAgent` started: the engine's own answer. An away one's address, and the device way's
- * code, are for the screen that asked alone: never kept in the state, a log or an error.
+ * How `signInAgent` started: the engine's own answer. An address, and the device way's code, are for
+ * the screen that asked alone: never kept in the state, a log or an error.
  */
 /**
  * `id`, on a start: that sign-in's own mark, which its end carries as the agent's `lastSignInId`;
- * absent from an engine that doesn't give one.
+ * absent from an engine that doesn't give one. `link`, on one whose page opens on this computer: that
+ * page's address, where its program printed one, and with `takesCode` the page can end on a code for
+ * `sendAgentSignInCode`.
  */
 export type AgentSignInStart =
-  | { result: "started" | "already"; id?: string }
+  | { result: "started" | "already"; id?: string; link?: string; takesCode?: true }
   | { result: "started"; id?: string; way: "paste"; url: string; expiresAt: number }
   | { result: "started"; id?: string; way: "device"; url: string; code: string; expiresAt: number }
   /**
@@ -2217,6 +2238,8 @@ export type BotChanger = { name: string; role: "owner" | "manager" };
 /** A bot someone else deleted: by whom, or for nobody known from which device, when that is known. */
 export type DeletedBot = {
   id: number;
+  /** Absent from an engine that can't put a bot back later. */
+  botId?: string;
   name: string;
   at: number;
   /** Its folder went too. */
@@ -2230,6 +2253,21 @@ export type DeletedBot = {
 };
 /** Newest first. With `wait`, whether one's folder goes too isn't known yet: read again. */
 export type DeletedBots = { bots: DeletedBot[]; wait?: boolean };
+/**
+ * A deleted bot that can be put back, deleted at `at`: how many routines stay paused then, which
+ * team routines of other bots do too, and, to the owner, whether it lost access to their accounts or a Slack or Discord link.
+ */
+export type RemovedBot = {
+  botId: string;
+  name: string;
+  at: number;
+  routines: number;
+  teamRoutines?: { bot: string; name: string }[];
+  accounts?: boolean;
+  links?: boolean;
+};
+/** Newest first. With `wait`, one may still be going for good: read again. */
+export type RemovedBots = { bots: RemovedBot[]; wait?: boolean };
 
 /**
  * A line the engine wrote in a task: `skill-left`, something in a place of the bot's skills left as
@@ -3368,6 +3406,8 @@ export interface ServiceLinksState {
   reachable: boolean;
   /** Not reachable because the engine is too old for the channel service: it has to be updated. */
   outdated?: true;
+  /** Where Clawtrate is added to a Discord server, so a mention there is heard. */
+  addToServer?: string;
   links: ServiceLink[];
   /**
    * The bots that can't be linked now, and why: the id of its agent, such as `codex`, when that
@@ -3380,6 +3420,8 @@ export interface ServiceLinksState {
    * sends it to that device alone: no other device of the person can finish it.
    */
   linking: ServiceLinking | null;
+  /** Which linking that is, while it is under way: a Cancel names the one it stands beside. */
+  linkingId?: string;
 }
 
 /** Where a link answers, by the service's own stable ids and as it names the place. */
@@ -3485,6 +3527,8 @@ export interface TaskServiceWait {
   place: string | null;
   /** The Slack workspace a channel is in, where the engine gave its name. Never of direct messages. */
   workspace?: string;
+  /** What distinguishes the linked channel in Settings, without its address. */
+  channel?: { linkedAt: number; sameName?: true; server?: string };
   /** When the message got here. */
   at: number;
 }
@@ -3492,6 +3536,8 @@ export interface TaskServiceWait {
 /** What waits, or what became of it, with its words: read for the open task and kept nowhere. */
 export interface ServiceWaitCard extends Omit<TaskServiceWait, "stands"> {
   stands: ServiceWaitStands;
+  /** The open channel, for the link to it on the card. */
+  link?: ServiceLink;
   /** It came in its person's own direct messages there. */
   direct?: true;
   /** The message it is about, as the task's transcript has it. */
@@ -3515,6 +3561,8 @@ export interface ServiceWaitCard extends Omit<TaskServiceWait, "stands"> {
     why: ServicePostFailure | null;
     /** What isn't there can go again. */
     again: boolean;
+    /** For how long after this was read, where that ends by itself. */
+    againMs?: number;
   };
   /**
    * It waits because the person asked, for an earlier request in the chat, to read the answers with
@@ -3554,10 +3602,13 @@ export type ServiceLinking =
   | ({
       step: "confirm";
       request: string;
+      person?: string;
       /** When the command or mention that chose the place was used; null where none chose it. */
       chosenAt: number | null;
       /** The person mentioned the app somewhere else since: the place stays the first. */
       laterIgnored: boolean;
+      /** A bot on another of their computers answers there, and stops once it is linked here. */
+      elsewhere?: true;
     } & ServiceLinkPlace)
   /** Confirmed: the engine is making the link. */
   | { step: "linking"; service: ChatServiceName; botId: string }
@@ -3565,10 +3616,11 @@ export type ServiceLinking =
   | { step: "linked"; service: ChatServiceName; linkId: string; appId?: string }
   /**
    * Ended with no link and nothing changed. `admin`: the workspace's admin has to approve the app
-   * first. `expired`: it took too long. `refused`: the service or the engine refused it.
+   * first. `expired`: it took too long. `refused`: the service or the engine refused it. `unsure`:
+   * no link either, but the bot on another of their computers may have stopped there (`elsewhere`).
    */
   | {
       step: "ended";
       service: ChatServiceName;
-      why: "cancelled" | "expired" | "admin" | "refused";
+      why: "cancelled" | "expired" | "admin" | "refused" | "outdated" | "unsure";
     };

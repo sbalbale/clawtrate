@@ -38,6 +38,7 @@ import {
   callFromStep,
   GATEWAY_CUT_NOTE,
   gatewayStamp,
+  activeRun,
   isActive,
   LIVE_UPDATES_NOT_STARTED,
   makeBotMainChat,
@@ -297,6 +298,7 @@ import {
 import { runUnfolds, withRunActivity, type ConversationRow } from "../presentation/run-activity.ts";
 import {
   othersRows,
+  holdsOf,
   withOutgoing,
   withTeam,
   type OutgoingRow,
@@ -532,7 +534,7 @@ function MessageOut({
         </SentFiles>
       )}
       note={shelf?.notes.get(row.id) ?? null}
-      onAction={(command) => shelf?.act(row.id, command)}
+      onAction={(command, to) => shelf?.act(row.id, command, to)}
     />
   );
 }
@@ -1451,8 +1453,8 @@ export function Chat({
   );
   const underfoot = hasComposer ? footHeight + footGap : 0;
   // Leave a reading area beside the keyboard, even with a multi-line draft at AX5.
-  const tightChat =
-    duo && stacked(fontScale) && keyboardHeight > 0 && windowHeight - keyboardHeight < 480;
+  const short = stacked(fontScale) && keyboardHeight > 0 && windowHeight - keyboardHeight < 480;
+  const tightChat = duo && short;
   // Where each row sits in its cell of the list, and the reader's place among the rows.
   const boxes = useRef(new Map<string, { y: number; width: number; height: number }>());
   const extent = useRef({ view: 0, content: 0 });
@@ -1785,6 +1787,7 @@ export function Chat({
   // Make routine's editor, over the chat: what is in the message box stays as it is.
   const [routine, setRoutine] = useState<Draft | null>(null);
   const actions = useMessageActions({
+    tightQuote: short,
     taskKey: task.key,
     transcript,
     botName: bot.name,
@@ -1936,6 +1939,8 @@ export function Chat({
       machine,
       steers,
       state.workMachines,
+      state.accounts,
+      state.runsHeld,
       state.connection,
       visibleChanges,
       cards?.ctx,
@@ -1967,6 +1972,7 @@ export function Chat({
                 steers,
                 state.workMachines,
                 still,
+                holdsOf(state, task.key),
               ),
               bot,
             ).map((row) =>
@@ -3036,6 +3042,7 @@ export function Chat({
             opened={opened}
             wait={wait}
             run={transcript?.runs.find((run) => run.id === row.card.runId)}
+            chatRuns={!!transcript && !!activeRun(transcript)}
             onOwn={state.connection.engine ? () => switchAnswer(row.id, true) : undefined}
             messageOnly={extras || filesAttached}
             onFieldFocus={fieldFocused}
@@ -3840,7 +3847,15 @@ export function Chat({
             {MESSAGE_ACTION_WORDS.reading}
           </Txt>
         )}
-        {hasComposer && actions.inlineQuote && <ClockRow>{actions.inlineQuote}</ClockRow>}
+        {hasComposer &&
+          actions.inlineQuote &&
+          (stacked(fontScale) ? (
+            <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+              <ClockRow>{actions.inlineQuote}</ClockRow>
+            </ScrollView>
+          ) : (
+            <ClockRow>{actions.inlineQuote}</ClockRow>
+          ))}
         {(!hasComposer || actions.inlineQuote) && settledLine(false)}
         {hasComposer && (
           <View style={actions.inlineQuote ? { display: "none" } : { flexShrink: 1 }}>
