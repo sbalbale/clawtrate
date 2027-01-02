@@ -191,6 +191,8 @@ export interface RunServeOptions {
   defaultPort?: number;
   /** How long a service's engine whose record is blocked waits before it ends to look again: `BLOCKED_MS`. */
   blockedMs?: number;
+  /** As `StartEngineOptions.homeWaitMs`; for tests. */
+  homeWaitMs?: number;
   /**
    * This computer's `work` home: the engine in its default home, the person's own, moves its bots
    * to the computer that home joined (`StartEngineOptions.workHome`). One given `--home` doesn't.
@@ -240,17 +242,6 @@ export function servedCommand(
 ): string | undefined {
   const typed = typedAs(programRoot, home, personHome);
   return typed && `sudo ${typed.program} pair --home ${typed.home}`;
-}
-
-/** What the person types on this computer to turn sharing off, its program as `servedCommand` has it. */
-export function sharingOffCommand(
-  programRoot: string | undefined,
-  home: string,
-  personHome: string,
-): string {
-  const typed = typedAs(programRoot, home, personHome);
-  const inHome = resolve(home) === defaultServeHome(personHome);
-  return `${typed?.program ?? "clawtrate-engine"} sharing off${inHome ? "" : ` --home ${typed?.home ?? home}`}`;
 }
 
 /**
@@ -334,7 +325,7 @@ export async function runServe(options: RunServeOptions): Promise<Serving> {
     ownerSecret: makeSecret(),
     waitForYes: "never",
     // No app is given the owner's credential, so none can turn sharing off.
-    sharingOffCommand: sharingOffCommand(options.programRoot, home, options.personHome),
+    sharingOffByApp: false,
     ...(command !== undefined && { administratorCommand: command }),
     ...(options.markTerminal && { markTerminal: options.markTerminal }),
     ...(options.markAdministrator && { markAdministrator: options.markAdministrator }),
@@ -361,6 +352,7 @@ export async function runServe(options: RunServeOptions): Promise<Serving> {
     ...(options.serial && { serial: options.serial }),
     ...(options.update && { update: options.update }),
     stop: options.stop,
+    ...(options.homeWaitMs !== undefined && { homeWaitMs: options.homeWaitMs }),
     ...(options.programRoot === undefined ? {} : { programRoot: options.programRoot }),
     // A line its output can't take, as once that output's reader has closed, ends nothing.
     log: logTo(options.stdout),

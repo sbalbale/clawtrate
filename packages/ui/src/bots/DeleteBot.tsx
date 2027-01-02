@@ -34,6 +34,7 @@ import {
   deleteOffer,
   finalLine,
   finalUndoLine,
+  putBackLaterLine,
   STOPS_WORK,
   folderLabel,
   folderOption,
@@ -47,6 +48,7 @@ import {
   ROUTINES_STOP,
   routinesUndoLine,
   routineStopLine,
+  TEAM_ROUTINES_PAUSE,
   undoable,
   undoLine,
   waitingLine,
@@ -554,7 +556,7 @@ export function DeleteBot({
               ))}
             </ul>
             {routines.on.some((each) => each.lead !== undefined) && (
-              <p className="b-hint">Team routines pause until you check the team.</p>
+              <p className="b-hint">{TEAM_ROUTINES_PAUSE}</p>
             )}
             {undo && <p className="b-hint">{routinesUndoLine(routines)}</p>}
           </div>
@@ -615,7 +617,11 @@ export function DeleteBot({
         {offered && (
           <div className="b-delete-confirm">
             <p className="b-delete-final" data-testid="delete-final">
-              {undo ? finalUndoLine(name) : finalLine(name, ticked, on)}
+              {!undo
+                ? finalLine(name, ticked, on)
+                : connection.putsBack
+                  ? putBackLaterLine(name)
+                  : finalUndoLine(name)}
             </p>
             {stopsShown && (
               <p className="b-delete-lead" id="b-delete-stops" data-testid="delete-stops">

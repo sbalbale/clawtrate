@@ -47,6 +47,8 @@ export type DesktopHostApi = {
   onStatePatch(listener: (patch: StatePatch) => void): () => void;
   /** The number of waiting or unread tasks, for the dock or taskbar badge. */
   setBadge(count: number): void;
+  /** Answer the Mac menu with the warning shown by Restart to Update while the page is mounted. */
+  onRestartWarning?(warning: string): () => void;
   /**
    * What a restart would lose, so a quit asks and no update installs by itself (`followUnsent`):
    * true for files, passages and recordings not yet sent, or since when words stand in a field that
@@ -144,6 +146,8 @@ export type DesktopHostApi = {
   notifications: DesktopNotifications;
   /** Opens Tailscale's HTTPS certificate controls in the browser. Only the host knows the URL. */
   openTailscaleCertificates?(): Promise<boolean>;
+  /** Opens an https page in the browser: whether the system could. */
+  openPage?(url: string): Promise<boolean>;
   /** Open the installed app on this computer. The host alone chooses its path. */
   openTailscaleApp?(): Promise<boolean>;
   /** Trackpad feedback for a moment, by its kind alone. A Mac's only: absent on other systems. */
