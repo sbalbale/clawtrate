@@ -1,11 +1,11 @@
 import { keepTabInside } from "./chat-focus.ts";
 import { GONE_WORDS, goneLine, type GoneChat } from "./gone-chat.ts";
 import { SettledChat } from "./SettledChat.tsx";
+import { OnePaneUpdate } from "./ThisMacUpdate.tsx";
 import { BesideAppContext, ChatApps } from "./apps/AppCard.tsx";
 import { AppTag } from "./apps/AppChat.tsx";
 import { ThemeExchangeRow, useThemeExchanges } from "./appearance/designer/ThemeExchange.tsx";
 import { exchangePositions, type ThemeExchange } from "./appearance/designer/theme-chat.ts";
-import { ConversationWallpaper } from "./appearance/ConversationWallpaper.tsx";
 import type {
   ApprovalCard,
   ReadingContext,
@@ -40,6 +40,7 @@ import {
   isActive,
   isTerminal,
   lastSaidItem,
+  listedBots,
   LIVE_UPDATES_NOT_STARTED,
   mainTaskKey,
   noReplyWords,
@@ -87,6 +88,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 import { AccessBar } from "./AccessBar.tsx";
@@ -156,7 +158,6 @@ import type { ShownWait } from "./cards/service-waits.ts";
 import { approvalView, questionName } from "./cards/model.ts";
 import { cardDomId } from "./cards/placement.ts";
 import {
-  command,
   Composer,
   draftHome,
   followDraft,
@@ -217,6 +218,7 @@ import {
   showAction,
   TurnPictures,
 } from "./actions/index.ts";
+import { ConversationWallpaper } from "./appearance/ConversationWallpaper.tsx";
 import { LeavingStatusLine, StatusLine } from "./StatusLine.tsx";
 import { useNothingNew } from "./nothing-new.ts";
 import { FindBar } from "./Find.tsx";
@@ -250,6 +252,7 @@ import {
   sessionMac,
   stampTime,
 } from "./format.ts";
+import { railClock } from "./railTime.ts";
 import { BudgetLine, UsageNotes } from "./usage/ConversationUsage.tsx";
 import { VoiceKeyLines } from "./VoiceKeyLine.tsx";
 import { HeldLines } from "./routines/HeldLine.tsx";
@@ -276,7 +279,7 @@ import {
   userCut,
 } from "./Messages.tsx";
 import { CutNotice, cutOf, PersonText, useWholeReads, WholeReadsProvider } from "./whole-text.tsx";
-import { routineWords } from "./message-words.ts";
+import { commentsOf, routineWords } from "./message-words.ts";
 import { routineBotOf } from "./routines/runnable.ts";
 import { SentFiles } from "./SentFiles.tsx";
 import { SentLinkActionsContext, SentLinksContext } from "./ThreadLink.tsx";
@@ -326,7 +329,7 @@ import {
 import { foldCalls } from "./calls.ts";
 import { CallRow, type OpenedCalls } from "./CallRow.tsx";
 import { CallLayer, CallProvider } from "./Call.tsx";
-import { shortcutKeys } from "./shortcut-keys.ts";
+import { command, shortcutKeys } from "./shortcut-keys.ts";
 
 /** No task confirmed: a conversation drawn without the shell's confirmations. */
 const NO_CONFIRMATIONS: Confirmations = new Map();
@@ -430,6 +433,7 @@ const Turn = memo(function Turn({
                   messageId: item.messageId,
                   role: "user",
                   text: itemText(item),
+                  comments: commentsOf(item),
                   cut: userCut(item),
                   routine: routineWords(item, true) ?? undefined,
                   routineFiles: !!item.attachments?.length,
@@ -518,7 +522,11 @@ export { cutRow, echoesError, heldByEngine, historyEnding };
 function TaskHeading({ task, bot, shown }: { task: Task; bot: Bot; shown: boolean }) {
   const main = task.isMain === true;
   return (
-    <h1 className={shown && !main ? "task-line" : "task-line visually-hidden"} tabIndex={-1}>
+    <h1
+      className={shown && !main ? "task-line" : "task-line visually-hidden"}
+      dir="auto"
+      tabIndex={-1}
+    >
       {main ? bot.name : task.title}
     </h1>
   );
@@ -642,6 +650,7 @@ function TaskContext({ task }: { task: Task }) {
 }
 
 const STAMP_GAP_MS = 10 * 60_000;
+const startOfDay = () => new Date(railClock.minute()).setHours(0, 0, 0, 0);
 
 /** Said where a conversation's history begins inside a run whose start wasn't read (#1670). */
 export const EARLIER_NOT_SHOWN = "Earlier messages aren't shown here.";
@@ -1060,7 +1069,8 @@ const TranscriptView = memo(function TranscriptView({
   const [seenActivity, setSeenActivity] = useState(() =>
     last && !sawThen(last, activity) ? "" : activity,
   );
-  const [now] = useState(() => Date.now());
+  // Yesterday's messages leave Today at midnight, also in a chat left open.
+  const now = useSyncExternalStore(railClock.minutes, startOfDay, startOfDay);
   // What each finished answer offers to open, kept while nothing it depends on changes.
   const [offers] = useState(() => citedAnswers());
   const newActivity = !atEnd && activity !== seenActivity;
@@ -3070,6 +3080,7 @@ export function Conversation({
   restarting?: boolean;
 }) {
   const given = useWithRequest(recorded, task, setupAsk);
+  const paneUpdate = useContext(OnePaneUpdate);
   // On the engine a bot's question is a card only while it is open (`withOpenQuestions`).
   // An answer to a message sent straight to another bot is in that message's card, not a row.
   const givenItems = given?.items;
@@ -3794,6 +3805,8 @@ export function Conversation({
           body={connection.engine ? null : "Loading this gateway's bots."}
           busy
         />
+      ) : listedBots({ bots, tasksByBot }).length > 0 ? (
+        <EmptyState title="Choose a bot" body={null} />
       ) : (
         <EmptyState
           title={cantMakeBots ? NO_BOTS_WORDS.title : "No bots to show"}
@@ -4212,6 +4225,7 @@ export function Conversation({
           >
             <BackIcon />
           </button>
+          {paneUpdate}
         </div>
         {finding && task && transcriptState === "normal" ? (
           <FindBar
@@ -4253,7 +4267,9 @@ export function Conversation({
               </bdi>
             )}
             {task && !firstRun && task.isMain !== true && (
-              <span className="title-pill-task">{task.title}</span>
+              <span className="title-pill-task">
+                <bdi>{task.title}</bdi>
+              </span>
             )}
             {/* Where the rail isn't, the pill says it syncs. */}
             {saved && (

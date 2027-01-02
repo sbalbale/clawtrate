@@ -3,7 +3,12 @@
 // (`Message.change`) with no Undo, as nothing here uninstalls a program: it names itself as what
 // replaced it, so every app that knows such a line offers none.
 import type { Command, Decider } from "../types.ts";
-import type { BotAgent, SettingChange } from "../wire/frames.ts";
+import {
+  fullDiskLine,
+  ROOM_THEN_AGAIN,
+  type BotAgent,
+  type SettingChange,
+} from "../wire/frames.ts";
 import { AGENT_NAMES } from "../wire/subscription-name.ts";
 import type { InstallAnswer } from "./setup.ts";
 
@@ -29,6 +34,10 @@ export const INSTALL_WORDS = {
       : signIn === "ready"
         ? " It's signed in already."
         : ""),
+  /** Said after any of these, where the answer says so (`InstallAnswer.pathLeft`). */
+  pathLeft: (program: string) =>
+    `${program}'s installer may have changed a Windows setting (PATH), and Clawtrate couldn't put ` +
+    "it back. If a program isn't found in a new terminal, check PATH in Windows' settings.",
   /** Said to the bot, and in the task when the run was over before the install was. */
   failed: {
     "not-supported": (program) => `Clawtrate can't install ${program} on the bot's computer.`,
@@ -44,6 +53,22 @@ export const INSTALL_WORDS = {
       `The installer finished, but ${program} still isn't on the bot's computer.`,
     unchecked: (program) =>
       `The installer finished, but Clawtrate couldn't tell whether ${program} was installed.`,
+    "not-genuine": (program) =>
+      `Clawtrate couldn't confirm that the download is really ${program}, so it didn't run it.`,
+    "blocked-by-policy": () =>
+      "A security setting on this PC doesn't allow the installer. Whoever manages this PC can " +
+      "change that.",
+    "could-not-check": () =>
+      "Clawtrate couldn't check whether this PC allows the installer, so it didn't run it. " +
+      "Whoever manages this PC can help.",
+    "as-administrator": () =>
+      "Clawtrate doesn't run an installer as administrator. Quit Clawtrate and open it normally.",
+    "path-unreadable": (program) =>
+      "Clawtrate couldn't read a Windows setting it needs (PATH) on this PC, so it didn't " +
+      `install ${program}.`,
+    "disk-full": () => `${fullDiskLine(false)} ${ROOM_THEN_AGAIN}`,
+    "too-long": (program) =>
+      `${program} didn't finish installing. It took too long, so Clawtrate stopped it.`,
     "timed-out": (program) =>
       `Installing ${program} is taking longer than usual. It may still finish by itself.`,
   } satisfies Record<Failure, (program: string) => string>,
@@ -56,7 +81,8 @@ export const INSTALL_LINE_DECIDERS: Record<string, Decider> = {
   /**
    * The engine's, once an install the bot `botId` began from its task `taskId` ended, also after
    * the run that began it; no client sends it. Its line, and nothing else: `failed` is why it
-   * didn't install, else `signIn` is the agent's state as the look after it found it.
+   * didn't install, else `signIn` is the agent's state as the look after it found it. `pathLeft`
+   * is the answer's.
    */
   "agent.install.said"(state, command, newId) {
     const bot = state.bot(text(command, "botId") ?? "");
@@ -88,9 +114,10 @@ export const INSTALL_LINE_DECIDERS: Record<string, Decider> = {
             messageId: newId(),
             role: "system",
             text:
-              failed === undefined
+              (failed === undefined
                 ? INSTALL_WORDS.installed(bot.name, program, text(command, "signIn"))
-                : INSTALL_WORDS.failed[failed](program),
+                : INSTALL_WORDS.failed[failed](program)) +
+              (command.payload.pathLeft === true ? ` ${INSTALL_WORDS.pathLeft(program)}` : ""),
             status: "whole",
             ordinal: (state.messages(task.id).at(-1)?.ordinal ?? 0) + 1,
             change,

@@ -18,10 +18,10 @@ import {
   UNTITLED_THREAD,
   THREAD_DRAG_TYPE,
   threadChip,
+  withoutThreadLinks,
   withThreadLinks,
   MAX_MESSAGE_CHARS,
   MAX_MESSAGE_JSON_CHARS,
-  botIdFromSessionKey,
   MAX_QUOTES,
   quotedMessage,
   HostReplyLost,
@@ -54,6 +54,7 @@ import {
   type WeekLimitRefused,
   type WorkMachine,
 } from "@clawtrate/core";
+import { TOO_MUCH_WAITING } from "@clawtrate/engine/wire";
 import {
   useCallback,
   useContext,
@@ -99,7 +100,7 @@ import {
   type HandTo,
 } from "./hand-to.ts";
 import { modalOver } from "./bots/on-top.ts";
-import { askedWhere, waitingComputer } from "./bots/works-on-words.ts";
+import { askedWhere, botOfChat, waitingComputer } from "./bots/works-on-words.ts";
 import { checkDictated, endWhy, moveWhy, onWhy, sayWhy, whyBack, type Why } from "./draft-why.ts";
 import { Glyph } from "./cards/parts.tsx";
 import { answersOf, typedDraft } from "./cards/question-draft.ts";
@@ -143,6 +144,8 @@ import {
   markArrived,
   finishMove,
   moveKept,
+  beginJoin,
+  endJoin,
   needsRecipient,
   keptNeedsRecipient,
   typedHere,
@@ -201,6 +204,7 @@ import {
   askOf,
   keepSend,
   keepWaiting,
+  lookedAt,
   keyIn,
   NO_ROOM,
   onKeptSends,
@@ -274,6 +278,8 @@ import {
   openQuestion,
   ON_ITS_WAY_WORDS,
   mustChoose,
+  pausedOnTeam,
+  queuedWords,
   secretAsked,
   sendName,
   shelfMessages,
@@ -356,7 +362,7 @@ import { goneLinksNote, linkReach, showLinkBox, toldApart, tooManyLinks } from "
 import type { PageRequest } from "./work/InteractivePage.tsx";
 import { WeekLimitRefusal } from "./usage/WeekLimitRefusal.tsx";
 import { namedAfter, sentBy, takesChats } from "./whose.ts";
-import { isMac, shortcutKeys } from "./shortcut-keys.ts";
+import { command, isMac, shortcutKeys } from "./shortcut-keys.ts";
 import { chatScope } from "./appearance/designer/theme-chat.ts";
 import {
   THEME_ROW,
@@ -607,9 +613,12 @@ export function followDraft(
   const own = together(draftAnswers(was), ...(others.trim() === "" ? [] : [keptAnswers(was)]));
   const marks = privateCopies(was, now);
   // Storage can't speak for words it didn't take.
-  const moved = unkeptDrafts().has(now)
+  const isOnlyHere = unkeptDrafts().has(now);
+  const tried = isOnlyHere
     ? "join"
     : moveKept(was, now, holds(there), ...marks, ...quoteCopy(gatewayId, from, to));
+  // With no room to join them safely both stay as they are, unless the other is in this window alone.
+  const moved = tried === "join" && !beginJoin(was, now) && !isOnlyHere ? false : tried;
   if (moved === true && holds(there)) {
     Object.assign(there, { text: "", handTo: null, chips: [], tasks: [], files: [], names: [] });
     theirs.length = 0;
@@ -678,6 +687,7 @@ export function followDraft(
   keepFiles(scope, to, [...there.files, ...files]);
   moveWhy(was, now);
   moveQuotes(gatewayId, from, to);
+  endJoin(now);
   return text === drawn;
 }
 
@@ -924,11 +934,12 @@ export function cancelEdit(
 }
 
 /** Send on the row of a message that Cancel left beside the box: it goes as it was, once. */
-export function sendCanceled(
+export async function sendCanceled(
   bridge: ClawtrateBridge,
   taskKey: string,
   { name, send }: WaitingSend,
-): void {
+): Promise<void> {
+  await lookedAt(send.id);
   const { said: _said, canceled: _canceled, ...original } = send;
   const kept = keepWaiting(name, original);
   if (kept) sendAsItWas(bridge, keyIn(name, send), taskKey, kept, original);
@@ -1270,9 +1281,6 @@ const replacedIn = (home: string, draft: string, { start, end }: { start: number
 
 export type AddDraft = (words: string, keys: readonly string[]) => void;
 export type AttachFiles = (files: FileList | File[]) => void;
-
-export const command = (event: { metaKey: boolean; ctrlKey: boolean }) =>
-  isMac() ? event.metaKey : event.ctrlKey;
 
 /** Whether the composer holds a message: words, or a file, chip, quote or task with none. */
 export const holdsContent = (draft: {
@@ -2380,7 +2388,7 @@ export function Composer({
   const teamHeld = useClawtrateSelector(
     (state) => state.tasksByBot[bot.id]?.find((task) => task.key === taskKey)?.teamHeld,
   );
-  const teamWait = teamHeld ? `${bot.name} is paused on this team. Sends after Resume.` : null;
+  const teamWait = teamHeld ? pausedOnTeam(bot.name) : null;
   const taskListed = useClawtrateSelector(
     (state) => state.tasksByBot[bot.id]?.some((task) => task.key === taskKey) === true,
   );
@@ -2909,6 +2917,7 @@ export function Composer({
       state.tasksByBot[bot.id]?.some((task) => task.key === taskKey && task.sendsApart === true) ===
       true,
   );
+  const waitingApart = useWaitingApart(taskKey);
   const decided =
     sendsApart || !canJoin(files.length > 0 || reading !== null)
       ? "queue"
@@ -3235,7 +3244,17 @@ export function Composer({
     const attachmentIds = off.flatMap(({ info, missing }) =>
       info && !missing && !waited(info.id) ? [info.id] : [],
     );
-    if (attachmentIds.length > 0) void bridge.send({ type: "releaseAttachments", attachmentIds });
+    if (attachmentIds.length > 0) {
+      const released = bridge.send({ type: "releaseAttachments", attachmentIds });
+      if (files.some((file) => file.error === TOO_MUCH_WAITING))
+        void released.then(() =>
+          setFiles((current) =>
+            current.map((file) =>
+              file.error === TOO_MUCH_WAITING ? { ...file, error: null } : file,
+            ),
+          ),
+        );
+    }
     setFiles((current) => current.filter(({ key }) => !off.some((each) => each.key === key)));
     if (off.length === gone.length) {
       focusRef.current?.focus();
@@ -4723,10 +4742,18 @@ export function Composer({
       if (last.trim() || replies?.length || sent?.length) {
         event.preventDefault();
         // Trailing whitespace can belong to a quoted table's last row.
-        const back = recalled(last);
+        const links = (pending ? undefined : item?.links) ?? [];
+        const keys = links.map(({ key }) => key);
+        const back = recalled(withoutThreadLinks(last, keys));
         const words = trimTyped(back.words);
         setText(words, { answers: null });
         setHandTo(wentTo === undefined ? null : goesBackTo(wentTo));
+        // A chat that is gone by now says so on its chip, by the title the message gives it.
+        setTitlesSeen((seen) => ({
+          ...Object.fromEntries(links.map(({ key, title }) => [key, title])),
+          ...seen,
+        }));
+        setTaskKeys(() => keys);
         bringBack(place, back.quotes, replies);
         if (sent?.length) {
           // Sent ids can't be reused. Each place blocks Send until recovered, replaced or removed.
@@ -4932,12 +4959,12 @@ export function Composer({
   }, [files, drawn, setFiles]);
 
   // The host takes a file once the gateway's limits admit it: at once when it is chosen, or
-  // after a reconnect brings a policy that does. Its key stays in `handing` for good: a render
-  // between the host's answer and its settle must not hand the file over again, and `info` or
-  // `error` guards it from then on. Each chosen file has a key of its own.
+  // after a reconnect brings a policy that does. Its key stays in `handing` until a refusal is drawn:
+  // a render between the host's answer and its settle must not hand the file over again.
   const handing = useRef(new Set<string>());
   useEffect(() => {
     for (const chip of files) {
+      if (chip.error === TOO_MUCH_WAITING) handing.current.delete(chip.key);
       if (!chip.file || chip.info || chip.error || handing.current.has(chip.key)) continue;
       if (refusalFor({ size: chip.bytes, type: chip.mimeType, name: chip.name }, ceilings))
         continue;
@@ -5140,7 +5167,9 @@ export function Composer({
         taskKey={taskKey}
         stopping={view.stopping}
         asking={asking}
-        steers={canJoin(message.attachments.length > 0)}
+        steers={
+          canJoin(message.attachments.length > 0) && waitingApart?.includes(message.id) !== true
+        }
         act={act}
         engine={engine}
         offline={!connected}
@@ -6538,14 +6567,20 @@ function isLive(run: Run): boolean {
 }
 
 /** What a queued message waits for: the run before it, or the update the engine just started on. */
-const queuedWords = (runsHeld: boolean) =>
-  runsHeld ? "Sends after the update" : "Sends when it's done";
+/** The chat's waiting messages that its run can't be told, by whose words it holds (`waitingApart`). */
+export const useWaitingApart = (taskKey: string | undefined): string[] | undefined =>
+  useClawtrateSelector(
+    (state) =>
+      Object.values(state.tasksByBot)
+        .flat()
+        .find((task) => task.key === taskKey)?.waitingApart,
+  );
 
 /** What a waiting message asks of the bot of `taskKey` as it is now (`askedWhere`). */
 function useAskedWhere(meantFor: MeantFor, taskKey: string) {
-  const { bots, accounts, workMachines, connection } = useClawtrateState();
-  const bot = bots.find((each) => each.id === botIdFromSessionKey(taskKey));
-  return askedWhere(meantFor, bot, accounts, workMachines, connection);
+  const state = useClawtrateState();
+  const { accounts, workMachines, connection } = state;
+  return askedWhere(meantFor, botOfChat(state, taskKey), accounts, workMachines, connection);
 }
 
 function AskedWhere({ meantFor, taskKey }: { meantFor: MeantFor; taskKey: string }) {
@@ -6639,7 +6674,7 @@ export function ShelfRow({
   taskKey: string;
   stopping: boolean;
   asking: boolean;
-  /** False when the engine says the running turn takes no message: it refuses Tell it now then. */
+  /** False when the engine says the running turn doesn't take it: it refuses Tell it now then. */
   steers: boolean;
   /**
    * Nothing written now: the connection is away or its chat not caught up. Send, Try again, Send

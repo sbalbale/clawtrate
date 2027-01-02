@@ -1,6 +1,8 @@
 // Sorting and filtering a table open in the reader (F-631): on the rows the reader drew, in
 // memory, for the open item only. The file is never changed: Copy and Download give it as it is.
 
+import { folded } from "../menu-rows.ts";
+
 /** Which way a column is sorted. */
 export type Direction = "ascending" | "descending";
 
@@ -34,17 +36,70 @@ export function amountOf(cell: string): { digits: string; unit: string } | null 
   return { digits: (sign && sign !== "+" ? "-" : "") + digits, unit: currency! + unit!.trim() };
 }
 
+const readable = (cell: string) => amountOf(cell) !== null;
+
+/** "1.234,56" and "1 234,56" as "1,234.56". */
+const pointed = (cell: string) =>
+  cell
+    .replace(/(?<=\d)[ \u00a0\u202f](?=\d{3}(?!\d))/gu, "")
+    .replace(/[.,]/g, (mark) => (mark === "," ? "." : ","));
+
+/**
+ * How to read the numbers of `column`, for `amountOf`: as written, or from a decimal comma where some
+ * cell is a number only that way and none is one only as written. A lone "1,234" is over a thousand.
+ */
+export function numberReader(
+  rows: readonly (readonly string[])[],
+  column: number,
+): (cell: string) => string {
+  let comma = false;
+  for (const row of rows) {
+    const cell = row[column] ?? "";
+    const either = readable(pointed(cell));
+    if (readable(cell)) {
+      if (!either) return String;
+    } else if (either && cell.includes(",")) comma = true;
+  }
+  return comma ? pointed : String;
+}
+
+/** Cells that say a value is missing: a gap in a chart, never zero, and last in a column of numbers. */
+export const GAP_WORDS = new Set([
+  "",
+  "-",
+  "–",
+  "—",
+  "n/a",
+  "na",
+  "nan",
+  "null",
+  "none",
+  "?",
+  "inf",
+  "-inf",
+  "+inf",
+  "infinity",
+  "-infinity",
+  "+infinity",
+]);
+
 /** A lone dash: zero, as many formats draw it, in a column of numbers. */
 const isDash = (cell: string) => cell.trim() === "-";
 
 const filled = (cell: string) => cell.trim() !== "";
+/** Whether a cell of a column of numbers holds one, or the dash that stands for zero. */
+const given = (cell: string) => isDash(cell) || !GAP_WORDS.has(cell.trim().toLowerCase());
 
-/** Whether every filled cell of `column` is a number in one unit; a column with none is text. */
+/**
+ * Whether every cell of `column` that isn't empty or said to be missing is a number in one unit; a
+ * column with none is text.
+ */
 export function isNumberColumn(rows: string[][], column: number): boolean {
+  const read = numberReader(rows, column);
   let unit: string | undefined;
   for (const row of rows) {
-    const cell = row[column] ?? "";
-    if (!filled(cell) || isDash(cell)) continue;
+    const cell = read(row[column] ?? "");
+    if (isDash(cell) || !given(cell)) continue;
     const amount = amountOf(cell);
     if (!amount || (unit ??= amount.unit) !== amount.unit) return false;
   }
@@ -61,35 +116,36 @@ const collator = new Intl.Collator("en", { numeric: true, sensitivity: "accent" 
 
 /**
  * `rows` in `sort`'s order: as numbers when the column's every filled cell in `all` (every row
- * shown, filtered or not) is one, otherwise as text. Empty cells go last whichever way, and rows
- * that compare equal keep the order they came in.
+ * shown, filtered or not) is one or says it is missing, otherwise as text. Empty and missing ones
+ * go last whichever way, and rows that compare equal keep the order they came in.
  */
 export function sortRows(rows: string[][], sort: Sort, all: string[][] = rows): string[][] {
   if (sort === null) return rows;
   const { column, direction } = sort;
   const numbers = isNumberColumn(all, column);
+  const read = numberReader(all, column);
   const way = direction === "ascending" ? 1 : -1;
   return rows.toSorted((a, b) => {
     const left = a[column] ?? "";
     const right = b[column] ?? "";
-    const leftEmpty = !filled(left);
-    const rightEmpty = !filled(right);
+    const leftEmpty = numbers ? !given(left) : !filled(left);
+    const rightEmpty = numbers ? !given(right) : !filled(right);
     if (leftEmpty || rightEmpty) return Number(leftEmpty) - Number(rightEmpty);
     if (!numbers) return collator.compare(left, right) * way;
-    const first = amountOf(left)?.digits ?? "0";
-    const second = amountOf(right)?.digits ?? "0";
+    const first = amountOf(read(left))?.digits ?? "0";
+    const second = amountOf(read(right))?.digits ?? "0";
     return (Number(first) - Number(second) || exactly(first, second)) * way;
   });
 }
 
-/** Text with letter case ignored: lower case, and a word-final sigma as any other. */
-const folded = (text: string) => text.toLowerCase().replaceAll("ς", "σ");
+/** `folded`, with a word-final sigma as any other. */
+const cellFolded = (text: string) => folded(text).replaceAll("ς", "σ");
 
-/** The rows with `query` in any cell, letter case ignored; the query is plain text. */
+/** The rows with `query` in any cell, compared as `cellFolded` has them; the query is plain text. */
 export function filterRows(rows: string[][], query: string): string[][] {
-  const words = folded(query);
+  const words = cellFolded(query);
   if (!words) return rows;
-  return rows.filter((row) => row.some((cell) => folded(cell).includes(words)));
+  return rows.filter((row) => row.some((cell) => cellFolded(cell).includes(words)));
 }
 
 const count = (value: number) => value.toLocaleString("en-US");

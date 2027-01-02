@@ -19,6 +19,7 @@ import type {
 import { MAX_GATEWAY_URL_CHARS } from "./gateway-url.ts";
 import { MAX_PICTURE_CHARS } from "./avatar.ts";
 import { utf8Length } from "./encoding.ts";
+import { isGivenName, PLAIN_GIVEN_NAME } from "./bot-file.ts";
 import {
   MAX_MEMORY_BYTES,
   type MemoryChange,
@@ -230,6 +231,7 @@ import type {
   ImportResult,
   ClawtrateState,
   DeletedBots,
+  RemovedBots,
   GatewayStamp,
   MacLevel,
   PhoneStamp,
@@ -1375,8 +1377,17 @@ export type BridgeCommand =
       ref?: string;
       attempt?: string;
     }
-  /** The code an away sign-in's page showed, for that sign-in alone: kept nowhere. */
-  | { type: "sendAgentSignInCode"; agent: EngineAgentKind; code: string; profileId?: string }
+  /**
+   * The code a sign-in's page showed, for that sign-in alone: kept nowhere. One on the engine's own
+   * computer is named by its mark, `attempt`: without it, or once another runs, the engine refuses.
+   */
+  | {
+      type: "sendAgentSignInCode";
+      agent: EngineAgentKind;
+      code: string;
+      attempt?: string;
+      profileId?: string;
+    }
   /**
    * On the engine, one question asked of a subscription's own agent outside any bot or task, on
    * the model named, with the shape its answer must have when one is given; no task is made and
@@ -1845,6 +1856,8 @@ export type BridgeCommand =
   | { type: "listBotChangers" }
   /** On the engine, to its owner: the bots others deleted. None to anyone else, or from before. */
   | { type: "listDeletedBots" }
+  /** On the engine, to whoever may delete a bot: the deleted ones that can be put back. */
+  | { type: "listRemovedBots" }
   /** The owner was told of these deleted bots, by their ids. */
   | { type: "deletedBotsSaid"; ids: number[] }
   /** On the engine: the bot's own skills, from its folder, and its agent's, as last reported. */
@@ -2236,12 +2249,16 @@ export type BridgeCommand =
    * service can't do that yet, the service opens in the browser, as `startServiceLink` opens it.
    */
   | { type: "linkServiceChannel"; linkId: string; stamp: HelloStamp }
-  /** Ends the linking under way, wherever it is. Nothing is linked and nothing else changes. */
-  | { type: "cancelServiceLink"; stamp: HelloStamp }
+  /**
+   * Ends the linking under way that the person sees, by its `linkingId`. Nothing is linked and
+   * nothing else changes. One that is being made goes on.
+   */
+  | { type: "cancelServiceLink"; linkingId: string; stamp: HelloStamp }
   /**
    * Links the bot to the place the service verified for `request`, as the person saw it at
    * `reviewed`. `replaces`: the person's own link that still stands in that place, which this one
-   * takes over from; null where none does, also after one that ended.
+   * takes over from; null where none does, also after one that ended. `instead`: their yes that the
+   * bot on another of their computers stops answering there (`elsewhere`).
    */
   | {
       type: "confirmServiceLink";
@@ -2249,6 +2266,7 @@ export type BridgeCommand =
       placeId: string;
       botId: string;
       replaces: string | null;
+      instead?: true;
       reviewed: number;
       stamp: HelloStamp;
     }
@@ -2478,8 +2496,11 @@ export type BridgeCommand =
     }
   /** Finish removing a bot whose cleanup the gateway left unfinished, on the gateway of `stamp`. */
   | { type: "finishBotDelete"; botId: string; stamp: GatewayStamp }
-  /** Undo of a delete that kept the bot's folder (`BotDeleteRead.restorable`): the bot is back. */
-  | { type: "restoreBot"; botId: string; stamp: GatewayStamp }
+  /**
+   * Undo of a delete that kept the bot's folder (`BotDeleteRead.restorable`): the bot is back. With
+   * `later`, Put back in Settings: its routines stay paused, and another bot's name is never shared.
+   */
+  | { type: "restoreBot"; botId: string; stamp: GatewayStamp; later?: true }
   // Duplicating a bot (`bot-copy.ts`). The read is `operator.read`; the writes need admin.
   /** What Duplicate lists of a bot, read now. */
   | { type: "readBotCopy"; botId: string; source?: CopyOrigin }
@@ -2890,6 +2911,7 @@ export type BridgeResultByType = {
   readBotChanges: BotChange[];
   listBotChangers: BotChanger[];
   listDeletedBots: DeletedBots;
+  listRemovedBots: RemovedBots;
   deletedBotsSaid: void;
   listBotSkills: BotSkills;
   listUnusedSkills: { names: string[] };
@@ -3205,6 +3227,12 @@ export type ClawtrateBridge = {
   openTailscaleCertificates?(): Promise<boolean>;
   /** Open the installed app on this computer. The host alone chooses its path. */
   openTailscaleApp?(): Promise<boolean>;
+  /**
+   * Opens an https page in the browser and says whether the system could. The address is in no
+   * error and no log: a sign-in's page is its person's alone. Absent where the host has no way to
+   * tell: the web preview.
+   */
+  openPage?(url: string): Promise<boolean>;
   /**
    * Trackpad feedback for a moment, by its kind alone: the desktop host on a Mac, which gives it
    * only to the window in front and never in quick succession. Absent everywhere else.
@@ -3815,9 +3843,13 @@ export const REFERENCE_NEEDS_CHECK = "Update Clawtrate on your bots' machine bef
 /** The longest file a person gives a bot to use (#3857), as the engine takes it. */
 export const MAX_REFERENCE_BYTES = 1024 * 1024;
 
-/** A file's name in a bot's `references/`: one plain name. */
+/** A file's name in a bot's `references/`; the engine says which it takes for a new one. */
 const referenceName = (value: unknown): string => {
-  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/.test(value))
+  if (
+    typeof value !== "string" ||
+    value.length > 255 ||
+    (!PLAIN_GIVEN_NAME.test(value) && !isGivenName(value))
+  )
     throw new Error("invalid file name");
   return value;
 };
@@ -4599,8 +4631,12 @@ function searchQuery(value: unknown): string {
 }
 
 function searchedTo(value: unknown): SearchedTo {
-  const { at, id: message } = record(value, "search");
-  return { at: count(at, Number.MAX_SAFE_INTEGER, "search"), id: id(message, "search") };
+  const { at, id: message, words } = record(value, "search");
+  return {
+    at: count(at, Number.MAX_SAFE_INTEGER, "search"),
+    id: id(message, "search"),
+    ...(words === true && { words: true }),
+  };
 }
 
 /** Refused, never dropped: a command that names anything else is not the one it says it is. */
@@ -5367,13 +5403,12 @@ export function parseBridgeCommand(value: unknown): BridgeCommand {
       if (account !== undefined && !account.startsWith(`${agent}:`))
         throw new Error("invalid account");
       const named = account === undefined ? {} : { profileId: account };
+      const attempt = command.attempt !== undefined && {
+        attempt: id(command.attempt, "sign-in attempt"),
+      };
       if (command.type === "sendAgentSignInCode")
-        return { type: command.type, agent, code: secretText(command.code), ...named };
-      if (command.away !== true)
-        return {
-          ...{ type: command.type, agent, ...named },
-          ...(command.attempt !== undefined && { attempt: id(command.attempt, "sign-in attempt") }),
-        };
+        return { type: command.type, agent, code: secretText(command.code), ...named, ...attempt };
+      if (command.away !== true) return { type: command.type, agent, ...named, ...attempt };
       const ref = command.ref === undefined ? {} : { ref: id(command.ref, "sign-in reference") };
       if (command.type === "signInAgent" && command.account !== undefined) {
         const kind = command.account;
@@ -5748,6 +5783,7 @@ export function parseBridgeCommand(value: unknown): BridgeCommand {
       return { type: command.type, botId: botId(command.botId) };
     case "listBotChangers":
     case "listDeletedBots":
+    case "listRemovedBots":
       return { type: command.type };
     case "deletedBotsSaid":
       if (!Array.isArray(command.ids) || !command.ids.every(Number.isSafeInteger))
@@ -7734,16 +7770,30 @@ export function parseBridgeCommand(value: unknown): BridgeCommand {
         stamp: phoneStampOf(command.stamp),
       };
     case "cancelServiceLink":
-      only(command, ["type", "stamp"]);
-      return { type: command.type, stamp: phoneStampOf(command.stamp) };
+      only(command, ["type", "linkingId", "stamp"]);
+      return {
+        type: command.type,
+        linkingId: id(command.linkingId, "linking"),
+        stamp: phoneStampOf(command.stamp),
+      };
     case "confirmServiceLink": {
-      only(command, ["type", "request", "placeId", "botId", "replaces", "reviewed", "stamp"]);
+      only(command, [
+        "type",
+        "request",
+        "placeId",
+        "botId",
+        "replaces",
+        "instead",
+        "reviewed",
+        "stamp",
+      ]);
       return {
         type: command.type,
         request: id(command.request, "request"),
         placeId: id(command.placeId, "place"),
         botId: botId(command.botId),
         replaces: command.replaces === null ? null : id(command.replaces, "link"),
+        ...(command.instead === true && { instead: true as const }),
         reviewed: count(command.reviewed, Number.MAX_SAFE_INTEGER, "reviewed"),
         stamp: phoneStampOf(command.stamp),
       };
@@ -7962,6 +8012,7 @@ export function parseBridgeCommand(value: unknown): BridgeCommand {
         type: command.type,
         botId: botId(command.botId),
         stamp: gatewayStampOf(command.stamp),
+        ...(command.later === true && { later: true as const }),
       };
     default:
       throw new Error("unknown command");

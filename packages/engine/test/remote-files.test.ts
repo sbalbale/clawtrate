@@ -76,7 +76,7 @@ import {
   type WorkClock,
 } from "../src/work.ts";
 import { addPerson } from "./helpers.ts";
-import { owner, SECRET, type Frame, type Peer } from "./socket.ts";
+import { owner, SECRET, until, type Frame, type Peer } from "./socket.ts";
 
 /** The room a full disk says it has, while one is. */
 let room: number | undefined;
@@ -137,13 +137,6 @@ const dialsSoon: WorkClock = {
   },
 };
 let ids = 0;
-
-async function until(peer: Peer, match: (frame: Frame) => boolean): Promise<Frame> {
-  for (;;) {
-    const frame = await peer.next();
-    if (match(frame)) return frame;
-  }
-}
 
 /** A call, a read or a command that is taken: its answer. */
 async function done(peer: Peer, t: "call" | "read" | "command", kind: string, payload: Frame = {}) {
@@ -580,6 +573,31 @@ describe("files with a message to a bot moved to another computer", { timeout: 6
     const { instructions } = at.agent.opened[0]!;
     expect(instructions).toContain("Don't say you checked a file you haven't opened.");
     expect(instructions).not.toContain("trip.txt");
+  });
+
+  it("#9021: an older computer still runs a bot given a file with a name it can't read, and the bot is told what isn't known", async () => {
+    const at = await movedBot();
+    await done(at.me, "call", "bot.reference.add", {
+      botId: at.botId,
+      name: "履歴書.txt",
+      text: "Ten years at sea.",
+    });
+    const sent: Payload[] = [];
+    at.relay.toMachine = (body) => (sent.push(body), body);
+    await at.send("Hello.");
+    await at.ends({ status: "finished" });
+    const opens = () => sent.filter((body) => body.kind === "open");
+    expect(opens()[0]).toMatchObject({ references: [{ name: "履歴書.txt" }] });
+
+    at.relay.toHome = ({ givenNames: _, ...body }) => body;
+    at.relay.cut();
+    await at.connected();
+    await at.send("Hello again.");
+    await vi.waitFor(() => expect(at.agent.opened).toHaveLength(2));
+    expect(opens().at(-1)).not.toHaveProperty("references");
+    const { instructions } = at.agent.opened[1]!;
+    expect(instructions).toContain("Don't say you checked a file you haven't opened.");
+    expect(instructions).not.toContain("履歴書");
   });
 
   it("#2531: a computer whose engine is from before says so, and the message never runs without its files", async () => {

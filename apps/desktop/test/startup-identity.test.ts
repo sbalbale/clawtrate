@@ -365,6 +365,15 @@ vi.mock("electron", () => {
     BrowserWindow,
     View,
     ImageView: View,
+    BaseWindow: class {
+      isDestroyed() {
+        return false;
+      }
+      showInactive() {}
+      destroy() {
+        calls.push("closed sheet parent");
+      }
+    },
     Notification: { isSupported: () => false },
     screen: {
       getPrimaryDisplay: () => ({ workArea: { x: 0, y: 24, width: 1440, height: 840 } }),
@@ -473,6 +482,7 @@ vi.mock("electron", () => {
         setPermissionRequestHandler() {},
         setPermissionCheckHandler() {},
         flushStorageData: recorded.flush,
+        resolveProxy: async (url: string) => `PROXY for ${url}`,
       },
     },
     shell: {},
@@ -798,6 +808,16 @@ it("#5276: on a Mac the updater is told whether installing asks for a password",
   // An app nobody can write to: there is none there.
   Object.defineProperty(process, "resourcesPath", { value: "/nowhere/a/b", configurable: true });
   expect(start.mock.calls[0]![0].asksPassword?.()).toBe(true);
+});
+
+it("#8656: the updater asks the system which proxy an address goes through", async () => {
+  const { DesktopUpdateService } = await import("../src/main/update/service.ts");
+  const start = vi.spyOn(DesktopUpdateService, "start");
+  onTestFinished(() => start.mockRestore());
+  await startUp("win32", true);
+  await vi.waitFor(() => expect(start).toHaveBeenCalled());
+  const asked = start.mock.calls[0]![0].findProxy?.(new URL("https://feed.example/feed.json"));
+  expect(await asked).toBe("PROXY for https://feed.example/feed.json");
 });
 
 it("passes the build's engine package to Machines at startup", async () => {
@@ -2155,7 +2175,9 @@ describe("Mac computer use at launch", () => {
       `if (process.argv.length === 2) console.log("ready");
       else process.stdin.on("data", (data) => {
         const asked = String(data);
-        const use = "0 0 0 0 0 0 60.000 0";
+        const typed = ${at("typed")};
+        const keys = fs.existsSync(typed) ? [...fs.readFileSync(typed, "utf8")].length : 0;
+        const use = keys + " 0 0 0 0 0 60.000 0";
         if (asked === "i" && fs.existsSync(${at("screen")}))
           return process.stdout.write(require("node:child_process").execFileSync(${at("asks")}, [fs.readFileSync(${at("screen")}, "utf8")]));
         if (asked === "i") return console.log(fs.existsSync(${at("prompt")}) ? "dialog" : "clear");
@@ -2959,6 +2981,7 @@ describe("quitting with bots on this Mac", () => {
     const { DesktopUpdateService } = await import("../src/main/update/service.ts");
     const install = vi.spyOn(DesktopUpdateService.prototype, "installWhenIdle");
     const machines = vi.spyOn(await import("../src/host/machines.ts"), "withMachines");
+    const lists = vi.spyOn(await import("../src/main/update/computers.ts"), "startUpdateList");
     const { powerMonitor } = await import("electron");
     Object.assign(powerMonitor, { getSystemIdleTime: () => 3600 });
     onTestFinished(() => {
@@ -2969,6 +2992,7 @@ describe("quitting with bots on this Mac", () => {
     emit("lock-screen");
     const store: Store<ClawtrateState> = (await machines.mock.results[0]!.value).client.store;
     const [, handoff] = install.mock.calls[0]!;
+    const list = await vi.waitFor(() => lists.mock.results[0]!.value);
     const home = {
       id: "desk",
       name: "Office",
@@ -3002,6 +3026,8 @@ describe("quitting with bots on this Mac", () => {
     expect(handoff()).toBeUndefined();
     change({ phase: "waiting" }, true);
     expect(handoff()).toBeUndefined();
+    // Each change can write the computers' versions to the folder that is removed next.
+    await list.close();
   });
 
   it("F-749: Keep working closes the window and leaves the open task running", async () => {
@@ -3053,6 +3079,81 @@ describe("quitting with bots on this Mac", () => {
     );
     expect(recorded.runtimeUse).not.toContain("engine.stop");
   });
+
+  async function readyFromMenu() {
+    const info = await import("../src/main/update/build-info.ts");
+    const start = vi.spyOn(info, "startDesktopUpdates");
+    onTestFinished(() => start.mockRestore());
+    const window = await startWith("darwin", []);
+    const updates = (await start.mock.results[0]!.value) as Awaited<
+      ReturnType<typeof info.startDesktopUpdates>
+    >;
+    const offerId = "ready";
+    vi.spyOn(updates, "get").mockReturnValue({
+      ...updates.get(),
+      state: { kind: "verified", version: "1.2.4", offerId, size: 100 },
+      install: { kind: "restart-available", offerId },
+    });
+    const restart = vi
+      .spyOn(updates, "askRestart")
+      .mockImplementation(async (_id, _seen, question) => {
+        const choice = question();
+        return { outcome: choice === "cancel" ? "accepted" : "invalid", snapshot: updates.get() };
+      });
+    const item = recorded.menu
+      .flatMap(({ submenu }) => (Array.isArray(submenu) ? submenu : []))
+      .find((entry) => entry.label === "Check for Updates…")!;
+    return {
+      window,
+      restart,
+      press: () => {
+        expect(item.enabled).not.toBe(false);
+        (item.click as () => void)();
+      },
+    };
+  }
+
+  it("#8174: with the window closed, a menu restart still asks before stopping a working bot", async () => {
+    recorded.tasks = { a: [other] };
+    const { window, press, restart } = await readyFromMenu();
+    window.destroy();
+    recorded.sheet.mockResolvedValueOnce({ response: 0 });
+    recorded.ask.mockReturnValueOnce(2);
+    press();
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
+    expect(recorded.sheet.mock.calls[0]![1].detail).not.toContain("unsent words");
+    expect(recorded.calls).toContain("closed sheet parent");
+    expect(recorded.ask).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "Otto is still working. Quit and stop it?" }),
+    );
+    expect(recorded.runtimeUse).not.toContain("engine.stop");
+  });
+
+  it.each(["before-quit", "shutdown", "before-quit-for-update"])(
+    "#8174: the main process answers while the restart sheet is open and %s dismisses it",
+    async (event) => {
+      const { window, press, restart } = await readyFromMenu();
+      window.show();
+      window.webContents.mainFrame.url = "about:blank";
+      window.webContents.emit("did-navigate", {}, "about:blank");
+      const held = Promise.withResolvers<{ response: number }>();
+      recorded.sheet.mockReturnValueOnce(held.promise);
+      press();
+      await vi.waitFor(() => expect(recorded.sheet).toHaveBeenCalledOnce());
+      expect(recorded.sheet.mock.calls[0]![0]).toBe(window);
+      expect(recorded.sheet.mock.calls[0]![1].detail).toContain("unsent words");
+      expect(recorded.ask).not.toHaveBeenCalled();
+      const at = await recorded.handlers.get("clawtrate:update:get")!({});
+      expect(at).toMatchObject({ state: { kind: "verified" } });
+      emit(event, { preventDefault() {} });
+      expect(recorded.sheet.mock.calls[0]![1].signal?.aborted).toBe(true);
+      held.resolve({ response: 0 });
+      await new Promise((resolve) => setImmediate(resolve));
+      press();
+      expect(restart).not.toHaveBeenCalled();
+      expect(recorded.sheet).toHaveBeenCalledOnce();
+    },
+  );
 
   it("#6079: the updater pauses this Mac's own engine, and a quit the person cancels lets its runs start again", async () => {
     const updating = vi.spyOn(

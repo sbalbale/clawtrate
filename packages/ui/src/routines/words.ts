@@ -5,6 +5,7 @@ import {
   otherZone,
   routineZone,
   scheduleWords,
+  viewersZone,
   viewerZone,
   when,
   yourTime,
@@ -82,6 +83,8 @@ export const ROUTINE_FILES = {
     count === 1
       ? "A file is missing. This routine won't run until you choose it again."
       : `${count} files are missing. This routine won't run until you choose them again.`,
+  /** The file chosen isn't where it was any more. */
+  moved: (name: string) => `${name} couldn't be read. It may have moved.`,
   /** Why it doesn't run, on its page. */
   lost: (files: readonly RoutineFile[]) => {
     const names = files.filter((file) => file.lost).map((file) => fileLabel(file, files));
@@ -170,7 +173,7 @@ export const zoneOf = (routine: Pick<Routine, "schedule">) =>
 
 /** "today at 8:00 AM", "Dec 15 at 8:00 AM", in `tz`. */
 export const whenAt = (ms: number, now: number, tz: string) =>
-  when(ms, now, tz).replace(/ (\d{1,2}:\d{2}\s[AP]M)$/u, " at $1");
+  when(ms, now, tz).replace(/ (\d{1,2}:\d{2}(?:\s[AP]M)?)$/u, " at $1");
 
 /** `whenAt` in the routine's zone, named where it isn't the viewer's. */
 export function ownWhen(ms: number, now: number, routine: Routine): string {
@@ -211,7 +214,7 @@ export function dueWords(
   if (routine.nextRunAt === null) return null;
   const tz = zoneOf(routine);
   const due = whenAt(routine.nextRunAt, now, tz);
-  return tz === viewerZone() ? due : `${due} ${zoneCity(tz)} time`;
+  return viewersZone(tz) ? due : `${due} ${zoneCity(tz)} time`;
 }
 
 /**
@@ -308,7 +311,7 @@ const fullAt = (ms: number, now: number, tz: string) =>
 /** Skip and Undo show each time on the viewer's own day, just as the editor does. */
 function withLocalTime(routine: Routine, at: number, time: string): string {
   const zone = zoneOf(routine);
-  return zone === viewerZone() ? time : `${time} (${yourTime(at, zone)})`;
+  return viewersZone(zone) ? time : `${time} (${yourTime(at, zone)})`;
 }
 
 export const skipMenuTime = (routine: Routine, at: number, now: number) =>

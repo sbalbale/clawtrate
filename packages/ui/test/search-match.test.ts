@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   exactFirst,
   findIn,
+  findNamed,
   hasWords,
   indexLinks,
   isExactName,
@@ -30,6 +31,23 @@ describe("findIn", () => {
     expect(findIn("Cafe\u0301 notes", "notes")).toEqual([6, 11]);
     // Not another letter of its script.
     expect(findIn("がぎ", "か")).toBeNull();
+  });
+
+  it("#7942: marks the same letters in a name with either form of Greek sigma", () => {
+    for (const query of ["δρομος", "δρομοσ", "ΔΡΟΜΟΣ"]) {
+      for (const name of ["ΔΡΟΜΟΣ", "δρομος", "δρομοσ", "δρόμος"]) {
+        expect(findIn(`🔎 ${name}!`, query)).toEqual([3, 3 + name.length]);
+        expect(isExactName(name, query)).toBe(true);
+      }
+    }
+  });
+
+  it("#9332: finds a name that holds the words apart, and marks the longest", () => {
+    expect(findNamed("Friday with the dentist", "dentist friday")).toEqual([16, 23]);
+    expect(findNamed("Friday with the dentist", "dentist, monday")).toBeNull();
+    expect(findIn("Friday with the dentist", "dentist friday")).toBeNull();
+    // Side by side is what is marked when they stand so.
+    expect(findNamed("the dentist, a dentist friday", "dentist friday")).toEqual([15, 29]);
   });
 
   it("ignores case and accents", () => {
