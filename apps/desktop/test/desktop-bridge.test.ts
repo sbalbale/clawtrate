@@ -23,7 +23,11 @@ async function windowOn(system: string, answer: (channel: string) => unknown = (
   vi.resetModules();
   const send = vi.fn();
   const expose = vi.fn();
-  const hello = { info: { kind: "desktop", version: "test" }, state: {}, origin: "test" };
+  const hello = {
+    info: { kind: "desktop", version: "test" },
+    state: { connection: {} },
+    origin: "test",
+  };
   vi.doMock("electron", () => ({
     ipcRenderer: {
       send,
@@ -51,6 +55,7 @@ const PAGE_ONLY = [
   "onStatePatch",
   "setBadge",
   "setUnsent",
+  "onRestartWarning",
   "storageWritten",
   "draftCopy",
   "draftsAre",
@@ -69,9 +74,9 @@ const PAGE_ONLY = [
 ] as const satisfies readonly Exclude<keyof DesktopHostApi, keyof ClawtrateBridge>[];
 
 describe("the window's bridge to the app", () => {
-  it("#8165: a release preload exposes no calls for a place in a draft", async () => {
+  it("#8165: the preload offers the calls for a place in a draft", async () => {
     const { api } = await windowOn("darwin");
-    expect(api).not.toHaveProperty("draftPlace");
+    expect(Object.keys(api.draftPlace!).sort()).toEqual(["save", "take"]);
   });
 
   it("#7027: a file the app doesn't take says why in the app's words alone", async () => {

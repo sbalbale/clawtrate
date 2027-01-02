@@ -21,7 +21,8 @@ import { expect, it, vi } from "vitest";
 import { cutText } from "../../../packages/core/src/bounds.ts";
 import { connected, plainBot, plainClient } from "./fixtures/plain-state.ts";
 import { mount } from "./fixtures/render.ts";
-import { deferred, until } from "./fixtures/waits.ts";
+import { deferred, memoryStorage, until } from "./fixtures/waits.ts";
+import { createDrafts } from "../src/drafts.ts";
 import { task } from "./fixtures/run-model.ts";
 import { profileTasks } from "../src/lists.ts";
 import { createSecrets } from "../src/host/secrets.ts";
@@ -89,7 +90,13 @@ vi.mock("../src/components/icons.tsx", () => ({
 }));
 vi.mock("../src/screens/Usage.tsx", () => ({ Usage: "Usage" }));
 const runtime = vi.hoisted(() => vi.fn());
-vi.mock("../src/runtime.ts", () => ({ useRuntime: runtime }));
+vi.mock("../src/runtime.ts", () => ({
+  useRuntime: () => {
+    const value = runtime();
+    value.drafts ??= createDrafts(memoryStorage());
+    return value;
+  },
+}));
 
 /** A row a person presses: React Native's, or the form's system button. */
 const pressable = (node: ReactTestInstance) =>
@@ -725,6 +732,8 @@ it("F-034 F-627 #4575: the profile restores a draft only for the same bot and wa
     await act(async () =>
       find("bot-job")!.findByProps({ label: "Cancel" }).props.onPress({ nativeEvent: {} }),
     );
+    await act(async () => alert.mock.lastCall![2].at(-1)!.onPress!());
+    expect(field()).toBeUndefined();
     expect(find("bot-job-value")?.props.children).toBe("Someone else's change.");
     await press("bot-job-change");
     await act(async () => field()!.props.onChangeText(edited));
@@ -764,6 +773,11 @@ it("F-034 F-627 #4575: the profile restores a draft only for the same bot and wa
       });
       expect(field()?.props.value).toBe(prior);
       await draw(changed);
+      expect(field()?.props.value).toBe("Only in this profile.");
+      await act(async () =>
+        find("bot-job")!.findByProps({ label: "Cancel" }).props.onPress({ nativeEvent: {} }),
+      );
+      await act(async () => alert.mock.lastCall![2].at(-1)!.onPress!());
     }
     expect(write).toHaveBeenCalledTimes(1);
   } finally {
@@ -2487,6 +2501,23 @@ it("#8256: a picked file keeps its text and name after a collision or lost answe
   expect(page.find("knowledge-view-Next-trip.txt")).toBeDefined();
   await page.press("knowledge-give");
   expect(page.find("knowledge-text")?.props.value).toBe("");
+});
+
+it("#9021: a picked file keeps its name in any language where the engine takes it", async () => {
+  const page = await knowledge();
+  page.client.store.update((state) => ({
+    ...state,
+    connection: { ...state.connection, givenNames: true },
+  }));
+  page.picked.name = "履歴書 2026.md";
+  await page.press("profile-knowledge");
+  await page.press("knowledge-give");
+  await page.press("knowledge-pick");
+  expect(page.find("knowledge-fileName")?.props.value).toBe("履歴書 2026.md");
+  await page.press("knowledge-save");
+  expect(page.write).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "addBotReference", name: "履歴書 2026.md" }),
+  );
 });
 
 it("#8256: picking a file asks before replacing words or steps and Cancel lets the same file be picked again", async () => {

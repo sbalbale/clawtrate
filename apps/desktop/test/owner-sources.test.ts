@@ -450,6 +450,10 @@ const ALLOWED: Record<string, string> = {
   "apps/desktop/src/main/update/feed.ts:MAC_WINDOWS_KEYS":
     "static, the two Mac zips and the Windows installer",
   "apps/desktop/src/main/update/feed.ts:LINUX_KEYS": "static, the two Linux packages",
+  "apps/desktop/src/main/update/this-mac-note.ts:STEPS":
+    "static, the steps of an update from the chat its note may name",
+  "apps/desktop/src/main/update/this-mac.ts:thisMacUpdate>refusals":
+    "one count per engine version refused since this start, kept only until the app quits",
   "apps/desktop/src/main/update/windows-feed.ts:ROOT_FIELDS":
     "static, the fields a signed feed has",
   "apps/desktop/src/main/update/windows-feed.ts:FILE_FIELDS":

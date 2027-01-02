@@ -101,6 +101,7 @@ export function welcomed(
     pushActivities: frame.pushActivities === true,
     apps: frame.apps === true,
     appsStay: frame.appsStay === true,
+    putsBack: frame.putsBack === true,
     widgets: frame.widgets === true,
     pageEdits: frame.pageEdits === true,
     botTeams: frame.botTeams !== undefined,
@@ -131,6 +132,7 @@ export function welcomed(
     ...(frame.wordsRemoved !== undefined && { wordsRemoved: frame.wordsRemoved }),
     botEdits: frame.botEdits === true,
     importFileTarget: frame.importFileTarget === true,
+    givenNames: frame.givenNames === true,
     ...(frame.askFirst && {
       askFirst: {
         tools: [...frame.askFirst.tools],

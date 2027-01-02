@@ -221,15 +221,18 @@ export function SentReplyQuotes({
  * the conversation above (#5845). Keeps any existing draft intact; Cancel leaves the reader in place.
  */
 export function InlineQuoteBar({
+  short = false,
   bot,
   passage,
   sends,
   canUse,
   onAdd,
   onKeep,
+  onTyped,
   onSend,
   onCancel,
 }: {
+  short?: boolean;
   bot: string;
   passage: Passage;
   sends: boolean;
@@ -238,6 +241,8 @@ export function InlineQuoteBar({
   onAdd: (comment: string) => string | null;
   /** Where an unsent comment and its passage wait once the bar goes. */
   onKeep: (comment: string) => void;
+  /** The comment as it stands, for when iOS closes the app; "" once it is added, sent or given up. */
+  onTyped: (comment: string) => void;
   /** Why it didn't go, or null once sent; `shown` says whether this bar is still there. */
   onSend: (comment: string, shown: () => boolean) => Promise<string | null>;
   onCancel: () => void;
@@ -245,10 +250,8 @@ export function InlineQuoteBar({
   const { c } = useTheme();
   const shape = useContext(VerticalBarHost)?.shape;
   const { fontScale } = useWindowDimensions();
-  // At the largest text sizes on the folded Duo, with the keyboard up, the passage and three stacked
-  // pills pushed the comment field up under the header. There the passage, still marked in the chat
-  // and read out with the field, gives way, and smaller pills put Send beside Cancel.
-  const tight = !!shape?.hasHinge && shape.sizeClass === "compact" && stacked(fontScale);
+  // The passage stays marked in chat and read out with the field when the keyboard leaves little room.
+  const tight = short || (!!shape?.hasHinge && shape.sizeClass === "compact" && stacked(fontScale));
   const [comment, setComment] = useState("");
   const [note, setNote] = useState<string | null>(null);
   useSpoken(note);
@@ -264,6 +267,10 @@ export function InlineQuoteBar({
   // when the chat is left (#5864). Cancel, Add to draft and Send end it.
   const unsent = useRef<(() => void) | null>(null);
   useEffect(() => () => unsent.current?.(), []);
+  const hold = (text: string) => {
+    unsent.current = text.trim() ? () => onKeep(text) : null;
+    onTyped(text);
+  };
 
   const send = sends && (
     <Button
@@ -276,13 +283,12 @@ export function InlineQuoteBar({
         if (canUse?.() === false) return;
         setSending(true);
         setNote(null);
-        const kept = unsent.current;
-        unsent.current = null;
+        hold("");
         void onSend(comment, () => mounted.current).then((refused) => {
           if (!mounted.current) return;
           setSending(false);
           if (refused === null) return onCancel();
-          unsent.current = kept;
+          hold(comment);
           setNote(refused);
         });
       }}
@@ -336,7 +342,7 @@ export function InlineQuoteBar({
           {...(tight && { accessibilityHint: `${bot}: ${passage.text}` })}
           onChangeText={(text) => {
             setComment(text);
-            unsent.current = text.trim() ? () => onKeep(text) : null;
+            hold(text);
           }}
           style={{
             maxHeight: 84,
@@ -368,7 +374,7 @@ export function InlineQuoteBar({
             small={tight}
             style={{ minHeight: TOUCH.taskRow }}
             onPress={() => {
-              unsent.current = null;
+              hold("");
               onCancel();
             }}
           />
@@ -384,7 +390,7 @@ export function InlineQuoteBar({
               if (canUse?.() === false) return;
               const refused = onAdd(comment);
               if (refused !== null) return setNote(refused);
-              unsent.current = null;
+              hold("");
               onCancel();
             }}
           />

@@ -19,9 +19,31 @@ export function fold(written: string): string {
   const plain = MAY_CHANGE.test(text)
     ? text.normalize("NFD").replace(ACCENTS, "").normalize("NFC")
     : text;
-  // Whole-string lowercasing can turn Σ into ς at the end of a word. Keep σ in every position.
-  if (!plain.includes("Σ")) return plain.toLowerCase();
-  let folded = "";
-  for (const char of plain) folded += char.toLowerCase();
-  return folded;
+  // Greek's small sigma has a form of its own at a word's end, ς, which Σ lowers to there. All are σ
+  // here, so the fold of a piece of text is the same wherever the piece is.
+  return plain.toLowerCase().replaceAll("ς", "σ");
+}
+
+/** Punctuation around a word, as a sentence has it: "dentist, friday?" is two plain words. */
+const AROUND = /^[\s.,;:!?"'()]+|[\s.,;:!?"'()]+$/g;
+
+/** The words of what somebody looks for, folded, when it has more than one. Else none. */
+export function wordsIn(query: string): string[] {
+  const words = [
+    ...new Set(
+      fold(query)
+        .split(/\s+/)
+        .map((word) => word.replace(AROUND, ""))
+        .filter(Boolean),
+    ),
+  ];
+  return words.length > 1 ? words : [];
+}
+
+/** Whether `text` holds each word of a query of several, in any order and anywhere in it. */
+export function holdsWords(text: string, query: string): boolean {
+  const words = wordsIn(query);
+  if (words.length === 0) return false;
+  const folded = fold(text);
+  return words.every((word) => folded.includes(word));
 }
