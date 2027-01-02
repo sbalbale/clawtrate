@@ -3,12 +3,11 @@ import {
   listedBots,
   botMainConversation,
   mapSessionRow,
-  pastFailures,
   underRoutine,
-  waitsForPerson,
   type Bot,
   type BotHome,
   type ClawtrateState,
+  type EngineMove,
   type Task,
 } from "@clawtrate/core";
 import {
@@ -23,7 +22,8 @@ import {
 import { isHeld, openedHere, type OpenChat } from "./gone-chat.ts";
 import { readIdSet, readPreference, writeIdSet, writePreference } from "./preferences.ts";
 import { rosterScope } from "./roster.ts";
-import { isUnread, markSeen, unreadSeenOf, unseen, type SeenMap } from "./unread.ts";
+import { STATE_WORDS, urgentState, type RunState } from "./run-state.ts";
+import { isUnread, markSeen, unreadSeenOf, type SeenMap } from "./unread.ts";
 
 export { unreadSeenOf };
 
@@ -47,16 +47,6 @@ export const TASK_CAP = 4;
 /** The tasks last opened that a bot's list remembers, to keep the one just left in view. */
 const MAX_OPENED = 8;
 
-export type RunState =
-  | "waiting"
-  | "failed"
-  | "blocked"
-  | "done-with-failures"
-  | "working"
-  | "stopped"
-  | "disconnected"
-  | "queued";
-
 export type BotSummary = {
   /** The task with the latest activity, across all of the bot's tasks. */
   latest: Task | null;
@@ -69,59 +59,6 @@ export type BotSummary = {
    */
   state: RunState | null;
 };
-
-/** A task's own state, as its row's mark says it. Opening a task clears done with failures. */
-export function taskState(task: Task, seen: SeenMap, onScreenKey: string | null): RunState | null {
-  // A run that failed after the one that asks: the question still counts for its bot and Needs you.
-  if (task.status === "waiting" && !task.asking?.live && task.lastRun?.status === "failed")
-    if (!task.cutOff && task.endedAs !== "time-limit") return "failed";
-  if (waitsForPerson(task)) return "waiting";
-  // Its computer disconnected first: how the run went isn't known, so it isn't marked as failed.
-  if (task.status === "failed" && task.cutOff)
-    return task.key !== onScreenKey && unseen(task, seen) ? "disconnected" : null;
-  switch (task.status) {
-    case "running":
-      return "working";
-    case "waiting":
-    case "failed":
-    case "blocked":
-      return task.status;
-    case "done-with-failures":
-    case "stopped":
-      // Until the next run, or until the task is opened (conversation.md, section 4).
-      return task.key !== onScreenKey && unseen(task, seen) ? task.status : null;
-    case "queued":
-      return "queued";
-    default:
-      return null;
-  }
-}
-
-/** The order of section 4 for the avatar: a queued task counts as idle. */
-const URGENCY: RunState[] = [
-  "waiting",
-  "failed",
-  "blocked",
-  "done-with-failures",
-  "working",
-  "disconnected",
-  "stopped",
-];
-
-/** The most urgent state among `tasks`, a routine's failure before a later good run left out. */
-export function urgentState(
-  tasks: readonly Task[],
-  seen: SeenMap,
-  onScreenKey: string | null,
-): RunState | null {
-  if (tasks.some(waitsForPerson)) return "waiting";
-  const past = pastFailures(tasks);
-  const states = new Set(
-    tasks.filter((task) => !past.has(task.key)).map((task) => taskState(task, seen, onScreenKey)),
-  );
-  // Failed and blocked share a place; failed is named first.
-  return URGENCY.find((state) => states.has(state)) ?? null;
-}
 
 /**
  * What a bot's row says about all of its tasks. The three signals are
@@ -144,18 +81,6 @@ export function summarize(
     state: urgentState(tasks, seen, onScreenKey),
   };
 }
-
-/** How a state is spoken in a row's name. */
-export const STATE_WORDS: Record<RunState, string> = {
-  waiting: "waiting for you",
-  failed: "a run failed",
-  blocked: "blocked",
-  "done-with-failures": "done with failures",
-  working: "working",
-  stopped: "stopped",
-  disconnected: "disconnected",
-  queued: "queued",
-};
 
 /**
  * A bot's accessible name: its name and state first, as assistive tools read a
@@ -331,6 +256,11 @@ export function useSelection(
 ) {
   const home = state.botHomeId ?? "";
   const [openingHome, setOpeningHome] = useState<string | null>(null);
+  // A switch can restore the last bot or open the first one before the sidebar
+  // handles the press. Neither may stand in for an unfinished copy that was replaced.
+  const [openingCopy, setOpeningCopy] = useState<
+    (NonNullable<EngineMove["unfinished"]> & { home: string }) | null
+  >(null);
   // Only the first desktop home inherits the selection saved before homes were named.
   const suffix = useMemo(() => {
     if (!home) return "";
@@ -414,7 +344,15 @@ export function useSelection(
       ? byRule
       : listedBots({ bots: state.bots, tasksByBot: state.tasksByBot, showGatewayBot }, kept);
   const heldBot = held && (state.bots.find((each) => each.id === held.bot.id) ?? held.bot);
-  const bot = heldBot ?? botOnScreen(listed, state.bots, showGatewayBot, botId, kept);
+  const automatic = heldBot ?? botOnScreen(listed, state.bots, showGatewayBot, botId, kept);
+  const bot =
+    openingCopy?.home === home &&
+    automatic?.id === openingCopy.botId &&
+    (gatewayId !== openingCopy.engineId ||
+      automatic.createdAt !== openingCopy.createdAt ||
+      !automatic.arriving)
+      ? undefined
+      : automatic;
   // A saved bot out of view gives way, and the bot opened in its place becomes the saved one.
   if (!held && chosen && bot && bot !== chosen) {
     setBotId(bot.id);
@@ -672,6 +610,7 @@ export function useSelection(
     (id: string) => {
       choice.current++;
       setOpen(null);
+      setOpeningCopy(null);
       const opening = botOpening(id, state.tasksByBot[id], {
         botId: bot?.id ?? null,
         key: task?.key ?? null,
@@ -718,6 +657,7 @@ export function useSelection(
     (id: string, key: string, linkedTask: Task | null = null, sessionId: string | null = null) => {
       choice.current++;
       setOpen(null);
+      setOpeningCopy(null);
       setFolded(null);
       setOpenedAs(sessionId === null ? null : { botId: id, key, sessionId });
       const linkedTo = linkTarget(state.tasksByBot[id], id, key, linkedTask);
@@ -783,6 +723,7 @@ export function useSelection(
       listed,
       openingHome,
       setOpeningHome,
+      setOpeningCopy,
       /** The gateway's own bot the person keeps open, listed until they open another (F-562). */
       kept,
       tasks,
@@ -813,6 +754,7 @@ export function useSelection(
       listed,
       openingHome,
       setOpeningHome,
+      setOpeningCopy,
       kept,
       tasks,
       task,

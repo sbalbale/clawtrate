@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { guardMarks, mark, quotedName } from "@clawtrate/agents";
 import type { ChatReadOf } from "@clawtrate/core/chat-service";
 import { joinParts, turnParts } from "../bots/index.ts";
-import { readReferenceFile } from "../bots/references.ts";
+import { namedToBot, readReferenceFile } from "../bots/references.ts";
 import type { EngineRecord } from "../record.ts";
 import { LANGUAGE_RULE } from "../rules.ts";
 import { when } from "../situation.ts";
@@ -54,7 +54,13 @@ const RULES = [
   "Answer it from what is written here and in the message, and what came with it, alone. You can " +
     "open no file and have no tools, web or computer here, and can't look up, save, change or send " +
     "anything. Never say that you did or will.",
-  'When it needs any of that, say in one sentence what it needs, then "Ask me in Clawtrate."',
+  'When it needs any of that, say in one sentence what it needs, then "Ask me in Clawtrate." Where ' +
+    "you said that earlier in this chat, leave it out. Never add it to an answer that needed nothing " +
+    "more.",
+  "Asked what you can do here, say that you answer from your memory, your Knowledge and what they " +
+    "attach, and that for anything else they ask you in Clawtrate.",
+  "Asked about a file or facts that aren't here, say so, and that they can attach the file here or " +
+    "add it to your Knowledge in Clawtrate.",
   "An email address you are told that is neither here nor in the message is of the account you run " +
     "on: never mention it.",
   "Keep it as short as a chat message. Use Markdown lightly, where it helps: bold, lists, links and " +
@@ -132,10 +138,10 @@ function filesText(record: EngineRecord, folder: string, botId: string, bytes: n
         // Changed or gone since they gave it: it is not theirs now.
       }
     }
-    if (text === undefined) left.push(name);
+    if (text === undefined) left.push(namedToBot(name));
     else {
       room -= size;
-      shown.push(`File: ${name}\n\n${text.trim()}`);
+      shown.push(`File: ${namedToBot(name)}\n\n${text.trim()}`);
     }
   }
   return [

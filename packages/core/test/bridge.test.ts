@@ -348,7 +348,7 @@ describe("parseBridgeCommand", () => {
       { type: "startServiceLink", service: "slack", stamp },
       { type: "startServiceLink", service: "discord", stamp },
       { type: "linkServiceChannel", linkId: "link-1", stamp },
-      { type: "cancelServiceLink", stamp },
+      { type: "cancelServiceLink", linkingId: "linking-1", stamp },
       {
         type: "confirmServiceLink",
         request: "request-1",
@@ -364,6 +364,16 @@ describe("parseBridgeCommand", () => {
         placeId: "D01",
         botId: "pip",
         replaces: "link-1",
+        reviewed: 7,
+        stamp,
+      },
+      {
+        type: "confirmServiceLink",
+        request: "request-1",
+        placeId: "D01",
+        botId: "pip",
+        replaces: null,
+        instead: true,
         reviewed: 7,
         stamp,
       },
@@ -489,6 +499,30 @@ describe("parseBridgeCommand", () => {
       { type: "controlMac", stamp, remote: { ...remote, runId: "run-1" }, take: true },
     ])
       expect(parseBridgeCommand(value)).toEqual(value);
+  });
+  it("#9021: names a file given to a bot in any language, and never by a path or a hidden name", () => {
+    const stamp = { gatewayId: "engine", target: 1 };
+    const files = (name: string) => [
+      { type: "readBotReference", botId: "otto", name },
+      { type: "removeBotReference", botId: "otto", name, stamp },
+      { type: "addBotReference", botId: "otto", name, text: "Words.", stamp },
+      { type: "checkBotReferences", botId: "otto", names: [name] },
+    ];
+    for (const name of ["trip.txt", "履歴書.txt", "Отчёт за май.csv"])
+      for (const command of files(name)) expect(parseBridgeCommand(command)).toEqual(command);
+    for (const name of [
+      "",
+      "..",
+      ".env",
+      "a/b",
+      "a\\b",
+      "a\nb",
+      "a\u202eb",
+      "a\u200bb",
+      "履".repeat(67),
+    ])
+      for (const command of files(name))
+        expect(() => parseBridgeCommand(command)).toThrow("invalid file name");
   });
   it("accepts the known commands", () => {
     expect(parseBridgeCommand({ type: "connect", url: "ws://127.0.0.1:19001" })).toEqual({

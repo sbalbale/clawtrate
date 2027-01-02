@@ -13,6 +13,7 @@ import type { EngineAgents } from "./mode.ts";
 import type {
   EngineFileNotRemoved,
   EngineHeld,
+  EngineNotStarted,
   EnginePortTaken,
   EngineReady,
   EngineStart,
@@ -28,7 +29,7 @@ import type {
 /** What is used of Electron's utility process, `Port` being the port it is handed. */
 export interface EngineChild<Port> {
   postMessage(message: EngineStart, transfer: Port[]): void;
-  once(event: "exit", listener: () => void): unknown;
+  once(event: "exit", listener: (code: number) => void): unknown;
   kill(): boolean;
 }
 
@@ -81,6 +82,8 @@ export interface ListeningEngine {
   copiedFrom?: string;
   /** Made for this start alone, and dropped once its process ends. */
   ownerSecret: string;
+  /** The schema it keeps its record in, when it says it. */
+  schema?: number;
 }
 
 export interface EngineProcess {
@@ -197,10 +200,18 @@ const isPortTaken = (data: unknown): data is EnginePortTaken => {
   return failed?.type === "failed" && failed.code === "PORT_TAKEN" && Number.isInteger(failed.port);
 };
 
+const isNotStarted = (data: unknown): data is EngineNotStarted => {
+  const failed = data as Partial<EngineNotStarted> | null;
+  return failed?.type === "failed" && failed.code === "ERROR" && typeof failed.message === "string";
+};
+
 const isReady = (data: unknown): data is EngineReady => {
   const ready = data as Partial<EngineReady> | null;
   return (
-    ready?.type === "ready" && Number.isInteger(ready.port) && typeof ready.engineId === "string"
+    ready?.type === "ready" &&
+    Number.isInteger(ready.port) &&
+    typeof ready.engineId === "string" &&
+    (ready.schema === undefined || Number.isInteger(ready.schema))
   );
 };
 
@@ -257,7 +268,7 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
   let child: {
     process: EngineChild<Port>;
     port: EngineChannelPort;
-    exited: Promise<void>;
+    exited: Promise<number>;
     endComputer: (() => void) | undefined;
   } | null = null;
   /** The pauses the engine hasn't confirmed yet, each by its message's id. */
@@ -287,13 +298,13 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
     const { port1, port2 } = options.channel();
     const forked = options.fork();
     const endComputer = options.computerHost && serveComputer(port1, options.computerHost);
-    const exited = new Promise<void>((resolve) => forked.once("exit", resolve));
+    const exited = new Promise<number>((resolve) => forked.once("exit", resolve));
     child = { process: forked, port: port1, exited, endComputer };
     /** The port the engine kept, when this start found it taken. */
     let taken: number | undefined;
     /** Why the engine holds its record closed, when this start found it so. */
     let heldWhy: EngineHeld | undefined;
-    void exited.then(async () => {
+    void exited.then(async (code) => {
       if (child?.process === forked) child = null;
       up = null;
       clearWork();
@@ -302,7 +313,10 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
       endComputer?.();
       port1.close();
       if (stopping !== null) return;
-      if (!listened) return first.reject(new Error("The engine stopped before it listened."));
+      if (!listened)
+        return first.reject(
+          new Error(`The engine stopped before it listened. Its exit code was ${code}.`),
+        );
       const full = heldWhy?.diskFull === true;
       options.down(full);
       // A restart that found its port taken waits for no timer: the person is asked.
@@ -363,14 +377,20 @@ export function startEngineProcess<Port>(options: EngineProcessOptions<Port>): E
         // Its process waits for this to end; on a restart, its exit asks the person (`portTaken`).
         return port1.postMessage({ type: "stop" });
       }
+      if (isNotStarted(data) && child?.process === forked) {
+        console.error(`[engine] ${data.message}`);
+        // Its process waits for this to end, as for a taken port.
+        return port1.postMessage({ type: "stop" });
+      }
       if (!isReady(data) || stopping !== null || child?.process !== forked) return;
       listened = true;
       upAt = clock.now();
       port = data.port;
-      const { copiedFrom } = data;
+      const { copiedFrom, schema } = data;
       up = {
         ...{ port: data.port, engineId: data.engineId, ownerSecret: secret },
         ...(typeof copiedFrom === "string" && { copiedFrom }),
+        ...(schema !== undefined && { schema }),
       };
       first.resolve(up);
       options.listening(up);
@@ -488,6 +508,11 @@ export interface DesktopEngine {
   started: Promise<EngineHostRuntime>;
   /** As the process's (`EngineProcess.pauseRuns`). */
   pauseRuns(on: boolean, startsOnly?: boolean, holdsAnswers?: boolean): Promise<boolean | void>;
+  /**
+   * The schema the engine keeps its record in, as it last said: known while it is down too, since the
+   * one started again is the same. Undefined until one says it.
+   */
+  schema?(): number | undefined;
   /** Closes the client once there is one, then stops the engine's process, from its very start. */
   stop(): Promise<void>;
 }
@@ -510,6 +535,7 @@ export function startDesktopEngine<Port>(
   const { clock = SYSTEM_CLOCK, version, ...processOptions } = options;
   let runtime: EngineHostRuntime | undefined;
   let stopping: Promise<void> | null = null;
+  let schema: number | undefined;
   const reattach = (engine: ListeningEngine) =>
     void runtime?.reattach(engine).catch((error: unknown) => {
       console.error(`[engine] ${error instanceof Error ? error.message : String(error)}`);
@@ -517,7 +543,10 @@ export function startDesktopEngine<Port>(
   const engine = startEngineProcess({
     ...processOptions,
     clock,
-    listening: reattach,
+    listening: (engine) => {
+      schema = engine.schema ?? schema;
+      reattach(engine);
+    },
     down: (diskFull) => runtime?.detach(diskFull),
   });
   // A socket lost while the process runs: back to the engine listening now, if one still is
@@ -558,6 +587,7 @@ export function startDesktopEngine<Port>(
     pauseRuns: engine.pauseRuns,
     joinWork: engine.joinWork,
     localWork: engine.localWork,
+    schema: () => schema,
     stop: () =>
       (stopping ??= (async () => {
         await runtime?.stop();

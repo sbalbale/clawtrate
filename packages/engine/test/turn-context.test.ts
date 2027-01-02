@@ -41,7 +41,7 @@ import type { BotSetup } from "../src/turns/runner.ts";
 import { AGENTS, type TurnContext } from "../src/wire/frames.ts";
 import { joinHome, readWork, setWork } from "../src/work.ts";
 import { addPerson, recordPath, testRecord } from "./helpers.ts";
-import { connect, manualClock, owner, SECRET, type Frame, type Peer } from "./socket.ts";
+import { connect, manualClock, owner, SECRET, until, type Frame, type Peer } from "./socket.ts";
 
 /** Runs `then` once, just before the engine next looks at the path `at`. */
 const onLook = vi.hoisted((): { at?: string | undefined; then?: () => void } => ({}));
@@ -81,13 +81,6 @@ async function setUp(resumes = false, kind = "codex") {
   const home = join(tempDir("turn-context-"), "home");
   const { engine, agent, clock, peer } = await engineOn(home, resumes);
   return { home, engine, agent, clock, peer, ...(await botAndTask(peer, "Ada", kind)) };
-}
-
-async function until(peer: Peer, match: (frame: Frame) => boolean): Promise<Frame> {
-  for (;;) {
-    const frame = await peer.next();
-    if (match(frame)) return frame;
-  }
 }
 
 let ids = 0;
@@ -900,19 +893,6 @@ describe("previewing a task's next turn", () => {
         changedText(givenText(bot("Sign as Ada."), machine)!.hash, givenText(bot(""), machine));
       expect(changed("studio")).toEqual({ instructions: "" });
       expect(changed()).toBeUndefined();
-    });
-
-    it("#8758: a Claude bot's changed instructions reach the next message of a chat that is open", async () => {
-      const bot = await begun("claude");
-      await bot.next();
-      expect(bot.sessions()).toBe(1);
-      bot.write("AGENTS.md", "Sign every reply as Pip.\n");
-      // Its program loads the file only as it starts.
-      expect(await bot.next()).not.toMatch(TOLD);
-      expect(bot.sessions()).toBe(2);
-      expect(bot.opened().resumeSessionId).toBe("conversation-1");
-      await bot.next();
-      expect(bot.sessions()).toBe(2);
     });
 
     it("#8758: a Claude bot's changed instructions reach the next message of a chat that is open", async () => {

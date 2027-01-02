@@ -45,7 +45,7 @@ import type {
   Routine,
   RoutineFields,
 } from "@clawtrate/core";
-import { randomId, sha256Hex, utf8Bytes } from "@clawtrate/core";
+import { MAX_QUOTES, randomId, sha256Hex, utf8Bytes } from "@clawtrate/core";
 import { knownZone, type Draft as Form } from "../../../packages/ui/src/routines/draft.ts";
 import { createQuestionDrafts, type CardWords, type QuestionDrafts } from "./question-drafts.ts";
 import { COMPOSER_WORDS } from "./presentation/composer.ts";
@@ -57,7 +57,16 @@ import {
   type Drafts as Choices,
 } from "../../../packages/ui/src/cards/question-draft.ts";
 import { sentText } from "../../../packages/ui/src/menu-rows.ts";
-import { onQuotes, quotePlaces, quotesAt } from "../../../packages/ui/src/quotes.ts";
+import {
+  dropQuotes,
+  onQuotes,
+  placedQuotes,
+  putBackQuotes,
+  quotePlaces,
+  quotesAt,
+  type DraftQuote,
+  type PlacedQuotes,
+} from "../../../packages/ui/src/quotes.ts";
 
 /** The stored item that holds every draft, oldest first. */
 export const DRAFTS_KEY = "drafts";
@@ -277,6 +286,8 @@ export type DraftNotice = {
 type LiveFiles = {
   boxes: ReadonlyMap<string, readonly { name: string; gone?: true | "sent" | undefined }[]>;
   readonly restored: boolean;
+  /** Whether files chosen for the draft are still on their way. */
+  picking(key: string): boolean;
   move(from: string, to: string, keep: Drafts["setFiles"]): void;
 };
 
@@ -357,6 +368,15 @@ export type Drafts = {
   /** Wait for the Keychain (undefined) before offering a new random look (null). */
   firstBot(key: string): FirstBotDraft | null | undefined;
   setFirstBot(key: string, form: FirstBotDraft | null, redact: (text: string) => string): void;
+  /** What is typed on one of a bot's pages (`pageKey`), until it is saved or given up. */
+  page<T extends object>(key: string): T | null;
+  /** One that holds a credential, or for which `PAGES_ROOM` has no room, ends with the app. */
+  setPage(key: string, page: object | null, redact: (text: string) => string): void;
+  /**
+   * The comment being typed on a passage in a chat, until it is added, sent or given up (null). Once
+   * iOS has closed the app it waits in the chat's box, as when its bar or sheet goes (#5864).
+   */
+  commenting(chat: { gatewayId: string; taskKey: string } | null, quote?: DraftQuote): void;
   newBots(key: string): readonly NewBotDraft[] | undefined;
   setNewBots(key: string, forms: NewBotDraft[], redact: (text: string) => string): Promise<boolean>;
   app(key: string): string | null;
@@ -501,6 +521,18 @@ export function draftKey(
   return `${connection.gatewayId ?? `${LOCAL}${connection.target}`}|${task}`;
 }
 
+/**
+ * All of `setPage` that is stored, in characters, the last typed first. A skill or a file can be
+ * long, and every draft is one stored item, written again with each change.
+ */
+const PAGES_ROOM = 500_000;
+/** Where what is typed on a bot's page is kept, or About you's without one: none before the computer's name. */
+export const pageKey = (
+  page: "memory" | "job" | "skills" | "knowledge",
+  { gatewayId }: Pick<ConnectionState, "gatewayId">,
+  bot?: { id: string; createdAt?: number | undefined },
+) => gatewayId && `${gatewayId}|${page}:${bot ? JSON.stringify([bot.id, bot.createdAt]) : ""}`;
+
 /** The draft is a named gateway's: its gateway has said who it is. */
 export const named = (key: string) => !key.startsWith(LOCAL);
 
@@ -523,6 +555,8 @@ type Kept = {
   apps?: Record<string, unknown>;
   firstBots?: Record<string, unknown>;
   newBots?: Record<string, unknown>;
+  pages?: Record<string, unknown>;
+  quotes?: PlacedQuotes[];
   last?: { engineId: string; botId: string };
   drafts: Array<[string, string, DraftQuestion]>;
   /**
@@ -640,6 +674,13 @@ function parse(value: string | null): Kept {
           Object.values(row[2]).every(words),
       ),
       ...(record(kept.newBots) && { newBots: kept.newBots }),
+      ...(record(kept.pages) && { pages: kept.pages }),
+      ...(Array.isArray(kept.quotes) && {
+        quotes: (kept.quotes as unknown[]).filter(
+          (row): row is PlacedQuotes =>
+            record(row) && words(row.gatewayId) && words(row.taskKey) && Array.isArray(row.quotes),
+        ),
+      }),
       ...(record(kept.firstBots) && { firstBots: kept.firstBots }),
       ...(record(kept.apps) && { apps: kept.apps }),
       ...(record(kept.edited) && { edited: kept.edited }),
@@ -788,7 +829,12 @@ type Holding = {
   cameBack: boolean;
 };
 
-export function createDrafts(store: KeyValueStore, state?: DraftsState, session?: string): Drafts {
+export function createDrafts(
+  store: KeyValueStore,
+  state?: DraftsState,
+  session?: string,
+  redact: (text: string) => string = String,
+): Drafts {
   const item = session ? `engine.drafts.${session}` : DRAFTS_KEY;
   let revision = 0;
   let last: Kept["last"];
@@ -836,6 +882,44 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
   const chips = new Map<string, MenuRow>();
   const newBots = new Map<string, KeptNewBot[]>();
   const firstBots = new Map<string, FirstBotDraft & { secret?: boolean }>();
+  const pages = new Map<string, { page: object; redact?: (text: string) => string }>();
+  /** The computers whose quotes are stored here: the phone's other computers store their own. */
+  const quoted = new Set<string>();
+  let comment: PlacedQuotes | null = null;
+  let storedQuotes = "[]";
+  const quoteRows = () => {
+    const here = state?.get().connection.gatewayId;
+    if (here) quoted.add(here);
+    const rows = placedQuotes();
+    if (comment) {
+      const { gatewayId, taskKey, quotes } = comment;
+      const at = rows.findIndex((row) => row.gatewayId === gatewayId && row.taskKey === taskKey);
+      if (at < 0) rows.push(comment);
+      else
+        rows[at] = { ...rows[at]!, quotes: [...rows[at]!.quotes, ...quotes].slice(0, MAX_QUOTES) };
+    }
+    return rows
+      .filter((row) => quoted.has(row.gatewayId))
+      .map((row) => ({
+        ...row,
+        quotes: row.quotes.filter((quote) => {
+          const text = JSON.stringify(quote);
+          return redact(text) === text;
+        }),
+      }))
+      .filter((row) => row.quotes.length > 0);
+  };
+  const keepQuotes = () => {
+    const now = JSON.stringify(quoteRows());
+    if (now === storedQuotes) return;
+    storedQuotes = now;
+    void write();
+  };
+  const forgetQuotes = (gatewayId: string) => {
+    if (comment?.gatewayId === gatewayId) comment = null;
+    for (const at of quotePlaces())
+      if (at.gatewayId === gatewayId) dropQuotes(gatewayId, at.taskKey);
+  };
   const tasks = new Map<string, readonly string[]>();
   const getTaskKeys = (key: string) => tasks.get(key) ?? NO_TASKS;
   /** Each named gateway's drafts' files. Never given way past `MAX_DRAFTS`: a file is never lost. */
@@ -941,6 +1025,15 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
           ? []
           : [[key, { pairingId, name, picture: encodeAvatarChoice(picture), account, full }]],
     );
+    let room = PAGES_ROOM;
+    const written = [...pages].reverse().flatMap(([key, { page, redact }]) => {
+      const size = JSON.stringify(page).length;
+      const v1 = size <= room && formDigest({ key, page }, redact);
+      if (!v1) return [];
+      room -= size;
+      return [[key, { page, v1 }] as const];
+    });
+    const quotes = quoteRows();
     const keptAnswers = [...kept].flatMap(([key, [, question]]) =>
       question === null ? [] : [[key, question] as const],
     );
@@ -957,6 +1050,8 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
       last ||
       forms.length ||
       bots.length ||
+      written.length ||
+      quotes.length ||
       routines.size > 0 ||
       order.size > 0 ||
       holding.length > 0 ||
@@ -973,6 +1068,8 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
               // Every draft, oldest change first, as it gives way here: a chip alone, no words.
               drafts: Object.fromEntries([...kept].map(([key, [text]]) => [key, text])),
               ...(bots.length && { newBots: Object.fromEntries(bots) }),
+              ...(written.length && { pages: Object.fromEntries(written.reverse()) }),
+              ...(quotes.length && { quotes }),
               ...(forms.length && { firstBots: Object.fromEntries(forms) }),
               ...(apps.length && { apps: Object.fromEntries(apps) }),
               ...(keptAnswers.length > 0 ? { answers: Object.fromEntries(keptAnswers) } : {}),
@@ -1173,6 +1270,7 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
     order.has(key) ||
     local.has(key) ||
     liveFiles?.boxes.has(key) ||
+    liveFiles?.picking(key) ||
     (!liveFiles?.restored && files.has(key));
   const moveField = (from: string, to: string, merge: boolean) => {
     if (!hasNew(from)) return false;
@@ -1217,7 +1315,10 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
     const quotes = quotesAt({ gatewayId: gatewayOf(key), taskKey: taskOf(key) }).length;
     return quotes > 1 ? `${quotes} quotes` : quotes ? "Quote" : "";
   };
-  onQuotes(() => notify());
+  onQuotes(() => {
+    notify();
+    keepQuotes();
+  });
   let activeField: string | null = null;
   // A switch into a bot with a draft keeps the field separately, including across an
   // interruption. Only leaving New task combines the two, never sending or switching away.
@@ -1301,6 +1402,15 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
         const form = firstBotOf(value);
         if (form && named(key) && !dropped.has(key) && !firstBots.has(key))
           firstBots.set(key, form);
+      }
+      for (const [key, value] of Object.entries(kept.pages ?? {})) {
+        if (!record(value) || !record(value.page) || dropped.has(key) || pages.has(key)) continue;
+        const { page, v1 } = value;
+        if (words(v1) && v1 === formDigest({ key, page })) pages.set(key, { page });
+      }
+      for (const row of kept.quotes ?? []) {
+        quoted.add(row.gatewayId);
+        putBackQuotes(row);
       }
       last ??= kept.last;
       for (const [key, text, question] of kept.drafts) {
@@ -1565,10 +1675,11 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
         ...held.map(({ key }) => key),
         ...[...edits.values()].map(({ key }) => key),
         ...questions.kept().map(([place]) => place),
+        ...quoteRows().map((row) => `${row.gatewayId}|${row.taskKey}`),
       ];
       return {
         chats: new Set(keys.map((key) => fieldTask(key) ?? taskOf(key))).size,
-        unsaved: routines.size + newBots.size + firstBots.size > 0,
+        unsaved: routines.size + newBots.size + firstBots.size + pages.size > 0,
       };
     },
     lastBot: (engineId) => (last?.engineId === engineId ? last.botId : null),
@@ -1742,6 +1853,23 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
       if (read) void write();
       else again = true;
       notify();
+    },
+    commenting: (chat, quote) => {
+      comment =
+        chat && quote
+          ? { ...chat, session: undefined, quotes: [{ ...quote, id: `quote-${randomId()}` }] }
+          : null;
+      keepQuotes();
+    },
+    page: <T extends object>(key: string) => (pages.get(key)?.page as T | undefined) ?? null,
+    setPage: (key, page, redact) => {
+      if (forgotten || handedOver || pages.get(key)?.page === page) return;
+      pages.delete(key);
+      if (page) {
+        pages.set(key, { page, redact });
+        if (pages.size > MAX_DRAFTS) pages.delete(pages.keys().next().value!);
+      } else if (!read) dropped.add(key);
+      void write();
     },
     chip: (key) => chips.get(key) ?? null,
     taskKeys: (key) => (get(key) && answerOf(answers.get(key)) ? NO_TASKS : getTaskKeys(key)),
@@ -1955,6 +2083,7 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
       await reload();
       for (const [key, row] of routines) if (row.gatewayId === gatewayId) routines.delete(key);
       questions.forgetGateway(gatewayId);
+      forgetQuotes(gatewayId);
       if (last?.engineId === gatewayId) last = undefined;
       if (confirmed?.gatewayId === gatewayId) confirmed = null;
       for (const keys of [
@@ -1963,6 +2092,7 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
         chips,
         tasks,
         firstBots,
+        pages,
         newBots,
         returned,
         notices,
@@ -1995,6 +2125,7 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
       routines.clear();
       confirmed = null;
       questions.forget();
+      quoted.forEach(forgetQuotes);
       drafts.clear();
       answers.clear();
       local.clear();
@@ -2005,6 +2136,7 @@ export function createDrafts(store: KeyValueStore, state?: DraftsState, session?
       early.clear();
       earlyOrder.clear();
       firstBots.clear();
+      pages.clear();
       newBots.clear();
       chips.clear();
       earlyChips.clear();

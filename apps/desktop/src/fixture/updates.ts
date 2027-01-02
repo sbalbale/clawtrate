@@ -6,6 +6,7 @@ import {
   type DesktopUpdateState,
   type UpdateTrack,
 } from "@clawtrate/core";
+import { THIS_MAC_NOTES, thisMacStandIn } from "./this-mac.ts";
 
 /**
  * The betas' lists the fixture's Beta source serves beside its feed (F-554), in
@@ -111,7 +112,10 @@ export function fixtureUpdates(params: URLSearchParams): DesktopUpdates {
     dev: { kind: "failed", stage: "check", reason: "development-build" },
     "no-source": { kind: "failed", stage: "check", reason: "not-configured" },
   } as const satisfies Record<string, DesktopUpdateState>;
-  const kind = params.get("updates") as keyof typeof states | null;
+  // This Mac's update from chat starts from an offer the host found.
+  const kind = (params.get("updates") ?? (params.has("thisMac") ? "offered" : null)) as
+    | keyof typeof states
+    | null;
   if (!kind || !Object.hasOwn(states, kind)) return noDesktopUpdates;
   const tracks: UpdateTrack[] =
     kind === "no-source"
@@ -177,6 +181,10 @@ export function fixtureUpdates(params: URLSearchParams): DesktopUpdates {
         offerId: state.offerId,
         // Only macOS may finish it at a later quit.
         ...(params.get("platform") !== "win32" && { completesOnQuit: true as const }),
+        // `room=short`: this Mac has too little for the copy the update's first start makes.
+        ...(params.get("room") === "short" && {
+          needsRoom: { needed: 2_960_000_000, free: 1_870_000_000 },
+        }),
       };
     return {
       kind: "unavailable-in-this-build",
@@ -254,6 +262,15 @@ export function fixtureUpdates(params: URLSearchParams): DesktopUpdates {
     const rest = { ...next };
     delete rest.whatsNew;
     const state = next.state;
+    // This Mac's update: its list before, and the running build's after.
+    if (params.has("thisMac"))
+      return {
+        ...rest,
+        whatsNew:
+          next.runningVersion === version
+            ? { coming: [], running: THIS_MAC_NOTES }
+            : { coming: [{ version, items: THIS_MAC_NOTES }], running: null },
+      };
     if (
       params.get("whatsNew") === "none" ||
       next.selectedTrack !== "nightly" ||
@@ -280,6 +297,10 @@ export function fixtureUpdates(params: URLSearchParams): DesktopUpdates {
     const own = notes.find((build) => build.version === next.runningVersion)?.items ?? null;
     return coming.length || own ? { ...rest, whatsNew: { coming, running: own } } : rest;
   }
+  const thisMac = thisMacStandIn(params, runningVersion, version);
+  // After this Mac's update, the new version runs and has nothing newer.
+  if (thisMac && params.get("thisMac")?.startsWith("done"))
+    snapshot = { ...snapshot, runningVersion: version, state: states["nothing-newer"] };
   snapshot = withNotes(snapshot);
   const listeners = new Set<(s: DesktopUpdateSnapshot) => void>();
   function publish(patch: Partial<Omit<DesktopUpdateSnapshot, "install">>) {
@@ -294,6 +315,7 @@ export function fixtureUpdates(params: URLSearchParams): DesktopUpdates {
   }
   const reply = (outcome: DesktopUpdateOutcome) => ({ outcome, snapshot });
   return {
+    ...thisMac,
     get: async () => snapshot,
     subscribe(listener) {
       listeners.add(listener);
@@ -332,6 +354,8 @@ export function fixtureUpdates(params: URLSearchParams): DesktopUpdates {
         return reply("stale");
       if (snapshot.install.kind !== "restart-available" || snapshot.install.offerId !== id)
         return reply("invalid");
+      // Looked again, and there is no more room than before.
+      if (snapshot.install.needsRoom) return reply("accepted");
       publish({ state: { kind: "preparing", version: snapshot.state.version, offerId: id } });
       return reply("accepted");
     },

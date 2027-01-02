@@ -5,6 +5,7 @@ import {
   createStore,
   initialState,
   longRestartLine,
+  noDesktopUpdates,
   type Bot,
   type BridgeCommand,
   type ClawtrateBridge,
@@ -132,6 +133,7 @@ describe("#6922: the update panel opened again after choosing to wait", () => {
                 lastAttempt: null,
                 ...app,
               },
+              host: noDesktopUpdates,
               pending: null,
               localChoice: null,
               engine: behind,
@@ -491,6 +493,22 @@ describe("F-790: the engine's update card", () => {
       expect(engineCard(behind, at({ ...failed, detail: "no-room", missing }))).toMatchObject({
         line: `${noRoom} Free up about ${room}, then try again.`,
         still,
+      });
+  });
+
+  it("#8386: a computer with too little room says what the update needs and what there is", () => {
+    const failed = { phase: "failed", reason: "failed", asked: true, detail: "no-room" } as const;
+    for (const [needed, free, says] of [
+      [3_000_000_000, 1_800_000_000, "This update needs 3 GB free on Devbox. Only 1.8 GB is free."],
+      // Rounded apart, so the two never read as enough.
+      [1_000_000_000, 999_999_999, "This update needs 1 GB free on Devbox. Only 999 MB is free."],
+      [70_000_001, 0, "This update needs 71 MB free on Devbox. Only 0 MB is free."],
+    ] as const)
+      expect(
+        engineCard(behind, at({ ...failed, missing: needed - free, room: { needed, free } })),
+      ).toMatchObject({
+        line: `${says} Make some room, then try again.`,
+        still: "Devbox still runs the version it had.",
       });
   });
 
@@ -1266,7 +1284,7 @@ describe("F-790: the title bar's button and the window while it runs", () => {
       ({
         ...{ snapshot: null, pending: null, engine: {}, engineKept: false, engineNewest: false },
         ...{ engineFailed: false, engineUpdating: false, engineWaits: false },
-        ...{ computer: { name }, ...over },
+        ...{ computer: { name }, host: noDesktopUpdates, ...over },
       }) as unknown as Parameters<typeof UpdateAnnouncer>[0]["reading"];
     let renderer!: ReturnType<typeof create>;
     const says = async (next: ReturnType<typeof reading>) => {
@@ -1295,7 +1313,8 @@ describe("F-790: the title bar's button and the window while it runs", () => {
     const reading = (over: object) =>
       ({
         ...{ snapshot: null, pending: null, engineFailed: false, engineUpdating: false },
-        ...{ computer: { name: "Devbox" }, working: false, message: null, ...over },
+        ...{ computer: { name: "Devbox" }, working: false, message: null, host: noDesktopUpdates },
+        ...over,
       }) as unknown as Parameters<typeof UpdateAnnouncer>[0]["reading"];
     let renderer!: ReturnType<typeof create>;
     const says = async (over: object, ms = 0) => {
