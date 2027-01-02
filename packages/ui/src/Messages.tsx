@@ -42,6 +42,7 @@ import {
   type RefObject,
 } from "react";
 import { useBridge, useClawtrateSelector, useClawtrateState } from "./bridge.tsx";
+import { ControlsContext } from "./announcer.ts";
 import { haptic } from "./haptics.ts";
 import { composing } from "./held-keys.ts";
 import { newDraft, type Draft } from "./routines/draft.ts";
@@ -64,6 +65,7 @@ import {
   UNCONFIRMED,
   useWhyBack,
   whyCameBack,
+  useWaitingApart,
 } from "./Composer.tsx";
 import { endWhy, sayWhy, whyBack, type Why } from "./draft-why.ts";
 import { readDraft, unkeptDrafts, writeDraft } from "./kept-drafts.ts";
@@ -152,7 +154,10 @@ type MessageEnv = {
 const MessageContext = createContext<MessageEnv | null>(null);
 // The toolbar and the speaker's name do not depend on the stream of text in this chat.
 // Only quotes and the open thread need the whole transcript.
-type MessageControls = Omit<MessageEnv, "transcript" | "connected" | "routineBot" | "task"> & {
+export type MessageControls = Omit<
+  MessageEnv,
+  "transcript" | "connected" | "routineBot" | "task"
+> & {
   reactions: Transcript["reactions"];
   branch?: ((messageId: string) => Promise<void>) | undefined;
   replies: ReadonlySet<string> | undefined;
@@ -162,7 +167,6 @@ type MessageControls = Omit<MessageEnv, "transcript" | "connected" | "routineBot
    */
   makeRoutine?: ((words: string, filesOf?: string) => void) | undefined;
 };
-const ControlsContext = createContext<MessageControls | null>(null);
 const RepliesContext = createContext<ReadonlyMap<string, Replies> | null>(null);
 
 export function MessageProvider({ env, children }: { env: MessageEnv; children: ReactNode }) {
@@ -342,9 +346,6 @@ export const useMessageTranscript = () => useContext(MessageContext)?.transcript
 
 /** The task a message is drawn in, and what may be done there; null outside a transcript. */
 export const useMessageEnv = () => useContext(ControlsContext);
-
-/** The conversation's one polite live region, where a message is drawn in one; else null. */
-export const useConversationAnnounce = () => useMessageEnv()?.announce ?? null;
 
 /**
  * A bubble with what can be done with it: its reactions under it, its replies link, and react,
@@ -1110,9 +1111,13 @@ export function MessageActions({
   // A message drawn in part is read whole first; one that can't be is said, and nothing is copied.
   const copyWhole = (of: MessageRef) =>
     wholeMessageText(of, reads).then(
-      (text) =>
-        copy(
-          wordsToCopy(text),
+      (text) => {
+        const words = wordsToCopy(text);
+        // Comments are shown as typed, so with them it goes as plain text alone.
+        if (of.comments?.length)
+          return copy([...of.comments, ...(words.trim() ? [words] : [])].join("\n\n"), "text");
+        return copy(
+          words,
           "text",
           htmlOfMarkdown(
             text,
@@ -1120,7 +1125,8 @@ export function MessageActions({
             of.role === "user",
             true,
           ),
-        ),
+        );
+      },
       (error: unknown) =>
         env.announce(`${CUT_WORDS.copyFailed} ${error instanceof Error ? error.message : error}`),
     );
@@ -1185,7 +1191,9 @@ export function MessageActions({
           ...(env.replies?.has(messageId)
             ? [more(BRANCH_TASK, () => void env.branch?.(messageId))]
             : []),
-          more("Copy text", () => void copyWhole(message)),
+          ...(message.text.trim() || message.comments?.length || message.cut
+            ? [more("Copy text", () => void copyWhole(message))]
+            : []),
           ...saved,
           ...(forRoutine !== undefined && makeRoutine
             ? [more(MAKE_ROUTINE, () => makeRoutine(forRoutine, filesOf))]
@@ -1598,6 +1606,7 @@ export function ThreadView({
   const bridge = useBridge();
   const workMachines = useClawtrateSelector((state) => state.workMachines);
   const runsHeld = useClawtrateSelector((state) => state.runsHeld === true);
+  const waitingApart = useWaitingApart(env?.taskKey);
   const text = useSyncExternalStore(onThreadDraft, () => readDraft(draftKey));
   const setText = (next: string | ((current: string) => string)) => {
     writeDraft(draftKey, typeof next === "string" ? next : next(readDraft(draftKey)));
@@ -1891,7 +1900,7 @@ export function ThreadView({
                 taskKey={env.taskKey}
                 stopping={stopping}
                 asking={asking}
-                steers={run?.steerable !== false}
+                steers={run?.steerable !== false && waitingApart?.includes(message.id) !== true}
                 act={act}
                 onTakenBack={(back) =>
                   setText((current) => (current.trim() ? `${current}\n${back.text}` : back.text))

@@ -58,7 +58,7 @@ import {
 } from "../presentation/attachments.ts";
 import { SECRET_IN_BOX } from "../question-drafts.ts";
 import { useRuntime, type Runtime } from "../runtime.ts";
-import { S, TOUCH, useTheme } from "../theme/index.ts";
+import { S, stacked, TOUCH, useTheme } from "../theme/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import { ChatMenuButton } from "./ChatMenuButton.tsx";
 import { CloseIcon, FileIcon } from "./icons.tsx";
@@ -111,7 +111,7 @@ export function useAttach(
 
   const choose = async (
     item: (typeof MENU)[number],
-    to: string,
+    from: string,
     room: number,
     since: { generation: number; most: number },
   ) => {
@@ -121,18 +121,19 @@ export function useAttach(
       files: () => pickers.files(),
     };
     setSaid(null);
-    try {
-      await attached.pick(to, async () => {
+    await attached.pick(from, async (at) => {
+      try {
         const picked = await pick[item.what]();
+        const to = at();
         if (picked.status === "camera-off") setSaid({ draft: to, line: W.cameraOff });
         if (picked.status === "no-camera") setSaid({ draft: to, line: W.noCamera });
         const now = latest.current.draft === to ? { ...since, most: latest.current.most } : since;
         const cut = picked.status === "picked" ? attached.add(to, picked.files, now) : 0;
         if (cut > 0) setSaid({ draft: to, line: notAdded(cut, now.most) });
-      });
-    } catch {
-      setSaid({ draft: to, line: nothingAdded(item.title) });
-    }
+      } catch {
+        setSaid({ draft: at(), line: nothingAdded(item.title) });
+      }
+    });
   };
 
   // Chosen files go to the draft shown now, even if another is shown by the time they come.
@@ -167,6 +168,8 @@ export function useAttach(
       },
     }),
     remove: (key: string) => attached.remove(draft, key),
+    /** The message was sent: a pick's line was about it, not the next one. */
+    sent: () => setSaid(null),
     /** Camera once more, back from iPhone Settings: it opens, or the line says it is still off. */
     cameraAgain: () => open(CAMERA),
   };
@@ -192,6 +195,7 @@ export function AttachButton({ menu }: { menu: MenuActions }) {
 
 function Chip({ row, onRemove }: { row: ChipRow; onRemove: () => void }) {
   const { c } = useTheme();
+  const { fontScale } = useWindowDimensions();
   return (
     <View
       testID={row.refused ? "attached-refused" : "attached-file"}
@@ -222,7 +226,11 @@ function Chip({ row, onRemove }: { row: ChipRow; onRemove: () => void }) {
           <FileIcon color={c["text-muted"]} />
         )}
         <View style={{ flexShrink: 1, paddingVertical: 6 }}>
-          <Txt size={S["text-sm"]} weight="medium" numberOfLines={1}>
+          <Txt
+            size={S["text-sm"]}
+            weight="medium"
+            numberOfLines={stacked(fontScale) ? undefined : 1}
+          >
             {row.name}
           </Txt>
           <Txt size={S["text-sm"]} color={row.refused ? "danger" : "text-muted"}>

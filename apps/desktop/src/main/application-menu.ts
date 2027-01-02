@@ -41,6 +41,7 @@ export function applicationMenu(
   openExternally: (url: string) => void,
   /** Edit › Undo, and Cmd/Ctrl+Z: the window runs the Undo it offers, else its own text undo. */
   undo: () => void = () => {},
+  checkForUpdates: () => void = () => {},
 ): Item[] {
   const mac = platform === "darwin";
   // Linux has no app menu: File ends with Quit, on Ctrl+Q as Linux apps have it. Windows leaves
@@ -65,6 +66,7 @@ export function applicationMenu(
       role: "appMenu",
       submenu: [
         { role: "about" },
+        { label: "Check for Updates…", click: checkForUpdates },
         separator,
         settings,
         separator,

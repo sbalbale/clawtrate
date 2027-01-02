@@ -165,10 +165,11 @@ export function HelpSheet({
     field.set("");
     setTyped("");
   };
-  // A moved folder is confirmed only on the computer, in Settings.
+  // A moved folder is confirmed only on the computer, in Settings, and a program that doesn't start
+  // is installed again only there.
   const offeredFix = ({ fix }: HelpCheck) =>
     fix === "reconnect" ||
-    fix === "install" ||
+    (fix === "install" && !program?.doesntStart) ||
     fix === "sign-in" ||
     (fix === "subscription" && bot !== undefined) ||
     (fix === "model" && onModel !== undefined)
@@ -242,7 +243,12 @@ export function HelpSheet({
                 Codex's code has none there either. */}
             {state.engineAgents?.find((each) => each.agent === agent)?.signsInBy === undefined
               ? null
-              : bordered("help-sign-in-cancel", W.cancel, () => signIn.cancel(held.key))}
+              : bordered(
+                  "help-sign-in-cancel",
+                  W.cancel,
+                  () => signIn.cancel(held.key),
+                  !signIn.current(),
+                )}
           </HStack>
           {note(W.waitingForEntry)}
         </>
@@ -268,7 +274,12 @@ export function HelpSheet({
                   <UIText modifiers={[muted]}>{W.pasteCode}</UIText>
                 </TextField.Placeholder>
               </TextField>
-              {bordered("help-sign-in-send", W.signIn, () => sendCode(held), typed.trim() === "")}
+              {bordered(
+                "help-sign-in-send",
+                W.signIn,
+                () => sendCode(held),
+                typed.trim() === "" || !signIn.current(),
+              )}
             </HStack>
           )}
           {held.sent
