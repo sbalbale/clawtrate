@@ -1639,6 +1639,7 @@ describe("check-ins", () => {
           state: "failed",
           failureKind: "usage-limit",
           failureMessage: "The usage limit was reached.",
+          elsewhere: false,
           startedAt: started(2),
           endedAt: started(2) + 5,
           reply,
@@ -1649,6 +1650,63 @@ describe("check-ins", () => {
       ["sent", { state: "done", startedAt: T0 + 1, endedAt: T0 + 1, reply }],
     ]);
     expect(done?.turnId).not.toBeNull();
+  });
+
+  it("#7147: a failed run says what the engine said beside its reason, as the turn in its chat does", async () => {
+    const path = recordPath();
+    const e = engine(path);
+    const id = create(e, { kind: "every", ms: HOUR, anchor: T0 });
+    e.command("checkin.run", { checkInId: id });
+    await e.worker.drain();
+    const line = "Codex stopped before Clawtrate could tell whether Wren got this. Check it first.";
+    const db = new DatabaseSync(path);
+    db.prepare(
+      `UPDATE turns SET status = 'failed', failure_kind = 'process-ended', failure_message = ?,
+         failure_detail = ?`,
+    ).run(line, line);
+    db.close();
+    expect(read(e.record, "checkin.runs", { checkInId: id })).toMatchObject({
+      value: {
+        runs: [
+          {
+            turn: {
+              ...{ failureKind: "process-ended", failureMessage: line, failureDetail: line },
+              elsewhere: false,
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  it("#7147: a routine reports the model its turn was refused on, never another failure's choice", async () => {
+    const path = recordPath();
+    const e = engine(path);
+    const id = create(e, { kind: "every", ms: HOUR, anchor: T0 });
+    e.command("checkin.run", { checkInId: id });
+    await e.worker.drain();
+    const db = new DatabaseSync(path);
+    for (const kind of ["model-refused", "usage-limit"]) {
+      db.prepare(
+        "UPDATE turns SET status = 'failed', failure_kind = ?, failure_choice = 'small'",
+      ).run(kind);
+      const result = read(e.record, "checkin.runs", { checkInId: id });
+      expect(result).toMatchObject({
+        value: {
+          runs: [
+            {
+              turn: {
+                failureKind: kind,
+                ...(kind === "model-refused" && { failureChoice: "small" }),
+              },
+            },
+          ],
+        },
+      });
+      if (kind === "usage-limit")
+        expect(result).not.toHaveProperty("value.runs.0.turn.failureChoice");
+    }
+    db.close();
   });
 
   it("says routine, never check-in, in every refusal a person reads", () => {
@@ -2035,6 +2093,21 @@ describe("a check-in's next run, its limits and its pages", () => {
     // Turned on again, a once that has run at its time stays off.
     const again = e.command("checkin.enable", { checkInId: id });
     expect(again.receipt.status).toBe("refused");
+  });
+
+  it("#9409: a one-time routine that was skipped isn't said to have run when it is turned on again", () => {
+    const e = engine();
+    const id = create(e, { kind: "once", at: T0 + HOUR });
+    e.clock.set(T0 + HOUR);
+    createCheckInScheduler({
+      record: e.record,
+      clock: e.clock,
+      away: () => ({ away: "Spare laptop" }),
+    }).tick();
+    expect(checkIn(e.record, id)?.lastStatus).toBe("skipped-away");
+    expect(e.command("checkin.enable", { checkInId: id }).receipt.error).toBe(
+      "This routine already ran or skipped that time. Choose another time.",
+    );
   });
 
   it("a cron back after a long removal runs next from then, with nothing missed", () => {

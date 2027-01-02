@@ -35,7 +35,7 @@ import {
   TURN_DECIDERS,
   whyTaskNotRunnable,
 } from "./commands.ts";
-import { carriedRoutine } from "./speaker.ts";
+import { carriedRoutine, isSendersOwn } from "./speaker.ts";
 import { runsOnOf } from "./runs-on.ts";
 import { dropSentFor, keepSentFor, keepTriedAt, sendsFor, whyOf } from "./state.ts";
 
@@ -114,7 +114,9 @@ const resetToCome = (turn: Turn, at: number): turn is Turn & { resetsAt: number 
  */
 export function retryMayCome(state: StateView, turn: Turn, at: number): boolean {
   const retry = state.retryOf(turn.id);
-  if (retry !== undefined) return retry.state !== "cancelled";
+  // One sent at the reset as a new message (`message.at-reset`) is queued with no turn of its own.
+  if (retry !== undefined)
+    return retry.state === "scheduled" || (retry.state === "queued" && retry.retryTurnId !== null);
   return whyNeverRetried(state, turn) === undefined && resetToCome(turn, at);
 }
 
@@ -308,11 +310,7 @@ export const RETRY_DECIDERS: Record<string, Decider> = {
     if (turn === undefined || turn.taskId !== taskId)
       return { refused: "That turn does not exist." };
     const { from } = command;
-    const theirs =
-      from === undefined ||
-      !state.team() ||
-      state.speakerOf(turn.messageId).person ===
-        (from.owner ? state.ownerPerson() : (from.person ?? null));
+    const theirs = from === undefined || !state.team() || isSendersOwn(state, from, turn.messageId);
     if (!state.sentByClient(turn.messageId) || !theirs)
       return { refused: "Only your own message is tried again." };
     const known = state.retryOf(turn.id);
