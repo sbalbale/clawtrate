@@ -41,6 +41,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -51,10 +52,12 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { composing } from "./held-keys.ts";
-import { Avatar, type FaceState } from "./Avatar.tsx";
+import type { OpenCopy } from "./settings-close.ts";
+import { Avatar } from "./Avatar.tsx";
 import { useBridge, useClawtrateSelector, useCommand } from "./bridge.tsx";
 import { modalOver } from "./bots/on-top.ts";
 import { waitingMachine, WORKS_ON_WORDS } from "./bots/works-on-words.ts";
@@ -83,6 +86,8 @@ import {
 import { homeInside, homeName, namesHomes } from "./computer-title.ts";
 import { haptic } from "./haptics.ts";
 import { inPlace, useAtList, useHeldRows } from "./held-order.ts";
+import { mouseWasLast } from "./kept-focus.ts";
+import { folded } from "./menu-rows.ts";
 import { railAge, railClock, runDuration } from "./railTime.ts";
 import { forgetFailure } from "./forget.ts";
 import {
@@ -158,13 +163,11 @@ import {
   botRowLabel,
   listKey,
   summarize,
-  taskState,
   TASK_CAP,
-  urgentState,
   type BotSummary,
-  type RunState,
   type SelectionModel,
 } from "./selection.ts";
+import { faceFor, SPOKEN, taskState, urgentState, type RunState } from "./run-state.ts";
 import type { SettingsSection } from "./Settings.tsx";
 import { TEAMS_NAME } from "./settings-meta.ts";
 import { backgroundFoot, backgroundRestarting, backgroundUpdating } from "./background-engine.ts";
@@ -326,14 +329,6 @@ function RunTime({ start }: { start: number }) {
       {duration}
     </time>
   );
-}
-
-/** The creature's pose for a row's state: done with failures is done, a queued task idle. */
-function faceFor(state: RunState | null): FaceState {
-  if (state === "done-with-failures") return "done";
-  if (state === null || state === "queued") return "idle";
-  if (state === "disconnected") return "stopped";
-  return state;
 }
 
 /** The 12 px mark for a state. Done with failures shows the failed mark, disconnected the stopped. */
@@ -507,7 +502,7 @@ function RoutineRunsRow({
       onClick={onToggle}
     >
       <ClockIcon className="task-pin" />
-      <span className="task-title">{row.name}</span>
+      <bdi className="task-title">{row.name}</bdi>
       {since !== undefined && mark === "working" ? (
         <RunTime start={since} />
       ) : (
@@ -548,18 +543,6 @@ function MoreButton({ label, onOpen }: { label: string; onOpen: (trigger: HTMLEl
     </button>
   );
 }
-
-/** How a task's state ends its row's accessible name (conversation.md, section 20). */
-const SPOKEN: Record<RunState, string> = {
-  working: ", working",
-  waiting: ", needs you",
-  blocked: ", blocked",
-  failed: ", last run failed",
-  "done-with-failures": ", done with failures",
-  stopped: ", stopped",
-  disconnected: ", disconnected",
-  queued: ", queued",
-};
 
 /** What a bot's rows can do: set only when the connection writes. */
 type TaskActions = {
@@ -1068,7 +1051,7 @@ function TaskRows({
           onFocus={(event) => showTip(event.currentTarget, title, quiet)}
           onBlur={() => onTip(null)}
         >
-          <span className="task-title">{title}</span>
+          <bdi className="task-title">{title}</bdi>
           {task.isMain ? (
             <MainIcon className="task-pin" />
           ) : task.pinned ? (
@@ -1219,6 +1202,7 @@ export type FoundAway = { homeId: string; botId: string; key?: string };
 export const Rail = memo(function Rail({
   id,
   pictures = false,
+  openCopy,
   botHomes,
   botHomeId,
   foundAway,
@@ -1270,6 +1254,7 @@ export const Rail = memo(function Rail({
    * accessible name; no task is listed under a bot, and the buttons stack at the bottom.
    */
   pictures?: boolean;
+  openCopy?: RefObject<OpenCopy | null>;
   botHomes?: BotHome[] | undefined;
   botHomeId?: string | undefined;
   /** A result of Search on another computer, a new object each time one is pressed. */
@@ -1539,7 +1524,7 @@ export const Rail = memo(function Rail({
   const focusAfter = useRef<"search" | "search-button" | "selected" | null>(null);
   /** A bot whose row gets focus once the rail has rendered, after a menu action moved it. */
   const [refocus, setRefocus] = useState<{ bot: string } | null>(null);
-  const needle = query?.trim().toLowerCase() ?? "";
+  const needle = folded(query?.trim() ?? "");
   const botTeams = useClawtrateSelector((state) => state.botTeams);
   // "All N bots": the bot list takes the rail. Not in the rail of pictures, Settings or the search.
   const allBots = useAllBots(pictures || settings || query !== null);
@@ -1651,7 +1636,7 @@ export const Rail = memo(function Rail({
             ...combined.list,
             ...combined.sections.flatMap((section) => section.bots),
             ...combined.hidden,
-          ].filter((bot) => bot.name.toLowerCase().includes(needle))
+          ].filter((bot) => folded(bot.name).includes(needle))
         : null,
     [combined, needle],
   );
@@ -2311,7 +2296,7 @@ export const Rail = memo(function Rail({
     bot: Bot;
     task?: Task;
     menu?: { trigger: HTMLElement; x: number; y: number };
-    action?: "create" | "rename" | "settle";
+    action?: "create" | "rename" | "settle" | "unfinished";
     /** A chat link's words, added to the task's draft once it is open. */
     words?: string;
     /** The task's open request to go to, by id. */
@@ -2343,6 +2328,7 @@ export const Rail = memo(function Rail({
     };
     setVisit(next);
     selection.setOpeningHome(home.id);
+    if (action.action !== "unfinished") selection.setOpeningCopy(null);
     void bridge
       .invoke({ type: "useBotHome", homeId: home.id })
       .catch(() => false)
@@ -2351,6 +2337,25 @@ export const Rail = memo(function Rail({
       });
     return true;
   };
+  useImperativeHandle(openCopy, (): OpenCopy => (target, copy) => {
+    for (const [bot, home] of homes) {
+      if (
+        home.id === target.id &&
+        home.gatewayId === target.gatewayId &&
+        !home.current &&
+        home.connected &&
+        bot.id === copy.botId &&
+        bot.createdAt === copy.createdAt &&
+        bot.arriving
+      ) {
+        if (request(bot, { action: "unfinished" })) {
+          selection.setOpeningCopy({ ...copy, home: home.id });
+          onCloseSettings?.();
+        }
+        return;
+      }
+    }
+  });
   useEffect(() => {
     if (!visit) return;
     const timeout = setTimeout(() => {
@@ -2471,6 +2476,25 @@ export const Rail = memo(function Rail({
   useEffect(() => {
     if (refocus) focusBot(refocus.bot);
   }, [refocus]);
+  // The bot whose row has the keyboard, with its computer's, or neither for anything else in the rail.
+  // Folding or widening the rail takes rows away: the keyboard goes to that bot's, or else to the open
+  // one's.
+  const heldBot = useRef<{ bot: string | undefined; row: string | undefined } | null>(null);
+  useEffect(() => {
+    const at = document.activeElement;
+    const held = heldBot.current;
+    if (!held || mouseWasLast() || (at !== null && at !== document.body)) return;
+    // Two computers can have a bot with the same id.
+    const row =
+      held.row &&
+      listRef.current?.querySelector<HTMLElement>(
+        `:is(.bot, .pin)[data-row="${CSS.escape(held.row)}"]`,
+      );
+    if (row) row.focus();
+    else focusBot(held.bot ?? selection.bot?.id ?? "");
+    // Only as the width changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pictures]);
 
   // After an action: the composer of a new task once it is selected, or the row a task
   // left, or the restored or renamed task's row, once it has rendered. Each target is
@@ -2637,7 +2661,9 @@ export const Rail = memo(function Rail({
     }
     // One bot's move: every other bot keeps the place the arrangement holds, so another
     // device's moves made meanwhile survive.
-    const write = roster.move(id, before, shown, {
+    // Started now, it holds the bots in sections too, in the order they are shown.
+    const inSections = arranged.sections.flatMap((each) => each.bots.map((bot) => bot.id));
+    const write = roster.move(id, before, restart ? [...shown, ...inSections] : shown, {
       pinned: group === "pinned",
       restart,
       known: [...knownBotIds],
@@ -3445,11 +3471,23 @@ export const Rail = memo(function Rail({
 
   const finishVisit = useEffectEvent((visit: Visit, home: BotHome) => {
     const bot = bots.find((each) => each.id === visit.bot.id);
-    if (!bot)
+    if (!bot || (visit.action === "unfinished" && bot.createdAt !== visit.bot.createdAt))
       return runner.tell({
-        text: `${visit.bot.name} is no longer on ${homeInside(home)}.`,
+        text:
+          visit.action === "unfinished"
+            ? `This unfinished copy is no longer on ${homeInside(home)}.`
+            : `${visit.bot.name} is no longer on ${homeInside(home)}.`,
         tone: "info",
       });
+    if (visit.action === "unfinished") {
+      if (bot.arriving) openMain(bot);
+      else
+        runner.tell({
+          text: `${bot.name} is no longer waiting for the move to finish.`,
+          tone: "info",
+        });
+      return;
+    }
     const task =
       visit.task &&
       withMain(bot).find(
@@ -4013,6 +4051,8 @@ export const Rail = memo(function Rail({
   const foldLabel = pictures ? "Expand sidebar" : "Collapse sidebar";
   const fold = onFold && !onePane && query === null && (
     <button
+      // One button in both its places: pressed, it keeps the keyboard.
+      key="fold"
       type="button"
       className="icon-button rail-fold"
       data-variant="quiet"
@@ -4096,6 +4136,11 @@ export const Rail = memo(function Rail({
       aria-label="Bots"
       data-width={pictures ? "pictures" : undefined}
       inert={inert}
+      onFocus={(event) => {
+        const row = event.target.closest(".bot-group")?.querySelector<HTMLElement>("[data-bot]");
+        heldBot.current = { bot: row?.dataset.bot, row: row?.dataset.row };
+      }}
+      onBlur={() => (heldBot.current = null)}
     >
       <div className="rail-top">
         {top}

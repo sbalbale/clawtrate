@@ -39,6 +39,7 @@ import { readPreference, writePreference } from "./preferences.ts";
 import { designerSession } from "./appearance/designer/session.ts";
 import { designerProgress } from "./appearance/designer/progress.ts";
 import { ignoreHeldKeys } from "./held-keys.ts";
+import { keepFocusOverSaves } from "./kept-focus.ts";
 import { screenFor } from "./screen.ts";
 import { keepsSend } from "./kept-sends.ts";
 import { chatStillSending, misplacedLines, restartWaitingMessages } from "./update-restart.ts";
@@ -64,6 +65,7 @@ import { ComputerQuestionProvider } from "./joining/ComputerQuestion.tsx";
 import { JoinQuestionProvider } from "./joining/JoinQuestion.tsx";
 import { HelpProvider } from "./help-context.tsx";
 import { Brand, TitleBar, UpdateAnnouncer, UpdateButton, type WindowMenu } from "./TitleBar.tsx";
+import { OnePaneUpdate } from "./ThisMacUpdate.tsx";
 import { Restarting } from "./Restarting.tsx";
 import { FeatureUpdates, type FeatureUpdateReading } from "./feature-update.tsx";
 import { ArrivedQuestion, offersBackgroundDownload, shownUpdateAction } from "./Updates.tsx";
@@ -173,9 +175,11 @@ function ConnectionsLink({
 export function App({
   info,
   onUnreadCount,
+  onRestartWarning,
   windowMenu,
 }: {
   info: HostInfo;
+  onRestartWarning?: ((warning: string) => () => void) | undefined;
   /** The host's dock or taskbar badge: called with the number of waiting or unread tasks. */
   onUnreadCount?: ((count: number) => void) | undefined;
   /** The host's window menu, where it shows no menu bar (Windows): the title row opens it. */
@@ -228,6 +232,8 @@ export function App({
   useEffect(() => watchTypedWords(document), []);
   // On every screen, dialogs and menus included, a held key presses no button (#5578).
   useLayoutEffect(() => ignoreHeldKeys(window), []);
+  // And a control that was off while it saved has the keyboard again.
+  useLayoutEffect(() => keepFocusOverSaves(document), []);
   const setupPage = useOpenOverWindow(!!windowMenu);
   // Cmd/Ctrl+Z runs the Undo on offer (#3355).
   useUndoShortcut();
@@ -383,6 +389,7 @@ export function App({
   const moving = updated.snapshot && misplacedLines(updated.snapshot.install);
   const atRisk = moving ? { ...unsentHere, recording: null } : unsentHere;
   const waitingMessages = restartWaitingMessages(state, atRisk, keepsSend);
+  useLayoutEffect(() => onRestartWarning?.(waitingMessages), [onRestartWarning, waitingMessages]);
   const openUpdates = useCallback(
     (row?: "update-changes") => openSettings("updates", false, row),
     [openSettings],
@@ -400,6 +407,18 @@ export function App({
       </>
     ),
     [updated, windowMenu, waitingMessages, openUpdates],
+  );
+  const chatUpdate = useMemo(
+    () => (
+      <UpdateButton
+        reading={updated}
+        waitingMessages={waitingMessages}
+        onOpenUpdates={openUpdates}
+        round
+        onlyThisMac
+      />
+    ),
+    [updated, waitingMessages, openUpdates],
   );
   // Settings' "Message" after a bot is moved onto the person's plan opens its conversation (#1657).
   const botLink = useRef<OpenBot | null>(null);
@@ -562,30 +581,35 @@ export function App({
                         settingsOpen={settingsOpen}
                         shown={serviceShown}
                       />
-                      <Shell
-                        state={state}
-                        {...(backgroundCover
-                          ? { cover: <BackgroundEngineCover read={backgroundRead} /> }
-                          : otherScreen
-                            ? {
-                                cover: (
-                                  <OtherComputerCover state={state} onOpenMachine={openComputer} />
-                                ),
-                              }
-                            : unclaimed
-                              ? { cover: <UnclaimedCover code={markCode} /> }
-                              : {})}
-                        info={info}
-                        onUnreadCount={onUnreadCount}
-                        railTop={railTop}
-                        onOpenSettings={openSettings}
-                        onOpenComputer={openComputer}
-                        settings={settings || null}
-                        onCloseSettings={closeSettings}
-                        inert={helpOpen}
-                        botLinkRef={botLink}
-                        watchLinkRef={watchLink}
-                      />
+                      <OnePaneUpdate.Provider value={chatUpdate}>
+                        <Shell
+                          state={state}
+                          {...(backgroundCover
+                            ? { cover: <BackgroundEngineCover read={backgroundRead} /> }
+                            : otherScreen
+                              ? {
+                                  cover: (
+                                    <OtherComputerCover
+                                      state={state}
+                                      onOpenMachine={openComputer}
+                                    />
+                                  ),
+                                }
+                              : unclaimed
+                                ? { cover: <UnclaimedCover code={markCode} /> }
+                                : {})}
+                          info={info}
+                          onUnreadCount={onUnreadCount}
+                          railTop={railTop}
+                          onOpenSettings={openSettings}
+                          onOpenComputer={openComputer}
+                          settings={settings || null}
+                          onCloseSettings={closeSettings}
+                          inert={helpOpen}
+                          botLinkRef={botLink}
+                          watchLinkRef={watchLink}
+                        />
+                      </OnePaneUpdate.Provider>
                     </ShellContexts>
                   ) : (
                     <ConnectScreen

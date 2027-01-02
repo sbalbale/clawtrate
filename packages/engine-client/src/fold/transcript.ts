@@ -35,7 +35,7 @@ import {
   MAX_STEP_BODY_CHARS,
   MAX_TEAM_STOPPED,
   NO_SUCH_TASK,
-  parseThreadLinkMarkdown,
+  withoutThreadLinks,
   type OutgoingMessage,
   type PersonShown,
   type RoutineBrief,
@@ -445,17 +445,22 @@ export const viaOf = ({ via }: Pick<Message, "via">): Pick<TranscriptItem, "via"
 
 /**
  * Who sent a person's message, the service it came through, whether it was brought over and its
- * writer isn't known, and whether it isn't this person's to change, as the engine says.
+ * writer isn't known, and whether it isn't this person's to change or to have sent again at a
+ * plan's reset, as the engine says.
  */
 function whoseOf(
   message: Message,
-): Pick<TranscriptItem, "from" | "via" | "writerUnknown" | "broughtOver" | "cantChange"> {
-  const { from, writerUnknown, broughtOver, cantChange } = message;
+): Pick<
+  TranscriptItem,
+  "from" | "via" | "writerUnknown" | "broughtOver" | "notAtReset" | "cantChange"
+> {
+  const { from, writerUnknown, broughtOver, notAtReset, cantChange } = message;
   return {
     ...(from && { from: personOf(from) }),
     ...viaOf(message),
     ...(writerUnknown === true && { writerUnknown }),
     ...(broughtOver === true && { broughtOver }),
+    ...(notAtReset === true && { notAtReset }),
     ...(cantChange === true && { cantChange }),
   };
 }
@@ -1186,25 +1191,15 @@ function startedOf(item: WorkItem, task: Task | null, listedIndex: ListedIndex):
     : null;
 }
 
-/** A link written as `threadLinkMarkdown` writes it, and a run of them, as `withThreadLinks` does. */
-const LINK = String.raw`\[[^[\]\\\r\n]*\]\([^()\s]+\)`;
-const LINKS_AFTER = new RegExp(String.raw`(?:^|\n\n)(${LINK}(?: ${LINK})*)$`);
-
-/**
- * A message's words without the links its chips added after them: only a last run of links, each
- * to a task the message links, so a link the person pasted into the words stays in them.
- */
-export function wordsOf(message: {
+/** A message's words without the links its chips added after them. */
+export const wordsOf = (message: {
   text: string;
   links: readonly Pick<Message["links"][number], "taskId">[];
-}): string {
-  const tail = LINKS_AFTER.exec(message.text);
-  if (tail === null) return message.text;
-  const keys = new Set(message.links.map((link) => link.taskId));
-  const links = tail[1]!.match(new RegExp(LINK, "g")) ?? [];
-  const chips = links.every((each) => keys.has(parseThreadLinkMarkdown(each)?.link.key ?? ""));
-  return chips ? message.text.slice(0, tail.index) : message.text;
-}
+}): string =>
+  withoutThreadLinks(
+    message.text,
+    message.links.map((link) => link.taskId),
+  );
 
 /**
  * A person's message waiting for the turn before it to end: it can still be taken back. An answer

@@ -2,10 +2,11 @@
 // then the ones with no run left and the paused ones; and the templates a new routine can start
 // from. A row opens the routine's page; with admin access it has its switch and its menu.
 
-import type { Bot, Routine, WorkMachine } from "@clawtrate/core";
+import { CLOCK_HOURS, type Bot, type Routine, type WorkMachine } from "@clawtrate/core";
 import type { MouseEvent, ReactNode } from "react";
 import { Avatar } from "../Avatar.tsx";
 import { ChevronIcon, ClockIcon, MoreIcon, PlusIcon } from "../icons.tsx";
+import { mouseWasLast } from "../kept-focus.ts";
 import { RUN_LIMIT_DIDNT_RUN } from "../bots/run-limit-words.ts";
 import { awayWait } from "../bots/works-on-words.ts";
 import { WEEK_LIMIT_WORDS } from "../usage/week-limit-words.ts";
@@ -67,12 +68,13 @@ export const monthDay = (ms: number) =>
     day: "numeric",
   }).format(ms);
 
-/** "6:00 PM" as its time and its half of the day, in `tz`. */
+/** "6:00 PM" as its time and its half of the day, none on a 24-hour clock, in `tz`. */
 function clockParts(ms: number, tz: string): [string, string] {
   const words = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
     hour: "numeric",
     minute: "2-digit",
+    ...CLOCK_HOURS,
   }).format(ms);
   const [time = words, half = ""] = words.split(/\s+/u);
   return [time, half];
@@ -114,7 +116,7 @@ function cadence(routine: Routine, clock?: ReturnType<typeof rowClock>): string 
   if (words.written) return "Custom schedule";
   // With no next run, the button's name still includes the scheduled time shown on the row.
   if (clock?.time && clock.next === null) return words.text + (clock.zone ? ` ${clock.zone}` : "");
-  return words.text.replace(/ at \d{1,2}:\d{2}\s[AP]M$/u, "");
+  return words.text.replace(/ at \d{1,2}:\d{2}(?:\s[AP]M)?$/u, "");
 }
 
 /** Off, with a time still to come once it is resumed. */
@@ -156,7 +158,7 @@ function limitSkip(routine: Routine): string | null {
 /** Its last run, for a screen reader, on the viewer's day: "Last today, done", "No runs yet". */
 function lastWords(routine: Routine, now: number, wait?: string): string {
   if (routine.lastRunAt === null) return "No runs yet";
-  const day = when(routine.lastRunAt, now, viewerZone()).replace(/ \d+:\d+\s[AP]M$/u, "");
+  const day = when(routine.lastRunAt, now, viewerZone()).replace(/ \d+:\d+(?:\s[AP]M)?$/u, "");
   if (routine.waitingSessionKey && routine.lastStatus === "ok") return `Last ${day}`;
   const limit = limitSkip(routine);
   if (limit) {
@@ -365,6 +367,30 @@ function RowRun({
   );
 }
 
+/** The control that had the keyboard as its row went, for the same routine's row under its new day. */
+let focusLeaving: { routine: string; control: string } | null = null;
+
+/**
+ * A row that moves to another day is drawn anew: its switch and its More keep the keyboard. Once that
+ * control is gone, or for any other, it goes to the row itself, which only opens the routine: never to
+ * what stands where it was, such as Run now.
+ */
+const keepFocus = (routine: string) => (row: HTMLLIElement | null) => {
+  if (!row) return;
+  if (focusLeaving?.routine === routine && !row.contains(document.activeElement))
+    (
+      row.querySelector<HTMLElement>(focusLeaving.control) ??
+      row.querySelector<HTMLElement>(".r-row-main")
+    )?.focus();
+  return () => {
+    const at = document.activeElement;
+    if (mouseWasLast() || !row.contains(at)) return;
+    const control = [".r-switch", ".r-more"].find((each) => at?.matches(each)) ?? ".r-row-main";
+    focusLeaving = { routine, control };
+    queueMicrotask(() => (focusLeaving = null));
+  };
+};
+
 export function ScheduleList({
   routines,
   machines,
@@ -432,7 +458,7 @@ export function ScheduleList({
               const wait = awayWait(machines, routine);
               const missed = missedWords(routine, now);
               return (
-                <li key={routine.id} data-testid="routine-row">
+                <li key={routine.id} ref={keepFocus(routine.id)} data-testid="routine-row">
                   <div
                     className="r-row"
                     data-paused={!routine.enabled || routine.nextRunAt === null || undefined}

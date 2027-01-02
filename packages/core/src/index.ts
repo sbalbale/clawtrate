@@ -15,6 +15,8 @@ export * from "./auto-label.ts";
 export * from "./plain-preview.ts";
 export * from "./file-names.ts";
 export * from "./cut-note.ts";
+export * from "./text-direction.ts";
+export * from "./clock-hours.ts";
 export { historyHoldsRow, quietEnd, tailHoldsRow, taskWithoutQuietLines } from "./quiet-lines.ts";
 export * from "./fast-mode.ts";
 export * from "./origins.ts";
@@ -134,6 +136,7 @@ export * from "./connection-settings.ts";
 export * from "./failure-words.ts";
 export * from "./whole-reads.ts";
 export type * from "./desktop-updates.ts";
+export type * from "./this-mac-update.ts";
 export * from "./desktop-update-shown.ts";
 export { noDesktopUpdates } from "./no-desktop-updates.ts";
 

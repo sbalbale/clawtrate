@@ -26,6 +26,7 @@ import {
   MOVE_NOT_LINKED,
   MOVE_NOT_TAKEN,
   MOVE_NO_ASK_FIRST,
+  MOVE_NO_GIVEN_NAMES,
   MOVE_NO_LIMITS,
   MOVE_NO_ROUTINE_FILES,
   MOVE_NO_SKIP,
@@ -111,6 +112,10 @@ export function moveWords(here = "the engine's computer", there = `the computer 
     [
       MOVE_NO_ROUTINE_FILES,
       `The Clawtrate engine on ${there} can't take a file this bot's routine needs.`,
+    ],
+    [
+      MOVE_NO_GIVEN_NAMES,
+      `The Clawtrate engine on ${there} can't keep the name of a file you gave that bot, so the bot stays on ${here}.`,
     ],
     [MOVE_NO_SKIP, `The Clawtrate engine on ${there} can't keep the skipped run.`],
     [MOVE_UPDATE_THERE, `The Clawtrate engine on ${there} can't confirm the earlier move.`],
@@ -375,6 +380,7 @@ export function keepWork(options: {
       moving.state = "moved";
     } catch (error) {
       moving.state = "stopped";
+      if (error instanceof Said && error.unfinished) moving.unfinished = error.unfinished;
       // A path or a program's own words never reach the screen.
       moving.reason =
         error instanceof Said || error instanceof MoveRefused ? error.message : MOVE_STOPPED;
@@ -460,17 +466,19 @@ export function keepWork(options: {
     },
     shell(manages) {
       const named = manages ? there : undefined;
+      const shown = move && { ...move };
+      if (shown && !manages) delete shown.unfinished;
       const said = moveWords(options.computerName?.(), named && shownComputer(named));
       return {
         joined: joined !== undefined,
         ...(named && { computer: named }),
-        ...(move && {
+        ...(shown && {
           move: {
-            ...move,
-            bots: move.bots.map((bot) =>
+            ...shown,
+            bots: shown.bots.map((bot) =>
               bot.otherJoin === undefined ? bot : { ...bot, otherJoin: said(bot.otherJoin) },
             ),
-            ...(move.reason !== undefined && { reason: said(move.reason) + withoutIt(move) }),
+            ...(shown.reason !== undefined && { reason: said(shown.reason) + withoutIt(shown) }),
           },
         }),
       };

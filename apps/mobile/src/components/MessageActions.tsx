@@ -17,6 +17,7 @@ import {
   draftDiscarded,
   GATEWAY_CUT_NOTE,
   gatewayStamp,
+  readsRightToLeft,
   sameStamp,
   unansweredSend,
   WHOLE_READ_TASK_CHANGED,
@@ -110,7 +111,7 @@ import { dismissSheet, showSheet } from "../system-sheet.ts";
 import { S, stacked, TOUCH, useTheme } from "../theme/index.ts";
 import type { ColorToken } from "../theme/tokens.ts";
 import { CheckIcon, ChevronIcon, CloseIcon, CopyIcon } from "./icons.tsx";
-import { Txt, foldState } from "./ui.tsx";
+import { RIGHT_TO_LEFT, Txt, foldState } from "./ui.tsx";
 
 /** How long a finger holds a message before its menu opens, as iOS's own long press. */
 export const HOLD_MS = 500;
@@ -206,6 +207,7 @@ const say = (words: string) =>
  * for. The words of a draft stay (`drafts.ts`).
  */
 export function useMessageActions({
+  tightQuote,
   taskKey,
   transcript,
   botName,
@@ -218,6 +220,7 @@ export function useMessageActions({
   branched,
   makeRoutine,
 }: {
+  tightQuote: boolean;
   taskKey: string;
   transcript: Transcript | undefined;
   botName: string;
@@ -526,14 +529,15 @@ export function useMessageActions({
       comment,
       ...(passage.cut && { cut: true }),
     });
+    const quoteOf = (passage: Passage, comment: string) => ({
+      title: botName,
+      where: null,
+      text: passage.text,
+      cut: passage.cut,
+      reply: { messageId, at: passage.at, comment },
+    });
     const add = (passage: Passage, comment: string) =>
-      addQuote(place, {
-        title: botName,
-        where: null,
-        text: passage.text,
-        cut: passage.cut,
-        reply: { messageId, at: passage.at, comment },
-      }) === "added";
+      addQuote(place, quoteOf(passage, comment)) === "added";
     return {
       bot: redact(botName),
       offersSend: () =>
@@ -550,10 +554,18 @@ export function useMessageActions({
       // A quote left unsent waits in the box, or over an answer typed for a secret, with the words
       // set aside for that question, to come back with them (#5864, #5923).
       keep: (passage: Passage, comment: string) => {
+        drafts.commenting(null);
         const answer = drafts.questionId(draft);
         if (!drafts.secret(draft) || !answer) return void add(passage, comment);
         const aside = withQuote(drafts.aside(draft), passage.text) + comment;
         drafts.set(draft, drafts.get(draft), undefined, undefined, { answer, aside });
+      },
+      typed: (passage: Passage, comment: string) => {
+        const { gatewayId } = place;
+        drafts.commenting(
+          gatewayId && comment.trim() ? { gatewayId, taskKey } : null,
+          quoteOf(passage, comment),
+        );
       },
       // Only the passage and its comment go: no words, files or links of the draft. `shown`: the
       // bar or sheet it was sent from is still there to say why it didn't go.
@@ -758,12 +770,14 @@ export function useMessageActions({
     inlineQuote: openQuote && inlineOps && (
       <InlineQuoteBar
         key={`${openQuote.messageId}:${openQuote.passage.at}:${openQuote.passage.text.length}`}
+        short={tightQuote}
         bot={inlineOps.bot}
         passage={openQuote.passage}
         sends={openQuote.sends}
         canUse={() => !!messageAtPress(openQuote.messageId, openQuote.bubbleKey)}
         onAdd={(comment) => inlineOps.onAdd(openQuote.passage, comment)}
         onKeep={(comment) => inlineOps.keep(openQuote.passage, comment)}
+        onTyped={(comment) => inlineOps.typed(openQuote.passage, comment)}
         onSend={(comment, shown) => inlineOps.onSend(openQuote.passage, comment, shown)}
         onCancel={() => setQuoting(null)}
       />
@@ -1465,10 +1479,11 @@ function QuotedBody({
   return (
     <View
       style={{
-        borderLeftWidth: 2,
-        borderLeftColor: c[color],
-        paddingLeft: S["space-3"],
+        borderStartWidth: 2,
+        borderStartColor: c[color],
+        paddingStart: S["space-3"],
         opacity: 0.85,
+        ...(readsRightToLeft(text) && { direction: "rtl" }),
       }}
     >
       <SentTextBody text={text} color={color} selectable={selectable} />
@@ -1487,20 +1502,29 @@ function SentTextBody({
 }) {
   const links = useContext(ThreadLinksContext);
   const held = useHeldText();
+  const rightToLeft = readsRightToLeft(text);
+  const direction = rightToLeft && RIGHT_TO_LEFT;
   const nodes = links && color === "bubble-user-text" ? sentThreadLinks(text) : null;
   return nodes ? (
     <ThreadLine
       nodes={nodes}
       mine
+      rightToLeft={rightToLeft}
       spoken={held}
       renderText={(nodes) => (
-        <Txt size={TOUCH.bodyText} color={color} selectable={selectable} {...held}>
+        <Txt
+          size={TOUCH.bodyText}
+          color={color}
+          style={direction}
+          selectable={selectable}
+          {...held}
+        >
           {inlineText(nodes)}
         </Txt>
       )}
     />
   ) : (
-    <Txt size={TOUCH.bodyText} color={color} selectable={selectable} {...held}>
+    <Txt size={TOUCH.bodyText} color={color} style={direction} selectable={selectable} {...held}>
       {text}
     </Txt>
   );

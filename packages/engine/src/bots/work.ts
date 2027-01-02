@@ -63,6 +63,7 @@ import {
   skillMade,
   ownSkills,
   ownSkillsSince,
+  pictureBefore,
   purgeRemovedBot,
   readBot,
   readBotFile,
@@ -82,6 +83,7 @@ import {
   writeBotFile,
 } from "./index.ts";
 import { worksElsewhere } from "./bot.ts";
+import { removedBots } from "./deleted.ts";
 import { asMessage, BotError, inTurns } from "./files.ts";
 import { afterFolderRequests, onceHelperAnswers } from "./hold-windows.ts";
 import { SKILL_NOTHING_TO_UNDO, undoLearned, type LearnedSkill } from "./learned.ts";
@@ -147,7 +149,14 @@ import {
   writtenByPerson,
 } from "../memory/index.ts";
 import { broughtAt } from "../import/record.ts";
-import { heldBot, pictureInput, sameCopySource, sentence, type BotWork } from "./record.ts";
+import {
+  heldBot,
+  pictureInput,
+  sameCopySource,
+  sentence,
+  type BotWork,
+  type PictureAsked,
+} from "./record.ts";
 import { checkFolder, type CheckedFolder } from "./own-folder.ts";
 import { carriesLinksOut, folderSeen, isSkillName, skillLinkCheck } from "./skills.ts";
 import type { TrashPlace } from "./trash.ts";
@@ -178,9 +187,9 @@ function report(
 ): EffectHandler {
   return async (effect): Promise<EffectReport> => {
     const botId = text(effect.payload, "botId");
-    const { requestId, makeId, copyOf, deletedBy } = effect.payload;
+    const { requestId, makeId, copyOf, deletedBy, asked } = effect.payload;
     const before = settingsBefore(effect.payload);
-    const asked = {
+    const told = {
       ...(work === "remove" && { removedBy: effect.payload.removedBy }),
       ...(effect.payload.removalSequence !== undefined && {
         removalSequence: effect.payload.removalSequence,
@@ -191,11 +200,18 @@ function report(
       ...(typeof makeId === "string" ? { makeId } : {}),
       // A bot's own delete: its report says so in that bot's chat.
       ...(deletedBy === undefined ? {} : { deletedBy }),
+      // One put back later, and by which bot when it was asked to.
+      ...(work === "restore" && {
+        later: effect.payload.later,
+        putBackBy: effect.payload.putBackBy,
+      }),
+      // A bot's own change of its picture, or that change's Undo: its report says so in the chat.
+      ...(asked === undefined ? {} : { asked }),
       ...(before === undefined ? {} : { set: before }),
     };
     try {
       const done = await run(effect.payload);
-      return { kind: "bot.settle", payload: { botId, work, ok: true, ...asked, ...done } };
+      return { kind: "bot.settle", payload: { botId, work, ok: true, ...told, ...done } };
     } catch (error) {
       if (error instanceof EngineClosingError) throw error;
       const failure =
@@ -208,7 +224,7 @@ function report(
           : {};
       return {
         kind: "bot.settle",
-        payload: { botId, work, ok: false, failure, ...asked, ...copy },
+        payload: { botId, work, ok: false, failure, ...told, ...copy },
       };
     }
   };
@@ -383,14 +399,17 @@ export function botEffectHandlers(
       };
     }),
     "bot.picture": change((payload, kept, back, seen) => {
-      const written = setPicture(
-        botsRoot,
-        kept.id,
-        pictureInput(payload.picture),
-        kept,
-        back,
-        seen,
-      );
+      const { before, asked, requestId } = payload;
+      const input =
+        typeof before === "string"
+          ? pictureBefore(botsRoot, kept.id, before, seen)
+          : pictureInput(payload.picture);
+      // The picture a change replaced isn't there any more: the bot keeps the one it has.
+      if (input === undefined) return { skipped: true };
+      // The file a bot's own change replaces is kept for its Undo.
+      const own = asked as PictureAsked | undefined;
+      const keep = own && "taskId" in own ? String(requestId) : undefined;
+      const written = setPicture(botsRoot, kept.id, input, kept, back, seen, keep);
       return { ...written, pictureSet: true };
     }),
     "bot.remove": report("remove", async (payload) => {
@@ -1425,6 +1444,11 @@ export function botReaders(options: {
         ? keptAlways(join(botsRoot, botId))
         : null,
     ),
+    "bots.removed": (_payload: Payload, _signal?: AbortSignal, caller?: Caller) => ({
+      value: record.view((state) =>
+        removedBots(state, botsRoot, Date.now(), caller?.owner === true),
+      ),
+    }),
     "bot.picture": aboutReadyBot(record, (botId) => {
       const picture = readBotPicture(botsRoot, botId);
       if (picture === undefined) return null;
@@ -1838,7 +1862,7 @@ export function botCallers(options: {
         throw new BotError("invalid", asMessage(NOT_OFFERED_LINE));
       }
       readBot(botsRoot, botId);
-      const name = payloadText(payload, "name");
+      const name = payloadText(payload, "name").normalize("NFC");
       const files = referenceFiles(join(botsRoot, botId), record.referencesGiven(botId));
       const text = payloadText(payload, "text");
       const onlyNew = payload.onlyNew === true;
