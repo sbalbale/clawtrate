@@ -201,7 +201,8 @@ export interface PiStart {
 /**
  * pi's own MCP support, by the name it loads it under (`builtInExtensions` in pi's
  * `packages/coding-agent/src/extensions/index.ts`, the same from 1.5.1 to 1.12.0). It connects the
- * tool servers registered with it, unless the person turned it off in pi's settings.
+ * tool servers registered with it. Named with `--extension`, it loads whatever pi's settings say
+ * (`package-manager.ts`): only `--no-mcp` would stop it, and a session never passes that.
  */
 export const PI_MCP_EXTENSION = "builtin:mcp";
 
