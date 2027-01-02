@@ -490,17 +490,27 @@ export type ServiceLinking =
   | { step: "browser"; service: ChatService }
   /** Allowed there, and waiting for the person to use the app in the place they choose. */
   | { step: "command"; service: ChatService; person: string | null }
-  /** `laterIgnored`: the person used the app somewhere else since, and the place stays the first. */
+  /**
+   * `laterIgnored`: the person used the app somewhere else since, and the place stays the first.
+   * `elsewhere`: another engine has that place of theirs. A confirm with `instead` ends it there.
+   */
   | ({
       step: "confirm";
       request: string;
+      person?: string;
       chosenAt: number | null;
       laterIgnored: boolean;
+      elsewhere?: true;
     } & ServiceLinkPlace)
   | { step: "linking"; service: ChatService; botId: string }
   /** `appId`: the app's own id at the service, when the person signed in there for this link. */
   | { step: "linked"; service: ChatService; linkId: string; appId?: string }
-  | { step: "ended"; service: ChatService; why: "cancelled" | "expired" | "admin" | "refused" };
+  /** `unsure`: after a confirm with `instead`, whether the link on the other engine ended. */
+  | {
+      step: "ended";
+      service: ChatService;
+      why: "cancelled" | "expired" | "admin" | "refused" | "outdated" | "unsure";
+    };
 
 /** Slack and Discord, to the original owner and an Owner, on an engine whose build offers them. */
 export interface ShellServiceLinks {
@@ -509,10 +519,14 @@ export interface ShellServiceLinks {
   reachable: boolean;
   /** The channel service doesn't take this engine before it is updated. Not said: nothing of that. */
   outdated?: true;
+  /** Where the app is added to a Discord server. Left out where Discord isn't offered. */
+  addToServer?: string;
   links: ServiceLink[];
   /** Each bot that can't be linked. An agent's id: that agent can't be held to only answering. */
   cannotLink: { botId: string; why: BotAgent | "other" }[];
   linking: ServiceLinking | null;
+  /** Which linking that is, while it is under way: what `serviceLinks.cancel` ends. */
+  linkingId?: string;
   /**
    * What waits for the person this shell is for, or is going out for them, with no word of it:
    * `serviceLinks.waiting` gives those. It changes with each step of one. An engine before this
@@ -579,6 +593,8 @@ export interface ServiceWaiting {
     why?: ServicePostFailure | null;
     /** What isn't there can go again. */
     again?: true;
+    /** For how long from now, where the service then takes nothing more for it. */
+    againMs?: number;
   };
   /**
    * It waits because the person asked, for an earlier request in this chat, to read the answers with
@@ -1363,6 +1379,7 @@ export interface BotChanger {
 export interface DeletedBot {
   /** For `bots.deleted.said`. One whose folder goes later gets another, and is told anew. */
   id: number;
+  botId: string;
   /** The bot's name then. */
   name: string;
   at: number;
@@ -1376,6 +1393,28 @@ export interface DeletedBot {
   device?: string;
   /** The owner was told of it. */
   told?: true;
+}
+
+/** A deleted bot whose folder is still there, so `bot.restore` with `later` puts it back. */
+export interface RemovedBot {
+  botId: string;
+  name: string;
+  /** When it was deleted. */
+  at: number;
+  /** How many routines its delete paused. They stay paused. */
+  routines: number;
+  /** The other bots' team routines its delete paused, each with its bot's name. They stay paused. */
+  teamRoutines?: { bot: string; name: string }[];
+  /** To the original owner: it had access to an account, or a Slack or Discord link, and lost it. */
+  accounts?: true;
+  links?: true;
+}
+
+/** `bots.removed`, newest first. */
+export interface RemovedBots {
+  bots: RemovedBot[];
+  /** One was deleted just now, and its folder may still go too: ask again. */
+  wait?: true;
 }
 
 /** `bots.deleted`, newest first, to the original owner; no bots to anyone else. */
@@ -3703,6 +3742,8 @@ export interface SubscriptionSignIn {
   lastSignInId?: string | null;
   /** As on an agent's row (#6713). */
   signingInId?: string | null;
+  /** As on an agent's row (#8994). */
+  signInSlow?: true;
   /**
    * On a named one only: when the look that found `state` ended, by the engine's clock. Absent until
    * one of its own has finished; a default one's is on its agent's row. It moving alone sends no
@@ -3948,6 +3989,11 @@ export interface ShellAgent {
    */
   launcherRefused?: true;
   /**
+   * With `unchecked` only: the program is there and doesn't start, not even to say its version.
+   * One that Windows doesn't start at all is `launcherRefused`.
+   */
+  doesntStart?: true;
+  /**
    * With `unknown` only: the program isn't signed in, and all it can run are its own models.
    * `chosen` once the person said to use them (`settings.freeModels`); until then `offered`.
    */
@@ -3983,7 +4029,8 @@ export interface ShellAgent {
   updateFrom?: string;
   /**
    * With `programNeeds`, on Windows: the last look found the very copy the one before it found, the
-   * same file saying the same version. Never where it is: that is a path of the person's.
+   * same file saying the same version. Never where it is: that is a path of the person's. With one
+   * that doesn't start, on any system: the same file, not changed since.
    */
   sameCopy?: true;
   /** Update was pressed, and waits for the bots at work on the program here to finish. */
@@ -4044,7 +4091,7 @@ export interface ShellAgent {
    * not there while its installer hasn't named a step. Absent from an engine from before it.
    */
   installStep?: InstallStep;
-  /** The size of the download, in the installer's own words, when it gives one. */
+  /** The size of the download, in the installer's own words, or how much of it is there (`45%`). */
   installSize?: string;
   /** That install has gone on for `INSTALL_SLOW_MS`. */
   installSlow?: true;
@@ -4055,6 +4102,12 @@ export interface ShellAgent {
   installUnfinished: boolean;
   /** While the sign-in program the engine started runs. */
   signingIn: boolean;
+  /**
+   * That sign-in, whose page opens on the engine's computer, has waited for `SIGN_IN_SLOW_MS`, and
+   * its program still runs: the page may not have opened. Only Claude Code's and Codex's own, and
+   * only told to an app that starts them.
+   */
+  signInSlow?: true;
   /** How the last sign-in the engine started for it ended; null before one has. */
   lastSignIn: SignInEnd | null;
   /**
@@ -4203,6 +4256,12 @@ export interface ShellTask extends Task {
    * only to who may write in the task. Absent while one can join, and from an engine before it.
    */
   sendsApart?: true;
+  /**
+   * While a turn of it runs: the messages waiting in it that `queued.send-now` would not tell to that
+   * turn, by their ids, as the turn holds words that aren't their person's alone. Said only to who
+   * may write in the task. Absent while there are none, and from an engine before it.
+   */
+  waitingApart?: string[];
   /**
    * While a run of it is in progress, one a request holds included: the machine bots work on it runs
    * on, by its session's id, whatever its bot moved to since; null for this engine's own computer.
@@ -4668,6 +4727,8 @@ export interface HelpProgram {
   state: AgentState;
   /** With `not-found` (`ShellAgent.launcherRefused`); absent from an engine before it. */
   launcherRefused?: true;
+  /** The program is there and doesn't start (`ShellAgent.doesntStart`), whatever `state` a bot's own is in. */
+  doesntStart?: true;
   version?: string;
   /** The command a person runs to sign in, where it is the program's own; null otherwise. */
   signInCommand: string | null;
@@ -5136,6 +5197,8 @@ export interface ShellMove {
    * go once it is taken out.
    */
   cantGo?: string;
+  /** Where the unfinished copy is, for someone who can manage this move. */
+  unfinished?: { engineId: string; botId: string; createdAt: number };
 }
 
 /**
@@ -5644,6 +5707,11 @@ export type ServerFrame =
       /** bot.reference.add and bot.references check an import's creation receipt. */
       importFileTarget?: true;
       /**
+       * bot.reference.add takes a name in any language, with spaces and signs. An engine without it
+       * refuses all but a plain one, so an app gives it that.
+       */
+      givenNames?: true;
+      /**
        * `bot.update` takes `askFirst`. `tools` are the engine's own a bot can ask about, by name;
        * `on` says for a bot on each agent program whether it can ask about those (`own`), the
        * connected ones its `tools` list (`connected`), running commands (`shell`) and going online
@@ -5691,6 +5759,8 @@ export type ServerFrame =
        * helper can wait without changing who is on the team.
        */
       botTeams?: { proposals?: true; open?: true; pause?: true };
+      /** It lists the deleted bots that can come back (`bots.removed`), for Put back in Settings. */
+      putsBack?: true;
       /** It keeps apps: the `app.*` commands and reads, and a shell that carries them (`follow`). */
       apps?: true;
       /** Deleting a bot keeps its saved apps. */

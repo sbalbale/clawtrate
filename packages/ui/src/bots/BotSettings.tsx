@@ -556,6 +556,7 @@ export function BotSettings({
           name={name}
           agent={agentName}
           skill={skill}
+          filesRev={bot.filesRev}
           unused={unusedSkills.includes(skill)}
           admin={admin}
           connection={connection}
@@ -872,7 +873,6 @@ export function BotSettings({
     </div>
   );
 
-  // --- The tab's first page --------------------------------------------------------------
   if (view === "main") {
     // One that doesn't count where the bot runs now isn't shown as chosen, so it can be chosen again.
     const needed = binding.modelChoice === "needed";
@@ -1206,7 +1206,6 @@ export function BotSettings({
     );
   }
 
-  // --- Change account ----------------------------------------------------------------------
   if (view === "change") {
     const list = accounts.accounts;
     const current = binding.account;
@@ -1391,7 +1390,6 @@ export function BotSettings({
     );
   }
 
-  // --- The Account page --------------------------------------------------------------------
   const changeButton = (label: string, primary: boolean) =>
     admin && (
       <div className="b-actions" style={{ marginTop: 14 }} key="change">

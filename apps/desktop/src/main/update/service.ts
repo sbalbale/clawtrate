@@ -11,6 +11,7 @@ import type {
   UpdateRoom,
 } from "@clawtrate/core";
 import { updateTryFailed } from "@clawtrate/core";
+import type { FindProxy } from "@clawtrate/engine/desktop-transfer";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { clearUpdateDirectory, prepareUpdateDirectory } from "../private-update-directory.ts";
@@ -27,9 +28,9 @@ import { formatVersion, parseVersion, versionTrack } from "./version.ts";
 
 type Verified = Extract<DesktopUpdateState, { kind: "verified" }>;
 type Restartable = Extract<DesktopUpdateSnapshot["install"], { kind: "restart-available" }>;
-type RestartAnswer = "keep" | "stop" | "cancel" | "again" | undefined;
+export type RestartAnswer = "keep" | "stop" | "cancel" | "again" | undefined;
 /** Answered later where the question doesn't hold this process, as on Windows. */
-type RestartQuestion = () => RestartAnswer | Promise<RestartAnswer>;
+export type RestartQuestion = () => RestartAnswer | Promise<RestartAnswer>;
 
 export interface UpdateServiceOptions {
   version: string;
@@ -56,16 +57,20 @@ export interface UpdateServiceOptions {
   windowsRegistration?: (signal: AbortSignal) => Promise<"all" | "absent" | null>;
   /** The keys a Windows build checks its feed's signature with (windows-feed.ts). */
   signedFeedKeys?: readonly string[];
+  /** The way the system names for an address: a proxy, or `DIRECT`. */
+  findProxy?: FindProxy;
   quitAfterLaunch?: () => void;
   /**
    * With `true`, resolves once no bot on this computer starts a run, from the last look before the
    * installer until the app quits for it. With `false`, what waited starts. `holdsAnswers`: nor is
    * an answer to a bot taken, and one that came just before counts in the look that follows.
+   * `afterQuestion`: the question may have stood so long that the connection was lost meanwhile.
    */
   pauseRuns?: (
     on: boolean,
     startsOnly?: boolean,
     holdsAnswers?: boolean,
+    afterQuestion?: boolean,
   ) => Promise<void | boolean>;
   /** Whether installing asks for an administrator's password: then nothing installs by itself. */
   asksPassword?: () => boolean;
@@ -326,7 +331,12 @@ export class DesktopUpdateService {
     feed: URL,
     runningVersion: string,
   ) {
-    const builds = await readWhatsNew(feed, `Clawtrate/${runningVersion}`);
+    const builds = await readWhatsNew(
+      feed,
+      `Clawtrate/${runningVersion}`,
+      {},
+      this.options.findProxy,
+    );
     if (this.closed || this.engine !== engine || !builds) return;
     this.notes = { engine, track, builds };
     // Its own counter: `revision`, which commands are checked against, stays as it is.
@@ -537,6 +547,11 @@ export class DesktopUpdateService {
     return this.handoff !== null;
   }
 
+  /** Whether the app quits for that by itself. Otherwise the update waits for the next quit. */
+  get quitsForUpdate(): boolean {
+    return this.handoff !== null && this.handoff.quitAskedAt !== null;
+  }
+
   shutdown(): void {
     if (this.closed) return;
     this.closed = true;
@@ -669,6 +684,7 @@ export class DesktopUpdateService {
       platform: this.options.platform,
       arch: this.options.arch,
       ...(this.options.signedFeedKeys && { signedFeedKeys: this.options.signedFeedKeys }),
+      ...(this.options.findProxy && { findProxy: this.options.findProxy }),
       ...(this.options.loopbackHttpForTests && {
         loopbackHttpForTests: this.options.loopbackHttpForTests,
       }),
@@ -1254,11 +1270,14 @@ export class DesktopUpdateService {
       if (this.closed || this.snapshot.state !== state) return this.reply("superseded");
     }
     const capability = withRoom(install);
+    let answered = false;
     const pause = async (startsOnly: boolean, holdsAnswers?: true) => {
       const { pauseRuns } = this.options;
       if (!pauseRuns) return true;
       runs.paused = true;
-      return (await pauseRuns(true, startsOnly, holdsAnswers).catch(() => false)) !== false;
+      return (
+        (await pauseRuns(true, startsOnly, holdsAnswers, answered).catch(() => false)) !== false
+      );
     };
     // For a manual restart, stop new runs before asking which ones may end. Keep the
     // verified offer intact for Cancel, and renew the pause after a long question.
@@ -1285,6 +1304,7 @@ export class DesktopUpdateService {
       if (this.closed || this.snapshot.state !== state) return this.reply("superseded");
     } else choice = asked;
     if (choice === "cancel") return this.reply("accepted");
+    answered = !ready;
     const letGo = () => {
       if (!runs.paused) return;
       runs.paused = false;

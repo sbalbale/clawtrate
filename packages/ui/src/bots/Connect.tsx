@@ -35,7 +35,7 @@ import { flushSync } from "react-dom";
 import { composing } from "../held-keys.ts";
 import { useBridge } from "../bridge.tsx";
 import { screenStamp, shownStamp } from "../stamp.ts";
-import { CopyFace, useCopied } from "../copied.tsx";
+import { CopyFace, CopySaid, useCopied } from "../copied.tsx";
 import { ChevronIcon, CopyIcon, LockIcon } from "../icons.tsx";
 import { InfoCard, InfoTip } from "../InfoTip.tsx";
 import { recall, remember } from "./memory.ts";
@@ -113,6 +113,37 @@ type Where =
   | { view: "same"; provider: string }
   /** A key the gateway took whose account the read after it didn't show. */
   | { view: "key-check"; provider: string; known: string[] };
+
+/** Copy for one sign-in's link. Its own part, so what it says of a copy goes with the sign-in. */
+function CopySignInLink({
+  url,
+  onPress,
+}: {
+  url: string;
+  onPress: (control: HTMLElement) => void;
+}) {
+  const { copied, said, copy } = useCopied();
+  return (
+    <>
+      <button
+        type="button"
+        className="icon-button copy"
+        data-variant="quiet"
+        aria-label="Copy the sign-in link"
+        title="Copy the link, to open it on another device"
+        onClick={(event) => {
+          onPress(event.currentTarget);
+          void copy(url);
+        }}
+      >
+        <CopyFace copied={copied}>
+          <CopyIcon />
+        </CopyFace>
+      </button>
+      <CopySaid said={said} />
+    </>
+  );
+}
 
 /**
  * The connect component's state and views. The caller draws its head and
@@ -288,7 +319,6 @@ export function useConnect({
   const firstMoreWayRef = useRef<HTMLButtonElement>(null);
   // Why the last Disconnect of a sign-in's account was refused, said under it.
   const [dropError, setDropError] = useState<string | null>(null);
-  const { copied: linkCopied, copy: copyLink } = useCopied();
   // Put back of the model a setup sign-in gave the bot (#932).
   const [putBack, setPutBack] = useState<{
     signInId: string;
@@ -434,7 +464,6 @@ export function useConnect({
     if (keyAgain > 0) keyRef.current?.focus();
   }, [keyAgain]);
 
-  // --- Choosing how -------------------------------------------------------------
   // Offered for a bot only: the gateway's activation switches that bot.
   const claudeCode = admin && forBot !== null ? claudeCodeOn(accounts.found, connection) : null;
   const tiles = providerTiles(
@@ -499,7 +528,6 @@ export function useConnect({
     };
   }
 
-  // --- A provider's methods -------------------------------------------------------
   if (where.view === "provider") {
     const tile = tiles.find((each) => each.key === where.tile);
     // A plan's tile: its listed ways first, every other behind "Show more", as on the first
@@ -850,7 +878,6 @@ export function useConnect({
     };
   }
 
-  // --- A key not confirmed --------------------------------------------------------
   if (where.view === "key-check") {
     const who = providerName(where.provider);
     const fresh = accounts.accounts
@@ -903,7 +930,6 @@ export function useConnect({
     return named ?? parsed?.model ?? ref;
   };
 
-  // --- Claude Code's sign-in on the gateway's computer --------------------------------
   if (where.view === "claude-code") {
     const ended = codeSwitch === "working" ? null : codeSwitch;
     const bot = bots.find((each) => each.id === forBot)?.name ?? "The bot";
@@ -1016,7 +1042,6 @@ export function useConnect({
     };
   }
 
-  // --- Naming the account -------------------------------------------------------
   if (where.view === "label" || where.view === "same") {
     if (where.view === "same") {
       const who = providerName(where.provider);
@@ -1265,7 +1290,6 @@ export function useConnect({
     };
   }
 
-  // --- A sign-in ------------------------------------------------------------------
   const chosen = method(where.method);
   const current: SignInState | null = signIn && signIn.method === where.method ? signIn : null;
   const who = providerName(current?.provider ?? chosen?.provider ?? "");
@@ -1474,23 +1498,13 @@ export function useConnect({
             >
               Open browser
             </a>
-            <button
-              type="button"
-              className="icon-button copy"
-              data-variant="quiet"
-              aria-label="Copy the sign-in link"
-              title="Copy the link, to open it on another device"
-              onClick={(event) => {
-                toBrowser.current = { signInId: sign.id, control: event.currentTarget };
-                void copyLink(url).then((done) => {
-                  if (done === "copied") announce("Link copied");
-                });
+            <CopySignInLink
+              key={sign.id}
+              url={url}
+              onPress={(control) => {
+                toBrowser.current = { signInId: sign.id, control };
               }}
-            >
-              <CopyFace copied={linkCopied}>
-                <CopyIcon />
-              </CopyFace>
-            </button>
+            />
             <span className="spacer" />
             {cancelButton}
           </div>
