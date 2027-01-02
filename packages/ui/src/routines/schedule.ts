@@ -2,6 +2,7 @@
 // wall time across the gap, while the gateway skips it. Both run a repeated time once.
 
 import {
+  CLOCK_HOURS,
   validTimeZone,
   type Bot,
   type MissedRun,
@@ -36,6 +37,19 @@ export function viewerZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
+/** Whether `tz` is the viewer's zone, also by its other name: Asia/Kolkata is Asia/Calcutta. */
+export function viewersZone(tz: string): boolean {
+  const viewer = viewerZone();
+  if (tz === viewer) return true;
+  try {
+    const listed = (timeZone: string) =>
+      new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions().timeZone;
+    return listed(tz) === listed(viewer);
+  } catch {
+    return false;
+  }
+}
+
 /** The zone a routine's own times are in, where it isn't the viewer's: "London time". */
 export function otherZone({ schedule }: Routine): string | null {
   const tz = schedule.kind === "cron" ? schedule.tz : null;
@@ -44,7 +58,7 @@ export function otherZone({ schedule }: Routine): string | null {
 
 /** "London time" for a zone that isn't the viewer's, after a time said in it. */
 export const awayZone = (tz: string): string | null =>
-  tz === viewerZone() ? null : `${zoneCity(tz)} time`;
+  viewersZone(tz) ? null : `${zoneCity(tz)} time`;
 
 type Parts = {
   year: number;
@@ -104,7 +118,12 @@ export function zonedTime(
 }
 
 export const clock = (ms: number, tz: string) =>
-  new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(ms);
+  new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour: "numeric",
+    minute: "2-digit",
+    ...CLOCK_HOURS,
+  }).format(ms);
 
 /** Calendar days in the schedule's zone, including days the clocks change. */
 function daysBetween(at: Parts, today: Parts): number {
@@ -234,10 +253,10 @@ export function scheduleWords(schedule: RoutineSchedule): { text: string; writte
       const tz = routineZone(schedule)!;
       const ms = Date.parse(schedule.at!);
       if (Number.isNaN(ms)) return { text: `Once, at ${schedule.at}`, written: true };
-      return { text: capital(onceWords(ms, tz)), written: false };
+      return { text: capital(onceWords(ms, tz, CLOCK_HOURS)), written: false };
     }
     case "cron": {
-      const words = cronWords(schedule.expr!);
+      const words = cronWords(schedule.expr!, CLOCK_HOURS);
       if (words !== null) return { text: capital(words), written: false };
       return { text: schedule.expr!, written: true };
     }
@@ -401,9 +420,13 @@ export function runOutcome(
   wait?: string,
   /** Why nothing ran, for a missed one (`awayLine`). */
   away?: string,
+  /** Why it failed in a person's words (`runFailure`), null where only its details say it. */
+  reason?: string | null,
 ): { text: string; mark: "failed" | "stopped" | null } {
   // The engine's own sentence: it couldn't confirm how the run ended, so it isn't said to have failed.
   if (run.cutOff && run.error) return { text: run.error, mark: "stopped" };
+  if (run.status === "error" && reason !== undefined)
+    return { text: reason === null ? "Failed" : `Failed: ${reason}`, mark: "failed" };
   if (run.status === "error")
     return { text: `Failed: ${(run.error ?? "no reason given").split("\n")[0]}`, mark: "failed" };
   if (run.skip === "missed") {
