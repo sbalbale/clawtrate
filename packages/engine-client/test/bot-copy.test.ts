@@ -16,7 +16,6 @@ import type { AgentAdapter, AgentModel } from "@clawtrate/agents";
 import {
   AttachmentStore,
   CHANGED_WHILE_CHOOSING,
-  GIVEN_FILES_UNSHOWN,
   JOB_TOO_LONG,
   sha256Hex,
   utf8Bytes,
@@ -157,6 +156,21 @@ function headOf(width: number, height: number): string {
   bytes.writeUInt32BE(height, 20);
   return `data:image/png;base64,${bytes.toString("base64")}`;
 }
+
+it("#9021: a file in any language goes to the bot, into its Clawtrate file and to the bot imported from it", async () => {
+  const { me, store, session } = await setUp();
+  const botId = await bot(me);
+  const resume = { name: "履歴書.txt", text: "Ten years at sea.\n" };
+  await me.apply({ type: "addBotReference", botId, ...resume, stamp: stamp(me.client) });
+  expect(await me.apply({ type: "readBotExport", botId })).toMatchObject({
+    references: [{ name: resume.name }],
+  });
+  const id = attach(store, { ...FILE, references: [resume] });
+  const outcome = await importShown(session, me, id, "Wren");
+  if (outcome.kind !== "made") throw new Error(`not made: ${JSON.stringify(outcome)}`);
+  expect(outcome).not.toHaveProperty("notAdded");
+  expect(await has(me, outcome.plan.botId)).toEqual([resume.name]);
+});
 
 it("#8030: adding a file in Knowledge keeps a changed copy until its name is free", async () => {
   const { me, home } = await setUp();
@@ -801,7 +815,6 @@ describe("a bot copied, exported and imported on the engine", () => {
       (await me.apply({ type: "listBotReferences", botId })).files.map((file) => file.imported);
     expect(await imported(botId)).toEqual([true, true]);
     expect(await imported(source)).toEqual([undefined, undefined]);
-    // Export says so too.
     const again = await me.apply({ type: "readBotExport", botId });
     expect(again.references?.map((file) => file.imported)).toEqual([true, true]);
     expect(references?.map((file) => file.imported)).toEqual([undefined, undefined]);
@@ -847,7 +860,7 @@ describe("a bot copied, exported and imported on the engine", () => {
     expect(existsSync(join(home, "escape.txt"))).toBe(false);
   });
 
-  it("#3870: a review that doesn't show the files a bot comes with makes nothing, and says where to import it", async () => {
+  it("#3870 #5951: an iPhone review that omits the files makes no bot and says where to import it", async () => {
     const { me, store, session } = await setUp();
     await bot(me);
     const before = me.client.state.bots.length;
@@ -855,20 +868,9 @@ describe("a bot copied, exported and imported on the engine", () => {
     expect(await importOf(session, me, id, "Wren")).toEqual({
       kind: "not-sent",
       why: "unsent",
-      message: GIVEN_FILES_UNSHOWN,
-    });
-    expect(me.client.state.bots).toHaveLength(before);
-  });
-
-  it("#5951: a bot file with files, on an iPhone, says to import it on your computer, whichever that is", async () => {
-    const { me, store, session } = await setUp();
-    await bot(me);
-    // As the iPhone sends it: its review doesn't show the files.
-    const id = attach(store, { ...FILE, references: [TRIP] });
-    const outcome = await importOf(session, me, id, "Wren");
-    expect(outcome).toMatchObject({
       message: "This bot comes with files. Import it on your computer.",
     });
+    expect(me.client.state.bots).toHaveLength(before);
   });
 
   it("#3870: on an engine from before given files, an export offers none and an import names those it left out", async () => {
@@ -912,6 +914,19 @@ describe("a bot copied, exported and imported on the engine", () => {
     });
     expect(sent).toEqual([TRIP.name, NOTES.name]);
     if (outcome.kind === "made") expect(await has(me, outcome.plan.botId)).toEqual([]);
+  });
+
+  it("#9021: an older engine gets no partial import when it cannot keep a file name", async () => {
+    const { me, store, session } = await setUp({
+      reshape(frame) {
+        if (frame.t === "welcome") delete frame.givenNames;
+      },
+    });
+    const id = attach(store, { ...FILE, references: [{ ...TRIP, name: "履歴書.txt" }] });
+    expect(await importShown(session, me, id, "Wren")).toMatchObject({ kind: "not-sent" });
+    expect(me.sockets.flatMap((each) => each.sent).map((frame) => frame.kind)).not.toContain(
+      "bot.create",
+    );
   });
 
   it("#7247: an engine without the file check gets neither the import nor its files", async () => {

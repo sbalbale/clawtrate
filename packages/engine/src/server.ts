@@ -49,6 +49,7 @@ import { sameSaveBot, type SaveCheck, withSaveCheck } from "./memory/index.ts";
 import type { DiskNames } from "./bots/index.ts";
 import { nameInLine } from "./bots/make.ts";
 import type { OwnSkills } from "./bots/own-skills.ts";
+import { isOtherFileKey } from "./bots/another-bot.ts";
 import { isOwnSkillKey, putSkillBack } from "./bots/skill-changes.ts";
 import {
   markFromTerminal,
@@ -562,6 +563,8 @@ export interface EngineServerOptions {
   };
   /** The bots' own skills, for the Undo of a bot's change to one. */
   skills?: OwnSkills;
+  /** Puts back the file of another bot that a bot changed (`putOtherBack`), or says why not. */
+  otherFileBack?: (change: SettingChange) => NotPutBack | undefined;
   /** A device session has been made or has ended. */
   sessionsChanged?: () => void;
   /**
@@ -582,8 +585,8 @@ export interface EngineServerOptions {
    * an account known not to be an administrator (`markAdministrator`), whose `sudo` runs nothing.
    */
   administratorCommand?: string;
-  /** Where no app holds the owner's credential: what the person types there to turn sharing off. */
-  sharingOffCommand?: string;
+  /** False where no app holds the owner's credential, which turning sharing off needs. */
+  sharingOffByApp?: boolean;
   /**
    * Whether the administrator's Terminal can confirm a device as the owner's own here, asked anew
    * each time (`pair --mine`); with none, it can't. `markProgram` is the program they run then, by
@@ -1464,7 +1467,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
    */
   const shellFrame = (
     connection: Connection,
-    apart: readonly string[] = [],
+    apart: ReturnType<typeof apartFor> = [],
     { shell, teamChats } = readShell(connection.apps, needsWidgets(connection)),
   ): ShellFrame => {
     if (isUnclaimed(connection))
@@ -1498,6 +1501,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
       );
     const joins = devices.joins();
     const viewer = viewerOf(connection);
+    const words = new Map(apart);
     const speakers =
       connection.botTeams && botTeams?.length
         ? record.view((state) =>
@@ -1597,7 +1601,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
             }) => ({
               ...task,
               ...(managing && machine !== undefined && { waitsFor: machine }),
-              ...(apart.includes(task.id) && { sendsApart: true as const }),
+              ...words.get(task.id),
               ...(managing && runningOn !== undefined && { runningOn }),
               ...(connection.botTeams && askedFromChat && { askedFromChat }),
               ...(connection.botTeams && teamChat && { teamChat }),
@@ -1628,14 +1632,17 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
         ...(needsWidgets(connection) && { widgets }),
         // Each subscription with its own sign-in, from the looks of it alone.
         // How much of each is used isn't a Member's to see.
-        subscriptions: shell.subscriptions.map(({ home, ...each }) => ({
-          ...each,
-          ...(member && { limits: null }),
-          ...(home !== undefined && seesFolders(connection) && { home }),
-          ...(connection.needsPlan
-            ? programs?.signInOf(each)
-            : earlierSignIn(programs?.signInOf(each))),
-        })),
+        subscriptions: shell.subscriptions.map(({ home, ...each }) => {
+          const signIn = programs?.signInOf(each);
+          // As on an agent's row: only the app that starts one on this computer has its help.
+          if (signIn && !seesAccounts(connection)) delete signIn.signInSlow;
+          return {
+            ...each,
+            ...(member && { limits: null }),
+            ...(home !== undefined && seesFolders(connection) && { home }),
+            ...(connection.needsPlan ? signIn : earlierSignIn(signIn)),
+          };
+        }),
         // An app without the owner's scope signs in by code (`seesAccounts` is that scope).
         ...(programs === undefined
           ? {}
@@ -2618,8 +2625,8 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
   /**
    * `checkin.runs`' or `checkins.runs`' answer: a run waits only for those it tells (`waits.ts`),
    * and one queued behind such a run waits for its work to anyone else. It names the machine it
-   * starts on only to whoever is shown the machines. One that doesn't wait for them itself names the
-   * task of a bot it waits for that does (`waitingTaskId`).
+   * started or failed on only to whoever is shown the machines. One that doesn't wait for them itself
+   * names the task of a bot it waits for that does (`waitingTaskId`).
    */
   const runsFor = (kind: string, answer: ServerFrame, to: Connection): ServerFrame => {
     if (kind !== "checkin.runs" && kind !== "checkins.runs") return answer;
@@ -2636,7 +2643,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
     };
     const runs = page.runs.map((run) => {
       if (run.turn === null) return run;
-      const { waiting: waits, waitsFor, waitsOn, ...turn } = run.turn;
+      const { waiting: waits, waitsFor, waitsOn, ranOn, ...turn } = run.turn;
       const direct = waits && theirs.has(run.turnId);
       const { turnId } = run;
       const waitingTaskId =
@@ -2652,6 +2659,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
           ...(waitingTaskId !== undefined && { waitingTaskId }),
           ...(waitsFor !== undefined && machines && { waitsFor }),
           ...(waitsOn && { waitsOn: asked && !answers(run) ? ("work" as const) : waitsOn }),
+          ...(ranOn !== undefined && machines && { ranOn }),
         },
       };
     });
@@ -2669,8 +2677,8 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
       ? ""
       : `${from.allowed} ${from.owner} ${from.person ?? ""} ${from.device ?? ""}`;
   };
-  /** The chats whose running turn doesn't take the connection's words, by whose it holds. */
-  const apartFor = (connection: Connection): string[] => {
+  /** The chats whose running turn doesn't take the connection's words, or some that wait there. */
+  const apartFor = (connection: Connection): ReturnType<typeof waitsForWords> => {
     const { scopes = [], deviceId } = connection;
     const from = fromOf(scopes, deviceId);
     if (from === undefined) return [];
@@ -2678,7 +2686,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
     return record.view((state) => waitsForWords(state, { from, isTheirs }));
   };
   /** All that decides what of the list of chats a connection is sent, a part on each line. */
-  const shellKey = (connection: Connection, apart: readonly string[]): string =>
+  const shellKey = (connection: Connection, apart: ReturnType<typeof apartFor>): string =>
     [
       seesAccounts(connection),
       seesFolders(connection),
@@ -2707,7 +2715,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
       whoseLinks(connection),
       connection.needsPlan,
       connection.holds !== undefined,
-      apart,
+      JSON.stringify(apart),
       [...connection.kinds].sort(),
     ]
       .map(String)
@@ -2750,13 +2758,20 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
   };
   queueMicrotask(devicesChanged);
   let hasTeam = record.view((state) => state.team());
+  const ownerKnown = () => record.view((state) => state.ownerPerson()) !== null;
+  let hadOwner = ownerKnown();
   /**
    * Someone joined, was given another role or was removed. A removal ends their devices; either
    * ends the codes they made and those for them. A device whose role changed connects again, as its
    * welcome says what it may do. The open chats are sent anew, with a team also as the owner gives
-   * themselves another name, which its cards and messages say.
+   * themselves another name, which its cards and messages say, and once something first made their
+   * reference: from then on a message that names nobody isn't theirs (`isSendersOwn`).
    */
   const peopleChanged = ({ kind, payload }: StoredEvent): void => {
+    if (!hadOwner && ownerKnown()) {
+      hadOwner = true;
+      if (record.view((state) => state.team())) queueChats();
+    }
     if (kind === "owner.named") {
       peopleRead();
       if (record.view((state) => state.team())) queueChats();
@@ -4805,6 +4820,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
         ...{ id: each.id, name: each.name, connected: each.connected },
         ...{ createdAt: each.createdAt, lastSeenAt: each.lastSeenAt },
         settingsOnly: devices.person(each.id) !== null,
+        ...(isOwners([], each.id) && { mine: true as const }),
         ...(devices.showsWidgets(each.id) && {
           widgets: isOwners([], each.id) ? ("shown" as const) : ("unmarked" as const),
         }),
@@ -4813,7 +4829,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
     machines: () =>
       devices.list(deviceConnected, "machines").map(({ id, name }) => names.machine(id) ?? name),
     sharing: () => devices.sharing().on,
-    sharingOffCommand: options.sharingOffCommand,
+    sharingOffByApp: options.sharingOffByApp ?? true,
     // As Paired devices works it out for the app it is open in, where one on the engine's own
     // computer needs a yes from another device to join.
     lastWayBack: (id, app) =>
@@ -4848,6 +4864,15 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
     if (change.undone || change.replacedBy !== undefined) return undefined;
     if (record.view((state) => state.bot(change.botId))?.status !== "ready") return undefined;
     return putSkillBack(options.skills, change, { from }) ?? true;
+  };
+  /** The same for another bot's job or instructions that it names a bot's change of. */
+  const fileBack = ({ changeId }: Payload): NotPutBack | true | undefined => {
+    if (typeof changeId !== "string") return undefined;
+    const change = record.view((state) => state.settingChange(changeId))?.change;
+    if (change === undefined || !isOtherFileKey(change.setting) || !options.otherFileBack)
+      return undefined;
+    if (change.undone || change.replacedBy !== undefined) return undefined;
+    return options.otherFileBack(change) ?? true;
   };
   /** The other computer a bot works on, for Get help: as a move would find it now. */
   const helpThere: HelpThere = (worksOn, agent) => {
@@ -4952,6 +4977,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
       pageRevisions: true,
       botEdits: true,
       importFileTarget: true,
+      givenNames: true,
       askFirst: { tools: [...ASK_FIRST_TOOLS], on: ASKS_HELD },
       queueSends: true,
       sendsAsRun: true,
@@ -4963,6 +4989,7 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
       waitsAsSent: true,
       ...(given.includes("operate") && { handTo: {}, branchTask: true }),
       botTeams: { proposals: true, open: true, pause: true },
+      putsBack: true as const,
       ...(APPS_OFF === undefined && {
         apps: true as const,
         appsStay: true as const,
@@ -5164,11 +5191,13 @@ export async function startEngineServer(options: EngineServerOptions): Promise<E
           scopes.includes("manage") &&
           copyRefuses() === undefined &&
           roleRefusal(role, kind) === undefined;
-        // The Undo of a paired device's new name, or of what a bot did to its own skill: the server has
-        // the name, or the folder, and puts it back.
+        // The Undo of a paired device's new name, of what a bot did to its own skill, or of another
+        // bot's job or instructions: the server has the name, or the file, and puts it back.
         const back =
           may && frame.kind === "setting.undo"
-            ? (deviceNameBack(frame.payload) ?? skillBack(frame.payload, fromOf(scopes, deviceId)))
+            ? (deviceNameBack(frame.payload) ??
+              skillBack(frame.payload, fromOf(scopes, deviceId)) ??
+              fileBack(frame.payload))
             : undefined;
         if (back === true || back === "keptOther") return answer(role, back);
         if (back !== undefined)
