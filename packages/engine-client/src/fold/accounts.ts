@@ -195,6 +195,7 @@ function accountOf(
           ...(subscription.signingInId === undefined
             ? {}
             : { ownSigningInId: subscription.signingInId }),
+          ...(subscription.signInSlow ? { ownSignInSlow: true as const } : {}),
           ...(subscription.lookedAt === undefined ? {} : { ownLookedAt: subscription.lookedAt }),
         }
       : {}),

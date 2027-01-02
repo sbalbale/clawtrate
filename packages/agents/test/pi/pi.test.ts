@@ -34,7 +34,12 @@ import {
   piSessionArgs,
   signedOutBy,
 } from "../../src/pi/launch.ts";
-import { CANCEL_WAIT_MS, PI_OUTPUT_LIMIT_LINE, piMessage } from "../../src/pi/session.ts";
+import {
+  CANCEL_WAIT_MS,
+  LATE_WORDS_WAIT_MS,
+  PI_OUTPUT_LIMIT_LINE,
+  piMessage,
+} from "../../src/pi/session.ts";
 import { PI_TOOLS_EXTENSION, PI_TOOLS_NOT_ADDED } from "../../src/pi/start.ts";
 import { flush, Heard, ManualClock, running } from "../acp/scripted.ts";
 import { HEADERS } from "../pictures.ts";
@@ -1193,6 +1198,122 @@ describe("#6986: a pi session on a scripted pi", () => {
     await expect(dropped).rejects.toThrow("pi's run ended before it took the words");
   });
 
+  it("#6986: words sent just before a stop that land after its emptying are taken out once the run settles", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    const words = session.steerTurn({ text: "more" });
+    void words.catch(() => undefined);
+    const stopping = session.interruptTurn();
+    expect(pi.sent.slice(-3).map((command) => command.type)).toEqual([
+      "steer",
+      "clear_queue",
+      "abort",
+    ]);
+    // pi empties its queue before the words land in it.
+    pi.answer(pi.last("clear_queue"), { steering: [], followUp: [] });
+    pi.write({ type: "queue_update", steering: ["more"], followUp: [] });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
+    pi.write({ type: "agent_settled", aborted: true });
+    pi.answer(pi.last("abort"));
+    await stopping;
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
+    // Taken out again, and the next prompt waits for that.
+    expect(pi.count("clear_queue")).toBe(2);
+    expect(pi.sent.at(-1)).toMatchObject({ type: "clear_queue" });
+    const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
+    await flush();
+    expect(pi.count("prompt")).toBe(1);
+    pi.answer(pi.last("clear_queue"), { steering: ["more"], followUp: [] });
+    await next;
+    expect(pi.count("prompt")).toBe(2);
+  });
+
+  it("#6986: words pi holds when it refuses a stop's emptying are taken out once the run settles", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    const words = session.steerTurn({ text: "more" });
+    pi.write({ type: "queue_update", steering: ["more"], followUp: [] });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
+    const stopping = session.interruptTurn();
+    const clear = pi.last("clear_queue");
+    pi.write({
+      id: clear.id,
+      type: "response",
+      command: "clear_queue",
+      success: false,
+      error: "No",
+    });
+    pi.write({ type: "agent_settled", aborted: true });
+    pi.answer(pi.last("abort"));
+    await stopping;
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
+    await expect(words).rejects.toThrow("pi's run ended before it took the words");
+    expect(pi.count("clear_queue")).toBe(2);
+    expect(pi.sent.at(-1)).toMatchObject({ type: "clear_queue" });
+    const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
+    await flush();
+    expect(pi.count("prompt")).toBe(1);
+    pi.answer(pi.last("clear_queue"), { steering: ["more"], followUp: [] });
+    await next;
+    expect(pi.count("prompt")).toBe(2);
+  });
+
+  it("#6986: words pi's queue showed that a stop's emptying didn't find were taken", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    let firstTaken = false;
+    const first = session.steerTurn({ text: "one", taken: () => (firstTaken = true) });
+    pi.write({ type: "queue_update", steering: ["one"], followUp: [] });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
+    await flush();
+    const second = session.steerTurn({ text: "two" });
+    pi.write({ type: "queue_update", steering: ["one", "two"], followUp: [] });
+    pi.answer(pi.last("steer"), { disposition: "queued" });
+    const stopping = session.interruptTurn();
+    // pi took the first words just as the stop came: its queue says so only as the stop empties it.
+    pi.write({ type: "queue_update", steering: ["two"], followUp: [] });
+    pi.answer(pi.last("clear_queue"), { steering: ["two"], followUp: [] });
+    pi.write({ type: "queue_update", steering: [], followUp: [] });
+    pi.write({ type: "agent_settled", aborted: true });
+    pi.answer(pi.last("abort"));
+    await stopping;
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "stopped" });
+    await first;
+    expect(firstTaken).toBe(true);
+    await expect(second).rejects.toThrow("pi's run ended before it took the words");
+  });
+
+  it("#6986: words pi ends before answering, once their turn has ended, may have been taken", async () => {
+    const { pi, session, heard } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    const late = session.steerTurn({ text: "too late" });
+    pi.write({ type: "agent_settled", aborted: false });
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
+    pi.exit({ status: "error", error: new Error("made-up crash") });
+    await expect(late).rejects.toBeInstanceOf(UnansweredError);
+  });
+
+  it("#6986: words pi never answers, once their turn has ended, may have been taken, and the next turn fails", async () => {
+    const { pi, session, heard, clock } = await scripted();
+    pi.answer(pi.last("prompt"), { disposition: "started" });
+    const late = session.steerTurn({ text: "too late" });
+    void late.catch(() => undefined);
+    pi.write({ type: "agent_settled", aborted: false });
+    expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
+    const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
+    await flush();
+    clock.pass(LATE_WORDS_WAIT_MS);
+    await expect(late).rejects.toBeInstanceOf(UnansweredError);
+    await next;
+    // They could still join the next run: it never starts.
+    expect(await heard.ended("t2")).toMatchObject({
+      outcome: "failed",
+      failure: { kind: "other", message: "pi didn't answer words sent into the last turn" },
+    });
+    expect(pi.count("prompt")).toBe(1);
+    expect(heard.of("session").at(-1)).toMatchObject({ status: "closed" });
+  });
+
   it("#6986: a reply cut off by a stop is shown unfinished, and its thinking interrupted", async () => {
     const { pi, session, heard } = await scripted();
     pi.answer(pi.last("prompt"), { disposition: "started" });
@@ -1274,17 +1395,23 @@ describe("#6986: a pi session on a scripted pi", () => {
     const { pi, session, heard } = await scripted();
     pi.answer(pi.last("prompt"), { disposition: "started" });
     const late = session.steerTurn({ text: "too late" });
+    let settled = false;
+    void late.catch(() => (settled = true));
     const words = pi.last("steer");
     expect(words).toMatchObject({ message: "too late" });
     pi.write({ type: "agent_settled", aborted: false });
     expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
-    await expect(late).rejects.toBeInstanceOf(UnansweredError);
+    // pi runs on and hasn't answered them: they wait for its answer.
+    await flush();
+    expect(settled).toBe(false);
     const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
     await flush();
     expect(pi.count("prompt")).toBe(1);
-    // pi queued them for whatever runs next: they are taken out first.
+    // pi queued them for whatever runs next: they are surely not taken, and are taken out first.
     pi.answer(words, { disposition: "queued" });
     expect(pi.sent.at(-1)).toMatchObject({ type: "clear_queue" });
+    await expect(late).rejects.toThrow("pi's run ended before it took the words");
+    await expect(late).rejects.not.toBeInstanceOf(UnansweredError);
     await flush();
     expect(pi.count("prompt")).toBe(1);
     pi.answer(pi.last("clear_queue"), { steering: ["too late"], followUp: [] });
@@ -1314,8 +1441,8 @@ describe("#6986: a pi session on a scripted pi", () => {
     const words = pi.last("steer");
     pi.write({ type: "agent_settled", aborted: false });
     expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
-    await expect(late).rejects.toBeInstanceOf(UnansweredError);
     pi.answer(words, { disposition: "queued" });
+    await expect(late).rejects.toThrow("pi's run ended before it took the words");
     const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
     await flush();
     clock.pass(CANCEL_WAIT_MS);
@@ -1335,8 +1462,8 @@ describe("#6986: a pi session on a scripted pi", () => {
     const words = pi.last("steer");
     pi.write({ type: "agent_settled", aborted: false });
     expect(await heard.ended("t1")).toMatchObject({ outcome: "finished" });
-    await expect(late).rejects.toBeInstanceOf(UnansweredError);
     pi.answer(words, { disposition: "queued" });
+    await expect(late).rejects.toThrow("pi's run ended before it took the words");
     const next = session.startTurn({ turnId: "t2", text: "again", files: [] });
     const clear = pi.last("clear_queue");
     pi.write({

@@ -48,6 +48,7 @@ import {
   MOVE_NOT_TAKEN,
   leavingFor,
   MOVE_NO_ASK_FIRST,
+  MOVE_NO_GIVEN_NAMES,
   MOVE_NO_LIMITS,
   MOVE_NO_ROUTINE_FILES,
   MOVE_NO_SKIP,
@@ -103,7 +104,16 @@ import {
   WORK_HELD,
 } from "../src/work.ts";
 import { addPerson, BEFORE_ARRIVAL_JOINS, testRecord } from "./helpers.ts";
-import { connect, manualClock, owner, SECRET, serve, type Frame, type Peer } from "./socket.ts";
+import {
+  connect,
+  manualClock,
+  owner,
+  SECRET,
+  serve,
+  until,
+  type Frame,
+  type Peer,
+} from "./socket.ts";
 
 /** A folder whose disk this file says is another, as `statSync` answers for it. */
 let otherDisk: string | undefined;
@@ -166,13 +176,6 @@ const systemClock = {
 };
 
 let ids = 0;
-
-async function until(peer: Peer, match: (frame: Frame) => boolean): Promise<Frame> {
-  for (;;) {
-    const frame = await peer.next();
-    if (match(frame)) return frame;
-  }
-}
 
 async function ask(peer: Peer, t: "call" | "read", kind: string, payload: Frame = {}) {
   const id = `ask-${++ids}`;
@@ -2876,6 +2879,12 @@ describe("moving this computer's bots to the engine it joined", () => {
 
     it("#6118: a name Windows refuses stays with its bot when the home is on Windows, and the move names the file", async () => {
       const at = await windowsHome();
+      // A file given before the engine refused a trailing dot on every disk.
+      await at.restartMac((db) => {
+        db.prepare(
+          "INSERT INTO bot_references (bot_id, name, added_at, hash, size, imported) VALUES (?, 'plan.', 1, ?, 5, 0)",
+        ).run(at.wren, createHash("sha256").update("Kept.").digest("hex"));
+      });
       const link = at.startLink();
       await at.allowed();
       const names = [
@@ -2889,10 +2898,7 @@ describe("moving this computer's bots to the engine it joined", () => {
         expect(readFileSync(path, "utf8")).toBe("Kept.");
         rmSync(path);
       }
-      const given = { botId: at.wren, name: "plan.", text: "Kept." };
-      expect(await ask(at.mac.me, "call", "bot.reference.add", given)).not.toHaveProperty(
-        "refused",
-      );
+      putFile(at, "references/plan.", "Kept.");
       await expect(link.running.move([at.wren])).rejects.toThrow(
         cantHold("Wren", ["references/plan."]),
       );
@@ -2916,7 +2922,8 @@ describe("moving this computer's bots to the engine it joined", () => {
         ...own,
         read: (botId, names) => {
           // What it reads of the home's welcome.
-          const { takesWindowsNames, ...known } = names!;
+          const { takesWindowsNames, givenNames, ...known } = names!;
+          expect(givenNames).toBe(true);
           expect(takesWindowsNames).toBe(true);
           expect(known).toEqual({
             ...{ takesNames: false, tellsCaseApart: false, tellsAccentsApart: true },
@@ -3135,6 +3142,29 @@ describe("moving this computer's bots to the engine it joined", () => {
     expect(listed.files[0]).not.toHaveProperty("missing");
     const read = await ask(at.home.me, "read", "bot.reference", { botId, name: "guide.md" });
     expect(read.value).toMatchObject({ text: "Read me first." });
+  });
+
+  it("#9021: a file given under a name in any language moves with its bot, and an older home is refused before it gets any part", async () => {
+    const at = await thisComputerAndHome({ joined: true });
+    const given = { botId: at.wren, name: "履歴書.txt", text: "Ten years at sea." };
+    expect(await ask(at.mac.me, "call", "bot.reference.add", given)).toEqual({ value: {} });
+
+    const own = at.mac.running.own!;
+    const parent = join(at.work, "bots", at.home.running.engineId);
+    mkdirSync(parent, { recursive: true });
+    const older: DiskNames = { takesNames: true, tellsCaseApart: true, tellsAccentsApart: true };
+    const sent = vi.fn();
+    const takes = [undefined, true, true, MOVED_LIMITS, older] as const;
+    await expect(moveOut(own, sent, parent, "home/join", [at.wren], ...takes)).rejects.toThrow(
+      MOVE_NO_GIVEN_NAMES,
+    );
+    expect(sent).not.toHaveBeenCalled();
+    await stillHere(at);
+
+    const { botId, folder } = await movedHome(at);
+    expect(await listedAtHome(at, botId)).toEqual([["履歴書.txt", undefined]]);
+    expect(readFileSync(join(folder, "references/履歴書.txt"), "utf8")).toBe(given.text);
+    expect(await toldAfterMove(at, botId)).toContain("references/履歴書.txt");
   });
 
   /** Gives Wren a file of the owner's and one that came with an imported bot. */
@@ -4906,6 +4936,7 @@ describe("moving this computer's bots from the app, on a link held only while th
       MOVE_NO_LIMITS,
       MOVE_NO_ROUTINE_FILES,
       MOVE_NO_SKIP,
+      MOVE_NO_GIVEN_NAMES,
       MOVE_UPDATE_THERE,
     ]) {
       expect(say(reason)).toContain("engine on office can't");

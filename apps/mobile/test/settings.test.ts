@@ -67,6 +67,8 @@ import {
   SETTINGS_WORDS,
   type DeviceSwitch,
 } from "../src/presentation/gateway-state.ts";
+import { createDrafts } from "../src/drafts.ts";
+import { memoryStorage } from "./fixtures/waits.ts";
 import { RuntimeContext, type Runtime } from "../src/runtime.ts";
 import { PROVIDERS_TITLE, SIGN_IN_ON_COMPUTER, UNCONFIRMED } from "../src/screens/Providers.tsx";
 import { Settings } from "../src/screens/Settings.tsx";
@@ -722,6 +724,7 @@ function pairedSettings(
           return store.get();
         },
       },
+      drafts: createDrafts(memoryStorage(), store),
       send: vi.fn(async () => {}),
       redact: (s: string) => s,
       redactExcerpt: (s: string) => s,
@@ -1601,6 +1604,7 @@ async function usageSettings(
     redact: secrets.redact,
     redactExcerpt: secrets.excerpt,
     client: { store: { get: () => state, subscribe: () => () => {} } },
+    drafts: createDrafts(memoryStorage()),
     saves: createSwitchSaves(send, secrets.redact),
     ...(engine && { engine: true }),
   } as unknown as Runtime;
@@ -3433,8 +3437,22 @@ describe("Limits on iPhone", () => {
     native.announce.mockClear();
     await act(async () => pending.resolve());
     expect(native.announce).not.toHaveBeenCalled();
-    expect(screen.byId("week-tokens").props.value).toBe("2,000");
+    expect(screen.byId("week-tokens").props.value).toBe("2000");
     expect(() => screen.byId("week-undo")).toThrow();
+  });
+
+  // The number pad has digits and delete, no comma.
+  it.each([
+    ["a 0 added at the end", (shown: string) => `${shown}0`, 50_000_000],
+    ["its last 0 deleted", (shown: string) => shown.slice(0, -1), 500_000],
+    ["a 1 put in front", (shown: string) => `1${shown}`, 15_000_000],
+  ])("#9408: a weekly limit with %s saves that number", async (_, change, tokens) => {
+    const screen = await open({ bot: fern({ tokens: 5_000_000, pause: true, held: true }) });
+    await screen.weekly();
+    await screen.button("week-limit-open");
+    screen.type("week-tokens", change(screen.byId("week-tokens").props.value as string));
+    await screen.button("week-save");
+    expect(screen.writes()[0]).toMatchObject({ limit: { tokens } });
   });
 
   it("#8203: a failed read retries without making up a count and an unmarked phone loses the controls and counts", async () => {
@@ -4833,6 +4851,35 @@ describe("Providers in iPhone Settings on the engine", () => {
     expect(renderer.root.findAll((node) => node.props.testID === "providers-sign-in-kiro")).toEqual(
       [],
     );
+  });
+
+  it("#6986: a signed-out pi on iPhone's Subscriptions says to type /login in pi, over its command to copy", () => {
+    const { renderer } = settings(
+      vi.fn(async () => undefined),
+      connected,
+      null,
+      () => {},
+      undefined,
+      true,
+      {},
+      {
+        ...extra,
+        accounts: {
+          ...accounts,
+          accounts: [account("pi:pi", { status: "missing" })],
+          bindings: [],
+        },
+        engineAgents: [
+          { agent: "pi", state: "not-signed-in", signInCommand: "pi" },
+        ] as EngineAgent[],
+      },
+    );
+    press(renderer, "providers-open");
+    press(renderer, "providers-other-ways-pi");
+    expect(textOf(renderer.root.findByProps({ testID: "providers-sign-in-pi" }))).toBe(
+      "pi isn't signed in on Garden Mac.Other waysTo sign in to pi, run this on Garden Mac, type /login and choose a provider.piCopy",
+    );
+    expect(byRole(renderer, "button", "Copy pi")).toHaveLength(1);
   });
 
   it("#8657: Windows' long sign-in line wraps in full above Copy at the iPhone's largest text, and Copy takes it as one line", () => {

@@ -1,9 +1,16 @@
 import type { Bot, Task } from "@clawtrate/core";
 import { describe, expect, it } from "vitest";
-import { isActive, neighbour } from "../src/RailActions.tsx";
-import { pinWords, sortTasksPinnedFirst, TASK_FAILED, TASK_SAID } from "../src/task-menu.ts";
+import {
+  isActive,
+  neighbour,
+  pinWords,
+  sortTasksPinnedFirst,
+  TASK_FAILED,
+  TASK_SAID,
+} from "../src/task-menu.ts";
 import { arrange, toSidebar, type RosterPrefs } from "../src/roster.ts";
-import { summarize, taskState } from "../src/selection.ts";
+import { taskState } from "../src/run-state.ts";
+import { summarize } from "../src/selection.ts";
 
 const bot = (id: string, name: string): Bot => ({
   id,
