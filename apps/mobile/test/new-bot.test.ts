@@ -2390,14 +2390,15 @@ describe("Setting up an agent in New bot", () => {
 
   it("#6986: signing in to pi on iPhone says to type /login in pi, and installing it keeps the usual line", async () => {
     const ui = await open([
-      { agent: "pi", state: "not-signed-in", signInCommand: "pi" },
+      { agent: "pi", state: "not-signed-in", signInCommand: "pi" } as EngineAgent,
       {
+        ...missing,
         agent: "opencode",
         state: "not-found",
         canInstall: false,
         installCommand: "curl -fsSL https://opencode.ai/install | bash",
       },
-    ] as EngineAgent[]);
+    ]);
     await ui.press("setup-other-ways-pi");
     expect(ui.text()).toContain(
       "Run this in Terminal, type /login and choose a provider, then press Check again.",
